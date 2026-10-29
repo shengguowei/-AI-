@@ -72,6 +72,9 @@ class ToolContext:
     agent: str = "system"
     run_id: str = ""
     snapshot_version: str = ""
+    # 调用链：与 HTTP 请求的 trace_id 打通，工具耗时才能挂到同一条链上
+    trace_id: str = ""
+    parent_span_id: str = ""
     extras: dict[str, Any] = field(default_factory=dict)
 
 
@@ -170,6 +173,7 @@ class ToolExecutor:
         self.calls.append(entry)
         if self.ctx.run_id and self.ctx.session is not None:
             _persist_tool_call(self.ctx.session, self.ctx.run_id, entry)
+            _persist_span(self.ctx, entry)
 
     # ------------------------------------------------------------------
     def trace(self) -> list[dict[str, Any]]:
@@ -214,6 +218,63 @@ def _persist_tool_call(session: Any, run_id: str, entry: dict[str, Any]) -> None
         import logging
 
         logging.getLogger("wh.tool").exception("tool_call 写库失败 run_id=%s tool=%s", run_id, entry["tool_name"])
+
+
+def _persist_span(ctx: Any, entry: dict[str, Any]) -> None:
+    """把工具调用写进调用链，并在超阈值时产生告警。
+
+    必须与业务同事务（同一个 session），否则回滚后会出现"有 span 没有业务"的鬼影。
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from core.obs.alerts import raise_alert
+    from core.obs.tracer import record_span
+
+    if not ctx.trace_id:
+        return
+    status = "ok" if entry["ok"] else "error"
+    try:
+        record_span(
+            ctx.session,
+            trace_id=ctx.trace_id,
+            run_id=ctx.run_id or None,
+            parent_span_id=ctx.parent_span_id or None,
+            name=f"tool.{entry['tool_name']}",
+            kind="tool",
+            seq=entry["seq"],
+            started_at=datetime.now(UTC) - timedelta(milliseconds=entry["elapsed_ms"]),
+            duration_ms=entry["elapsed_ms"],
+            status=status,
+            error_code=entry["error_code"],
+            attributes={
+                "tool_type": entry["type"],
+                "source_system": entry["source_system"],
+                "snapshot_version": entry["snapshot_version"],
+                "arg_keys": ",".join(sorted(entry["args"]))[:200],
+            },
+        )
+        if not entry["ok"]:
+            raise_alert(
+                ctx.session,
+                code="TOOL_FAILED",
+                detail=f"{entry['tool_name']} 失败（{entry['error_code']}），args={entry['args']}",
+                ref_type="tool",
+                ref_id=entry["tool_name"],
+                dedup_key=f"TOOL_FAILED:{ctx.run_id}:{entry['tool_name']}",
+            )
+        elif entry["elapsed_ms"] >= getattr(ctx.settings, "slow_tool_ms", 1500):
+            raise_alert(
+                ctx.session,
+                code="TOOL_SLOW",
+                detail=f"{entry['tool_name']} 耗时 {entry['elapsed_ms']}ms，超过阈值 {ctx.settings.slow_tool_ms}ms",
+                ref_type="tool",
+                ref_id=entry["tool_name"],
+                dedup_key=f"TOOL_SLOW:{ctx.run_id}:{entry['tool_name']}",
+            )
+    except Exception:  # noqa: BLE001 - 监控失败不得中断业务
+        import logging
+
+        logging.getLogger("wh.trace").warning("span 写入失败 tool=%s", entry["tool_name"], exc_info=True)
 
 
 def _jsonable(value: Any) -> Any:

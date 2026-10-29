@@ -19,6 +19,7 @@ from core.db.models import (
     ActionLog,
     ActionRequest,
     AgentRun,
+    AlertEvent,
     Approval,
     Batch,
     BatchSegment,
@@ -32,9 +33,11 @@ from core.db.models import (
     InventoryLedger,
     InventorySnapshot,
     InventorySnapshotLine,
+    MetricPoint,
     MockClock,
     MockDataset,
     MockFault,
+    OutputRevision,
     PolicyChunk,
     PolicyDoc,
     ProductMapping,
@@ -46,6 +49,7 @@ from core.db.models import (
     SupplierLeadtime,
     TaskTicket,
     ToolCall,
+    TraceSpan,
     Warehouse,
 )
 from core.ids import ulid
@@ -55,6 +59,12 @@ from mock.world.faults import FAULT_CODES, apply_faults
 DATASET_DIR = Path(__file__).resolve().parent.parent / "datasets"
 
 WIPE_ORDER = [
+    # 可观测与修订数据先清：它们都引用 run_id，留着就会变成指向已删除运行的孤儿数据，
+    # 重置后打开 P8 会看到一堆「点进去啥也没有」的运行记录。
+    TraceSpan,
+    OutputRevision,
+    AlertEvent,
+    MetricPoint,
     EvidenceItem,
     ToolCall,
     ActionLog,
@@ -408,8 +418,14 @@ def reset(
     clock,
     datasets: list[str] | None = None,
     keep_faults: bool = True,
+    reset_clock: bool = True,
 ) -> dict[str, Any]:
-    """清库 → 装载数据集 → 应用故障 → 建首版快照。"""
+    """清库 → 装载数据集 → 应用故障 → 建首版快照。
+
+    `reset_clock=True`（默认）会把业务时钟拨回数据集起点。
+    这是「重置」应有的语义：重置完还停在时间旅行后的第 20 天，
+    后面所有用例和演示都会拿着错位的时间基线跑。
+    """
     from core.domain import snapshot as snapshot_service
 
     datasets = datasets or ["sku_a_v1"]
@@ -421,6 +437,10 @@ def reset(
         fault_state = []
 
     now = clock.now()
+    if reset_clock and datasets:
+        base = read_dataset(datasets[0]).get("clock_start")
+        if base:
+            now = _parse_dt(base)
     clock.set(now)
     session.execute(delete(MockClock).where(MockClock.id != "singleton"))
     session.flush()

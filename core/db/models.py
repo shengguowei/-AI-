@@ -392,6 +392,9 @@ class AgentRun(Base):
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=0)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 墙钟时间：指标窗口必须按真实时间统计。业务时钟可被 Mock 拨到过去，
+    # 用它过滤监控数据会导致「时间旅行后监控全空」这种假故障。
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ToolCall(Base):
@@ -603,3 +606,126 @@ JOIN inventory_snapshot s ON s.id = l.snapshot_id
 WHERE s.snapshot_version = (SELECT snapshot_version FROM inventory_snapshot ORDER BY as_of DESC, created_at DESC LIMIT 1)
 GROUP BY s.snapshot_version, l.sku, l.warehouse_code
 """
+
+
+# ======================================================================
+# 可观测性与人工干预（生产化补充表）
+# ======================================================================
+class TraceSpan(Base):
+    """一次调用的最小可观测单元：请求 / 运行 / 工具 / 计算 / 闸门。
+
+    与 tool_call 的区别：tool_call 是「审计事实」，只记业务工具；trace_span 是
+    「调用链」，把 API 请求、Agent 运行、工具调用、闸门判定串成一棵树，用于
+    P95 定位与慢点下钻。两者通过 run_id / span 属性关联。
+    """
+
+    __tablename__ = "trace_span"
+    __table_args__ = (
+        Index("ix_span_trace", "trace_id", "started_at"),
+        Index("ix_span_run", "run_id", "seq"),
+        Index("ix_span_name", "name", "started_at"),
+    )
+    id: Mapped[str] = _id()
+    trace_id: Mapped[str] = mapped_column(String(32))
+    span_id: Mapped[str] = mapped_column(String(32))
+    parent_span_id: Mapped[str | None] = mapped_column(String(32))
+    run_id: Mapped[str | None] = mapped_column(String(32))
+    seq: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(96))
+    kind: Mapped[str] = mapped_column(String(16), default="internal")
+    status: Mapped[str] = mapped_column(String(16), default="ok")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error_code: Mapped[str | None] = mapped_column(String(48))
+    attributes: Mapped[Any] = mapped_column(JSONType, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class MetricPoint(Base):
+    """按分钟聚合的指标点，供趋势图与告警判定。
+
+    不依赖外部 TSDB：写入时用 upsert 累加，读取时按 step 二次聚合。
+    """
+
+    __tablename__ = "metric_point"
+    __table_args__ = (
+        UniqueConstraint("bucket_at", "name", "labels_key", name="uk_metric_bucket"),
+        Index("ix_metric_name_time", "name", "bucket_at"),
+    )
+    id: Mapped[str] = _id()
+    bucket_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    name: Mapped[str] = mapped_column(String(64))
+    labels_key: Mapped[str] = mapped_column(String(64), default="")
+    labels: Mapped[Any] = mapped_column(JSONType, default=dict)
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    error_count: Mapped[int] = mapped_column(Integer, default=0)
+    sum_value: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    max_value: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AlertEvent(Base):
+    """告警事件。open → ack → closed，不允许跳过 ack 直接关闭。"""
+
+    __tablename__ = "alert_event"
+    __table_args__ = (
+        Index("ix_alert_status_time", "status", "created_at"),
+        Index("ix_alert_code", "code", "created_at"),
+    )
+    id: Mapped[str] = _id()
+    alert_no: Mapped[str] = mapped_column(String(48), unique=True)
+    code: Mapped[str] = mapped_column(String(48))
+    severity: Mapped[str] = mapped_column(String(16), default="warning")
+    title: Mapped[str] = mapped_column(String(200))
+    detail: Mapped[str] = mapped_column(Text, default="")
+    ref_type: Mapped[str | None] = mapped_column(String(32))
+    ref_id: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    acked_by: Mapped[str | None] = mapped_column(String(64))
+    acked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ack_note: Mapped[str | None] = mapped_column(Text)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dedup_key: Mapped[str | None] = mapped_column(String(64), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OutputRevision(Base):
+    """人工对 Agent 输出的修订（增/删/改），带乐观锁与完整前后快照。
+
+    生产上「人工增改」不是事后改数据库，而是一次受控修订：
+    带版本号防覆盖、必填理由、修订后重新过七段式校验、原始输出不可变。
+    """
+
+    __tablename__ = "output_revision"
+    __table_args__ = (
+        UniqueConstraint("run_id", "revision_no", name="uk_revision_no"),
+        Index("ix_revision_run", "run_id", "created_at"),
+    )
+    id: Mapped[str] = _id()
+    run_id: Mapped[str] = mapped_column(String(32))
+    revision_no: Mapped[int] = mapped_column(Integer)
+    editor_id: Mapped[str] = mapped_column(String(64))
+    editor_role: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(Text)
+    ops: Mapped[Any] = mapped_column(JSONType, default=list)
+    before_output: Mapped[Any] = mapped_column(JSONType)
+    after_output: Mapped[Any] = mapped_column(JSONType)
+    diff_summary: Mapped[Any] = mapped_column(JSONType, default=list)
+    validation: Mapped[Any] = mapped_column(JSONType, default=dict)
+    affected_actions: Mapped[Any] = mapped_column(JSONType, default=list)
+    status: Mapped[str] = mapped_column(String(16), default="applied")
+    # created_at 记的是**业务时钟**（审计要看到"这单是在业务时间哪一刻被改的"）；
+    # recorded_at 记的是**墙钟**，指标窗口只能用后者——否则时间旅行后
+    # P8 的"人工修订"永远显示 0。
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SchemaMigration(Base):
+    """轻量迁移台账：记录已执行的 schema 版本，避免反复 create_all 掩盖漂移。"""
+
+    __tablename__ = "schema_migration"
+    id: Mapped[str] = _id()
+    version: Mapped[str] = mapped_column(String(32), unique=True)
+    description: Mapped[str] = mapped_column(String(200), default="")
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

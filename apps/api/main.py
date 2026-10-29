@@ -1,4 +1,11 @@
-"""FastAPI 应用入口。单命令启动：uvicorn apps.api.main:app。"""
+"""FastAPI 应用入口。单命令启动：uvicorn apps.api.main:app。
+
+中间件顺序（从外到内）：
+  请求日志/链路 → 请求体限制 → 限流 → CORS → 业务路由
+
+这个顺序是有讲究的：先拿 trace_id 才能给后面所有日志打标；先限流再进业务，
+否则被限流的请求已经消耗了业务线程。
+"""
 
 from __future__ import annotations
 
@@ -13,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import func, select
 
+from apps.api.deps import finalize_request
 from apps.api.envelope import error_payload, ok
 from apps.api.routers import (
     actions,
@@ -25,26 +33,45 @@ from apps.api.routers import (
     inventory,
     meta,
     mock,
+    observability,
     replenishment,
     returns,
+    revisions,
     workbench,
 )
 from core.config import get_settings
 from core.db.init import create_all
-from core.db.models import Warehouse
-from core.db.session import get_session, init_engine
-from core.errors import ApiError, internal
+from core.db.migrate import apply_migrations
+from core.db.models import SchemaMigration, Warehouse
+from core.db.session import dispose_engine, get_session, init_engine
+from core.errors import ApiError, internal, rate_limited
 from core.ids import ulid
+from core.obs.logging_setup import setup_logging
+from core.obs.ratelimit import RateLimiter
 from mock.adapters.mock_all import register_mock_adapters
 
 log = logging.getLogger("wh.api")
 
+SCHEMA_TARGET = "2026.10.29-obs2"
+
 
 def bootstrap() -> None:
-    """建表 + 注册适配器 + 装载模块 + 空库时自动 seed（保证 clone 后一条命令能跑）。"""
+    """配置校验 → 建表 → 迁移台账 → 注册适配器 → 装载模块 → 空库自动 seed。"""
     settings = get_settings()
+    settings.validate()
+    setup_logging(settings.log_level, settings.log_format)
+
     init_engine(settings.database_url)
     create_all()
+    _record_migration()
+    # create_all 只补表不补列，老库必须走迁移，否则升级即 500
+    with get_session() as session:
+        from core.db.session import get_engine
+
+        report = apply_migrations(get_engine(), session)
+    if report["applied"]:
+        log.warning("schema 迁移已补列：%s", ", ".join(report["applied"]))
+
     if settings.adapter_mode == "mock":
         register_mock_adapters()
     import modules  # noqa: F401 - 注册 4 个 Agent 与全部工具
@@ -62,10 +89,32 @@ def bootstrap() -> None:
         log.info("空库已自动装载演示数据集 sku_a_v1 + sku_b_v1")
 
 
+def _record_migration() -> None:
+    """记录 schema 版本：create_all 只补缺表，不会改列，漂移必须能被看见。"""
+    from datetime import UTC, datetime
+
+    with get_session() as session:
+        existing = session.execute(
+            select(SchemaMigration).where(SchemaMigration.version == SCHEMA_TARGET)
+        ).scalar_one_or_none()
+        if existing is None:
+            session.add(
+                SchemaMigration(
+                    id=ulid(),
+                    version=SCHEMA_TARGET,
+                    description="可观测性 + 人工修订 + 迁移台账（含墙钟时间补列）",
+                    applied_at=datetime.now(UTC),
+                )
+            )
+            session.commit()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     bootstrap()
     yield
+    dispose_engine()
+    log.info("服务已优雅关闭，数据库连接已释放")
 
 
 def create_app() -> FastAPI:
@@ -73,9 +122,80 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="仓储模块 AI Agent API",
         version="1.0.0",
-        description="WH-CORE + A1~A4 四个 Agent 的 MVP 接口（详见 04_接口文档_v1.md）",
+        description="WH-CORE + A1~A4 四个 Agent 的接口（详见 docs/接口文档）",
         lifespan=lifespan,
     )
+
+    read_limiter = RateLimiter(settings.rate_limit_per_minute)
+    write_limiter = RateLimiter(settings.write_rate_limit_per_minute)
+    app.state.read_limiter = read_limiter
+    app.state.write_limiter = write_limiter
+
+    @app.middleware("http")
+    async def trace_middleware(request: Request, call_next):
+        trace_id = request.headers.get("X-Trace-Id") or ulid()
+        span_id = ulid()
+        request.state.trace_id = trace_id
+        request.state.span_id = span_id
+        started_perf = time.perf_counter()
+        request.state.span_info = {"trace_id": trace_id, "span_id": span_id, "start_perf": started_perf}
+        method = request.method
+        path = request.url.path
+
+        # 请求体上限：先看 Content-Length，避免把大包读进内存
+        length = request.headers.get("content-length")
+        if length and length.isdigit() and int(length) > settings.max_body_bytes:
+            elapsed = int((time.perf_counter() - started_perf) * 1000)
+            return JSONResponse(
+                status_code=413,
+                content=error_payload(
+                    ApiError(413, "WH-413-PAYLOAD_TOO_LARGE", "请求体超过上限", {"limit": settings.max_body_bytes}),
+                    trace_id,
+                ),
+                headers={"X-Trace-Id": trace_id, "X-Elapsed-Ms": str(elapsed)},
+            )
+
+        actor = request.headers.get("X-Actor-Id") or _bearer_actor(request, settings) or "anonymous"
+        is_write = method in ("POST", "PUT", "PATCH", "DELETE")
+        limiter = write_limiter if is_write else read_limiter
+        allowed, retry_after = limiter.allow(f"{actor}:{'w' if is_write else 'r'}")
+        if not allowed:
+            elapsed = int((time.perf_counter() - started_perf) * 1000)
+            log.warning(
+                "限流命中",
+                extra={"trace_id": trace_id, "actor": actor, "path": path, "method": method, "retry_after": retry_after},
+            )
+            return JSONResponse(
+                status_code=429,
+                content=error_payload(rate_limited(), trace_id),
+                headers={"X-Trace-Id": trace_id, "X-Elapsed-Ms": str(elapsed), "Retry-After": str(retry_after)},
+            )
+
+        try:
+            response = await call_next(request)
+        except Exception:
+            elapsed = int((time.perf_counter() - started_perf) * 1000)
+            log_request(method, path, elapsed, 500, trace_id, actor)
+            request.state.span_info["status_code"] = 500
+            request.state.span_info["status_ok"] = False
+            # 回滚未提交的业务写入并记一条失败 span，别让半截数据留在库里
+            try:
+                finalize_request(request, 500)
+            except Exception:  # noqa: BLE001 - 收尾失败不能盖住原始异常
+                log.exception("请求收尾失败", extra={"trace_id": trace_id, "path": path})
+            raise
+        elapsed = int((time.perf_counter() - started_perf) * 1000)
+        response.headers["X-Trace-Id"] = trace_id
+        response.headers["X-Elapsed-Ms"] = str(elapsed)
+        log_request(method, path, elapsed, response.status_code, trace_id, actor)
+        # 先登记状态，再提交事务 + 落 span：保证「接口返回成功」与「数据可查」是同一时刻
+        if getattr(request.state, "span_info", None) is not None:
+            request.state.span_info["status_code"] = response.status_code
+            request.state.span_info["status_ok"] = response.status_code < 400
+            request.state.span_info["actor"] = actor
+        finalize_request(request, response.status_code)
+        return response
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -83,16 +203,6 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-
-    @app.middleware("http")
-    async def trace_middleware(request: Request, call_next):
-        trace_id = request.headers.get("X-Trace-Id") or ulid()
-        request.state.trace_id = trace_id
-        started = time.perf_counter()
-        response = await call_next(request)
-        response.headers["X-Trace-Id"] = trace_id
-        response.headers["X-Elapsed-Ms"] = str(int((time.perf_counter() - started) * 1000))
-        return response
 
     @app.exception_handler(ApiError)
     async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
@@ -108,7 +218,7 @@ def create_app() -> FastAPI:
     @app.exception_handler(Exception)
     async def unhandled_handler(request: Request, exc: Exception) -> JSONResponse:
         trace_id = getattr(request.state, "trace_id", ulid())
-        log.exception("未处理异常 trace=%s", trace_id)
+        log.exception("未处理异常", extra={"trace_id": trace_id, "path": str(request.url.path)})
         error = internal(f"{type(exc).__name__}: {exc}"[:300])
         return JSONResponse(status_code=500, content=error_payload(error, trace_id))
 
@@ -121,9 +231,11 @@ def create_app() -> FastAPI:
         aging.router,
         returns.router,
         agents.router,
+        revisions.router,
         approvals.router,
         actions.router,
         audit.router,
+        observability.router,
         mock.router,
         events.router,
     ):
@@ -141,7 +253,9 @@ def create_app() -> FastAPI:
                     "db": settings.database_url.split(":")[0],
                     "llm_mode": settings.llm_mode,
                     "mock_mode": settings.adapter_mode,
+                    "auth_mode": settings.auth_mode,
                     "version": app.version,
+                    "schema_version": SCHEMA_TARGET,
                     "snapshot_version": version,
                 },
                 {
@@ -171,6 +285,32 @@ def create_app() -> FastAPI:
             return FileResponse(static_dir / "index.html")
 
     return app
+
+
+def _bearer_actor(request: Request, settings) -> str | None:
+    """只为限流取 actor；真正的鉴权在 deps.get_ctx 里做（要能返回 401）。"""
+    header = request.headers.get("authorization") or ""
+    if not header.lower().startswith("bearer "):
+        return None
+    token = header[7:].strip()
+    for value, _role, actor in settings.api_tokens:
+        if value == token:
+            return actor
+    return None
+
+
+def log_request(method: str, path: str, elapsed_ms: int, status_code: int, trace_id: str, actor: str) -> None:
+    log.info(
+        "请求完成",
+        extra={
+            "trace_id": trace_id,
+            "actor": actor,
+            "method": method,
+            "path": path,
+            "status": status_code,
+            "elapsed_ms": elapsed_ms,
+        },
+    )
 
 
 app = create_app()

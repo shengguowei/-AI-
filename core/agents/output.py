@@ -33,6 +33,9 @@ class Evidence(BaseModel):
     source_pk: str
     snapshot_version: str
     as_of: datetime | None = None
+    # 人工补充的证据必须能与模型推断区分：manual=True 且 basis 必填
+    manual: bool = False
+    basis: str | None = None
 
 
 class Hypothesis(BaseModel):
@@ -88,6 +91,11 @@ class AgentOutput(BaseModel):
     risks_and_gaps: list[RiskGap] = Field(default_factory=list)
     review_plan: ReviewPlan = Field(default_factory=ReviewPlan)
     extra: dict[str, Any] = Field(default_factory=dict)
+    # 人工修订痕迹：原始输出 r0，第一次修订 r1。没有这两个字段，
+    # pydantic 会在 model_dump 时把修订信息静默丢掉，前端永远看不到人改过。
+    revision_no: int = 0
+    revised_by: str | None = None
+    revised_at: str | None = None
 
 
 def validate_output(output: AgentOutput) -> AgentOutput:

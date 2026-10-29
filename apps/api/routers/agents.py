@@ -34,6 +34,8 @@ def run_agent(ctx: Ctx, agent: str, payload: RunRequest) -> dict:
         trigger=payload.trigger,
         actor=ctx.actor,
         options=payload.options,
+        trace_id=ctx.trace_id,
+        parent_span_id=ctx.span_id or None,
     )
     data = dict(result["output"])
     data["tool_trace"] = result["tool_trace"]
@@ -41,7 +43,12 @@ def run_agent(ctx: Ctx, agent: str, payload: RunRequest) -> dict:
         ctx,
         data,
         degraded=result["degraded"],
-        extra={"run_id": result["run_id"], "run_status": result["status"], "duration_ms": result["duration_ms"]},
+        extra={
+            "run_id": result["run_id"],
+            "run_status": result["status"],
+            "duration_ms": result["duration_ms"],
+            "trace_id": result.get("trace_id"),
+        },
     )
 
 

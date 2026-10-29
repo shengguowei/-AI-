@@ -15,6 +15,10 @@ sys.path.insert(0, str(ROOT))
 TEST_DB = ROOT / "data" / "test.db"
 os.environ["DATABASE_URL"] = "sqlite:///" + TEST_DB.as_posix()
 os.environ.setdefault("MOCK_LATENCY_MS", "0")
+# 功能测试不该被限流干扰；限流本身在 test_observability.py 里用独立 app 单独验证
+os.environ["RATE_LIMIT_PER_MINUTE"] = "1000000"
+os.environ["WRITE_RATE_LIMIT_PER_MINUTE"] = "1000000"
+os.environ["LOG_LEVEL"] = "WARNING"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

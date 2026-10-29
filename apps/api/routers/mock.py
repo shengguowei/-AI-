@@ -30,6 +30,8 @@ EDITABLE = {
 class ResetRequest(BaseModel):
     dataset: str = "sku_a_v1"
     keep_faults: bool = True
+    # 重置世界时默认把时钟拨回数据集起点；跑时间旅行对照实验时显式传 false
+    reset_clock: bool = True
 
 
 class ClockRequest(BaseModel):
@@ -65,7 +67,13 @@ def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
     unknown = [name for name in names if name not in loader.available_datasets()]
     if unknown:
         raise not_found("数据集", ",".join(unknown))
-    result = loader.reset(ctx.session, ctx.clock, datasets=names, keep_faults=payload.keep_faults)
+    result = loader.reset(
+        ctx.session,
+        ctx.clock,
+        datasets=names,
+        keep_faults=payload.keep_faults,
+        reset_clock=payload.reset_clock,
+    )
     return respond(ctx, result)
 
 

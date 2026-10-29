@@ -1,0 +1,130 @@
+"""轻量迁移器：让「已有库」能跟上代码，而不是只能删库重来。
+
+为什么不用 Alembic：
+- 本项目的表结构由 DDL 文档 + create_all 双轨维护，引入 Alembic 需要先把
+  全部 36 张表 autogenerate 成初始版本，收益小、风险大；
+- 但**绝不能**只靠 create_all——它只建缺失的表，不会给已有表加列。
+  真实事故：给 agent_run 加了 created_at，新库正常，老库直接 500。
+
+所以这里做两件事：
+1. 用反射对比「代码期望的表/列」与「库里实际有的」，把缺的列补上；
+2. 把每一步记进 schema_migration，可审计、可重复执行。
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import inspect, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from core.db.models import SchemaMigration
+from core.ids import ulid
+
+log = logging.getLogger("wh.migrate")
+
+# (版本号, 说明, 需要存在的列清单) —— 列不存在就 ALTER TABLE ADD COLUMN
+COLUMN_PATCHES: list[tuple[str, str, list[tuple[str, str, str]]]] = [
+    (
+        "2026.10.29-obs",
+        "可观测性与人工修订：agent_run 增加墙钟时间",
+        [
+            # (表, 列, 类型)
+            ("agent_run", "created_at", "TIMESTAMP"),
+        ],
+    ),
+    (
+        "2026.10.29-obs2",
+        "output_revision 增加墙钟时间（指标窗口不能用业务时钟）",
+        [
+            ("output_revision", "recorded_at", "TIMESTAMP"),
+        ],
+    ),
+]
+
+
+def _existing_columns(engine: Engine, table: str) -> set[str]:
+    inspector = inspect(engine)
+    if table not in inspector.get_table_names():
+        return set()
+    return {column["name"] for column in inspector.get_columns(table)}
+
+
+def _applied_versions(session: Session) -> set[str]:
+    try:
+        rows = session.execute(text("SELECT version FROM schema_migration")).all()
+        return {row[0] for row in rows}
+    except Exception:  # noqa: BLE001 - 表还不存在说明是全新库
+        return set()
+
+
+def _record(session: Session, version: str, description: str, applied: list[str]) -> None:
+    existing = session.query(SchemaMigration).filter(SchemaMigration.version == version).one_or_none()
+    if existing is None:
+        session.add(
+            SchemaMigration(
+                id=ulid(),
+                version=version,
+                description=f"{description}（{', '.join(applied)}）"[:200] if applied else description,
+                applied_at=datetime.now(UTC),
+            )
+        )
+    session.commit()
+
+
+def apply_migrations(engine: Engine, session: Session) -> dict[str, Any]:
+    """返回 {applied: [...], skipped: [...]}，启动日志里会打出来。"""
+    applied_versions = _applied_versions(session)
+    added: list[str] = []
+    skipped: list[str] = []
+
+    for version, description, patches in COLUMN_PATCHES:
+        changed: list[str] = []
+        for table, column, ddl_type in patches:
+            columns = _existing_columns(engine, table)
+            if not columns:
+                # 表都不存在：create_all 已经处理，这里不重复建
+                continue
+            if column in columns:
+                continue
+            session.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl_type}"))
+            session.commit()
+            changed.append(f"{table}.{column}")
+            added.append(f"{table}.{column}")
+            log.warning("迁移补列：%s.%s (%s)", table, column, version)
+
+        if version in applied_versions and not changed:
+            skipped.append(version)
+        else:
+            _record(session, version, description, changed)
+
+    # 补列之后要回填，否则老数据在指标窗口里是「不存在」的：
+    # created_at 为 NULL 的行会被 coalesce 到业务时钟时间，时间旅行后就落到窗口外。
+    backfilled = _backfill_null_wall_clock(session)
+    if backfilled:
+        log.warning("回填墙钟时间 %s 行", backfilled)
+
+    return {"applied": added, "skipped": skipped, "backfilled": backfilled}
+
+
+def _backfill_null_wall_clock(session: Session) -> int:
+    """老库补列后回填。
+
+    agent_run.created_at / output_revision.recorded_at 都是「墙钟」，
+    老数据没有就只能拿业务时间顶着——不完美，但比让指标窗口把它们判成不存在要好。
+    """
+    total = 0
+    for statement in (
+        "UPDATE agent_run SET created_at = started_at WHERE created_at IS NULL",
+        "UPDATE output_revision SET recorded_at = created_at WHERE recorded_at IS NULL",
+    ):
+        try:
+            result = session.execute(text(statement))
+            session.commit()
+            total += int(result.rowcount or 0)
+        except Exception:  # noqa: BLE001 - 表或列还不存在时跳过
+            session.rollback()
+    return total

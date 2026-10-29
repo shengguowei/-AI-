@@ -8,9 +8,10 @@ from core.errors import forbidden, rule_violation
 ROLE_CAPABILITIES: dict[str, set[str]] = {
     # 查看者只读：运行 Agent 会写入审计、动作草稿与审批单，属于写边界
     "viewer": {"read"},
-    "operator": {"read", "run_agent", "draft", "mock"},
-    "approver": {"read", "run_agent", "draft", "decide", "execute", "audit"},
-    "admin": {"read", "run_agent", "draft", "decide", "execute", "audit", "mock"},
+    # 运营可修订结论措辞/备注；审批人可改动作与证据；告警确认对三线开放
+    "operator": {"read", "run_agent", "draft", "mock", "revise_output", "ack_alert"},
+    "approver": {"read", "run_agent", "draft", "decide", "execute", "audit", "revise_output", "ack_alert"},
+    "admin": {"read", "run_agent", "draft", "decide", "execute", "audit", "mock", "revise_output", "ack_alert"},
 }
 
 ACTION_TYPE_ROLES = {

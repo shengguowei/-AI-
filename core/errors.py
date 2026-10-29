@@ -64,6 +64,18 @@ def stale_snapshot(message: str = "快照已过期，需重新计算", **details
     return ApiError(409, "WH-409-STALE_SNAPSHOT", message, details)
 
 
+def version_conflict(message: str = "版本冲突，请刷新后重试", **details: Any) -> ApiError:
+    return ApiError(409, "WH-409-VERSION_CONFLICT", message, details)
+
+
+def state_conflict(message: str, **details: Any) -> ApiError:
+    return ApiError(409, "WH-409-STATE_CONFLICT", message, details)
+
+
+def revision_invalid(message: str, **details: Any) -> ApiError:
+    return ApiError(422, "WH-422-REVISION_INVALID", message, details)
+
+
 def rule_violation(message: str, **details: Any) -> ApiError:
     return ApiError(422, "WH-422-RULE_VIOLATION", message, details)
 

@@ -110,3 +110,14 @@ def as_utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
     return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def dispose_engine() -> None:
+    """优雅关闭：释放连接池。SQLite 还需要 checkpoint，否则 WAL 文件会留残留。"""
+    global _engine
+    if _engine is None:
+        return
+    try:
+        _engine.dispose()
+    finally:
+        _engine = None
