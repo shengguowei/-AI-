@@ -1,11 +1,17 @@
-import { Alert, Card, Col, Descriptions, Empty, Row, Space, Table, Tag, Timeline, Typography } from "antd";
+import { Alert, Button, Card, Col, Descriptions, Empty, Row, Space, Table, Tag, Timeline, Tooltip, Typography } from "antd";
 import type { AgentOutput, Evidence } from "../api/client";
 import { JsonBlock, MoneyText } from "./ui";
 
 const { Text, Paragraph, Title } = Typography;
 
 /** 七段式输出面板：结论 → 证据 → 假设 → 协作 → 动作 → 待确认 → 风险 → 复盘 */
-export function AgentOutputView(props: { output: AgentOutput | null; loading?: boolean; onEvidence?: (row: Evidence) => void }) {
+export function AgentOutputView(props: {
+  output: AgentOutput | null;
+  loading?: boolean;
+  onEvidence?: (row: Evidence) => void;
+  onRevise?: () => void;
+  runId?: string | null;
+}) {
   const output = props.output;
   if (!output) {
     return (
@@ -18,8 +24,49 @@ export function AgentOutputView(props: { output: AgentOutput | null; loading?: b
 
   return (
     <Space direction="vertical" size={12} style={{ width: "100%" }}>
-      <Card size="small" title="① 结论" styles={{ body: { paddingTop: 12 } }}>
-        <Paragraph style={{ marginBottom: 0, fontSize: 15, lineHeight: 1.9 }}>{output.conclusion}</Paragraph>
+      <Card
+        size="small"
+        title={
+          <Space>
+            <span>① 结论</span>
+            {output.revision_no ? (
+              <Tooltip title={`最后一次人工修订：${output.revised_by || "—"} @ ${output.revised_at || ""}`}>
+                <Tag color="blue">已人工修订 r{output.revision_no}</Tag>
+              </Tooltip>
+            ) : (
+              <Tag>模型原始输出</Tag>
+            )}
+          </Space>
+        }
+        extra={
+          props.onRevise && props.runId ? (
+            <Button size="small" onClick={props.onRevise}>
+              人工修订
+            </Button>
+          ) : null
+        }
+        styles={{ body: { paddingTop: 12 } }}
+      >
+        <Paragraph style={{ marginBottom: 0, fontSize: 15, lineHeight: 1.9, whiteSpace: "pre-wrap" }}>
+          {output.conclusion}
+        </Paragraph>
+        {(extra.manual_notes || []).length ? (
+          <Alert
+            style={{ marginTop: 12 }}
+            type="warning"
+            showIcon
+            message={`人工备注 ${extra.manual_notes.length} 条`}
+            description={
+              <Space direction="vertical" size={2}>
+                {extra.manual_notes.map((note: { by: string; at: string; text: string }, index: number) => (
+                  <Text key={index} style={{ fontSize: 12 }}>
+                    [{note.by} {new Date(note.at).toLocaleString("zh-CN")}] {note.text}
+                  </Text>
+                ))}
+              </Space>
+            }
+          />
+        ) : null}
         {extra.draft ? (
           <Alert
             style={{ marginTop: 12 }}
@@ -132,13 +179,7 @@ export function AgentOutputView(props: { output: AgentOutput | null; loading?: b
             {output.human_confirm.length ? (
               <Space direction="vertical" size={10} style={{ width: "100%" }}>
                 {output.human_confirm.map((item, index) => (
-                  <Alert
-                    key={index}
-                    type={item.blocking ? "warning" : "info"}
-                    showIcon
-                    message={item.question}
-                    description={item.options?.join(" / ")}
-                  />
+                  <Alert key={index} type="info" showIcon message={item} />
                 ))}
               </Space>
             ) : (

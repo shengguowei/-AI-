@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Card, Col, Descriptions, InputNumber, Row, Select, Space, Table, Tag, Typography, message } from "antd";
 import { api, runAgent, type AgentOutput, type Envelope, type Evidence } from "../api/client";
 import { AgentOutputView, PageTitle } from "../components/AgentOutput";
+import { useRevision } from "../components/useRevision";
 import { JsonBlock, KpiCard } from "../components/ui";
 
 const { Text } = Typography;
@@ -13,6 +14,7 @@ export default function P3Discrepancy() {
   const [windowDays, setWindowDays] = useState(7);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<Envelope<AgentOutput> | null>(null);
+  const revision = useRevision(result, setResult);
   const [timeline, setTimeline] = useState<any[] | null>(null);
 
   const loadCases = () => {
@@ -159,6 +161,8 @@ export default function P3Discrepancy() {
           <div style={{ marginTop: 12 }}>
             <AgentOutputView
               output={result.data}
+              runId={revision.canRevise ? result.meta.run_id : null}
+              onRevise={revision.canRevise ? revision.openRevision : undefined}
               onEvidence={(row: Evidence) => {
                 api
                   .get<any>(`/evidence/${encodeURIComponent(row.id || row.source_pk)}`)
@@ -181,6 +185,7 @@ export default function P3Discrepancy() {
           提示：差异单在当前快照下为空，说明本次差异已被闭环，或尚未生成。
         </Text>
       ) : null}
+      {revision.revisionPanel}
     </div>
   );
 }

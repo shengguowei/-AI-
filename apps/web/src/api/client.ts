@@ -124,13 +124,15 @@ export type ActionItem = {
   status: string;
 };
 
-export type HumanConfirm = { question: string; options?: string[]; blocking?: boolean };
+export type HumanConfirm = string;
 
 export type RiskGap = { type: string; detail: string; impact: string };
 
 export type ReviewPlan = { after_days: number; metrics: string[]; owner?: string };
 
 export type AgentOutput = {
+  run_id?: string;
+  agent?: string;
   conclusion: string;
   evidence: Evidence[];
   hypotheses: Hypothesis[];
@@ -141,6 +143,9 @@ export type AgentOutput = {
   review_plan: ReviewPlan;
   extra?: Record<string, any>;
   tool_trace?: ToolTraceItem[];
+  revision_no?: number;
+  revised_by?: string | null;
+  revised_at?: string | null;
 };
 
 export type ToolTraceItem = {
@@ -239,3 +244,158 @@ export type ActionLogRow = {
   created_at: string;
   suggestion?: string | null;
 };
+
+// ---------------- 可观测性 ----------------
+export type ObservabilitySummary = {
+  window_minutes: number;
+  as_of: string;
+  runs: {
+    total: number;
+    succeeded: number;
+    failed: number;
+    degraded: number;
+    success_rate: number | null;
+    degrade_rate: number | null;
+    p50_ms: number;
+    p95_ms: number;
+    p99_ms: number;
+    max_ms: number;
+    by_agent: { agent: string; runs: number; failed: number; degraded: number; avg_ms: number }[];
+  };
+  tools: {
+    total: number;
+    failed: number;
+    fail_rate: number | null;
+    p95_ms: number;
+    slowest: { tool: string; calls: number; failed: number; avg_ms: number; max_ms: number }[];
+  };
+  approvals: { pending: number; overdue: number; approved: number; rejected: number };
+  alerts: { open: number; acked: number; by_severity: Record<string, number> };
+  spans: { total: number; failed: number; degraded?: number; by_kind: Record<string, number> };
+  revisions: number;
+  saturation: {
+    open_alerts: number;
+    pending_approvals: number;
+    queued_runs: number;
+    unactioned_suggestions: number;
+    level: string;
+  };
+  thresholds: {
+    slow_run_ms: number;
+    slow_tool_ms: number;
+    slow_request_ms: number;
+    approval_ttl_hours: number;
+  };
+};
+
+export type AlertItem = {
+  alert_no: string;
+  code: string;
+  severity: "critical" | "warning" | "info" | string;
+  title: string;
+  detail: string;
+  ref_type?: string | null;
+  ref_id?: string | null;
+  status: string;
+  acked_by?: string | null;
+  acked_at?: string | null;
+  ack_note?: string | null;
+  created_at: string;
+};
+
+export type TraceSpan = {
+  span_id: string;
+  parent_span_id?: string | null;
+  name: string;
+  kind: string;
+  status: string;
+  error_code?: string | null;
+  run_id?: string | null;
+  seq: number;
+  started_at: string;
+  duration_ms: number;
+  attributes: Record<string, unknown>;
+  children: TraceSpan[];
+};
+
+export type TraceTree = {
+  trace_id: string;
+  spans: TraceSpan[];
+  tree: TraceSpan[];
+  summary: {
+    span_count: number;
+    total_duration_ms: number;
+    slowest_span: string | null;
+    slowest_ms: number;
+    failed_count: number;
+    degraded_count?: number;
+    kinds: string[];
+  };
+};
+
+export type TimelineEvent = {
+  at: string;
+  kind: string;
+  name: string;
+  status: string;
+  duration_ms: number;
+  detail: Record<string, unknown>;
+};
+
+export type RunTimeline = {
+  run_id: string;
+  agent: string;
+  status: string;
+  trace_id?: string | null;
+  started_at: string;
+  duration_ms?: number | null;
+  revision_no: number;
+  events: TimelineEvent[];
+};
+
+export type HealthCheck = { name: string; ok: boolean; detail: string; critical: boolean };
+export type HealthReport = { ready: boolean; checks: HealthCheck[]; checked_at: string };
+
+// ---------------- 人工修订 ----------------
+export type RevisionOp = { op: string; value: Record<string, unknown> };
+
+export type RevisionItem = {
+  run_id: string;
+  revision_no: number;
+  editor_id: string;
+  editor_role: string;
+  reason: string;
+  ops: RevisionOp[];
+  diff_summary: { op: string; target?: unknown; before?: unknown; after?: unknown; note?: string }[];
+  validation: Record<string, unknown>;
+  affected_actions: Record<string, unknown>[];
+  status: string;
+  created_at: string;
+};
+
+export type RevisionDiff = {
+  run_id: string;
+  from: number;
+  to: number;
+  changed: boolean;
+  changes: { field: string; before: unknown; after: unknown }[];
+};
+
+export function listRevisions(runId: string) {
+  return api.get<{ run_id: string; current_revision: number; items: RevisionItem[] }>(`/runs/${runId}/revisions`);
+}
+
+export function submitRevision(
+  runId: string,
+  payload: { reason: string; expected_revision: number; ops: RevisionOp[] },
+) {
+  return api.post<{ revision: RevisionItem; output: AgentOutput; revision_no: number }>(
+    `/runs/${runId}/revisions`,
+    payload,
+  );
+}
+
+export function fetchRevisionDiff(runId: string, fromNo: number, toNo?: number) {
+  const query = toNo === undefined ? `from_no=${fromNo}` : `from_no=${fromNo}&to_no=${toNo}`;
+  return api.get<RevisionDiff>(`/runs/${runId}/diff?${query}`);
+}

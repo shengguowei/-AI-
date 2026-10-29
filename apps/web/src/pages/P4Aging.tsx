@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, Col, Empty, Row, Select, Space, Table, Tag, Typography, message } from "antd";
 import { api, runAgent, type AgentOutput, type Envelope, type Evidence, type PositionRow } from "../api/client";
 import { AgentOutputView, PageTitle } from "../components/AgentOutput";
+import { useRevision } from "../components/useRevision";
 import { EChart, KpiCard } from "../components/ui";
 
 const { Text } = Typography;
@@ -22,6 +23,7 @@ export default function P4Aging() {
   const [options, setOptions] = useState<string[]>(["keep", "transfer", "discount", "remove"]);
   const [simulate, setSimulate] = useState<any>(null);
   const [result, setResult] = useState<Envelope<AgentOutput> | null>(null);
+  const revision = useRevision(result, setResult);
   const [loading, setLoading] = useState(false);
 
   const loadMatrix = () => {
@@ -235,6 +237,7 @@ export default function P4Aging() {
           }}
         />
       </div>
+      {revision.revisionPanel}
     </div>
   );
 }

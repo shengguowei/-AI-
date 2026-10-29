@@ -18,6 +18,7 @@ import {
 } from "antd";
 import { api, idempotencyKey, runAgent, type AgentOutput, type Evidence, type Envelope } from "../api/client";
 import { AgentOutputView, PageTitle } from "../components/AgentOutput";
+import { useRevision } from "../components/useRevision";
 import { EChart, JsonBlock, KpiCard, LevelTag } from "../components/ui";
 
 const { Text } = Typography;
@@ -30,6 +31,7 @@ export default function P2Replenishment() {
   const [mode, setMode] = useState<"auto" | "off">("auto");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<Envelope<AgentOutput> | null>(null);
+  const revision = useRevision(result, setResult);
   const [evidence, setEvidence] = useState<{ claim: string; payload: any } | null>(null);
 
   useEffect(() => {
@@ -231,6 +233,8 @@ export default function P2Replenishment() {
           <div style={{ marginTop: 12 }}>
             <AgentOutputView
               output={result.data}
+              runId={revision.canRevise ? result.meta.run_id : null}
+              onRevise={revision.canRevise ? revision.openRevision : undefined}
               loading={loading}
               onEvidence={(row: Evidence) => {
                 api
@@ -259,6 +263,7 @@ export default function P2Replenishment() {
         </Descriptions>
         <JsonBlock value={evidence?.payload?.source?.row} maxHeight={320} />
       </Modal>
+      {revision.revisionPanel}
     </div>
   );
 }

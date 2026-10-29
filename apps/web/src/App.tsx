@@ -6,6 +6,7 @@ import {
   DashboardOutlined,
   ExperimentOutlined,
   InboxOutlined,
+  MonitorOutlined,
   ReconciliationOutlined,
   RollbackOutlined,
 } from "@ant-design/icons";
@@ -17,11 +18,12 @@ import P4Aging from "./pages/P4Aging";
 import P5Returns from "./pages/P5Returns";
 import P6Audit from "./pages/P6Audit";
 import P7Mock from "./pages/P7Mock";
+import P8Observability from "./pages/P8Observability";
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
 
-type PageKey = "p1" | "p2" | "p3" | "p4" | "p5" | "p6" | "p7";
+type PageKey = "p1" | "p2" | "p3" | "p4" | "p5" | "p6" | "p7" | "p8";
 
 type Nav = (key: string) => void;
 
@@ -33,6 +35,7 @@ const PAGES: { key: PageKey; label: string; icon: React.ReactNode; render: (nav:
   { key: "p5", label: "P5 退货分级", icon: <RollbackOutlined />, render: () => <P5Returns />, desc: "A4 退货定级" },
   { key: "p6", label: "P6 审批与审计", icon: <AuditOutlined />, render: () => <P6Audit />, desc: "闸门 / 回放" },
   { key: "p7", label: "P7 Mock 控制台", icon: <ExperimentOutlined />, render: () => <P7Mock />, desc: "时钟 / 故障 / 场景" },
+  { key: "p8", label: "P8 运行监控", icon: <MonitorOutlined />, render: () => <P8Observability />, desc: "链路 / 指标 / 告警" },
 ];
 
 export default function App() {
@@ -74,6 +77,9 @@ export default function App() {
             {health ? (
               <>
                 <Tag color={health.snapshot_version ? "blue" : "default"}>快照 {health.snapshot_version || "—"}</Tag>
+                <Tag color={health.auth_mode === "token" ? "green" : "orange"}>
+                  {health.auth_mode === "token" ? "鉴权 token" : "鉴权 dev"}
+                </Tag>
                 <Tag color={health.mock_mode === "mock" ? "geekblue" : "green"}>数据源 {health.mock_mode}</Tag>
                 <Badge
                   status={health.llm_mode === "live" ? "success" : "warning"}

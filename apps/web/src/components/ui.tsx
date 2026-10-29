@@ -1,6 +1,47 @@
 import { Card, Empty, Tag, Tooltip, Typography } from "antd";
-import * as echarts from "echarts";
+// 只注册用到的图表与组件：全量 import 会把 echarts 打成 1MB，
+// 这里按需注册后约 300KB。新增图表类型时记得同步注册。
+import * as echarts from "echarts/core";
+import { BarChart, LineChart } from "echarts/charts";
+import {
+  GridComponent,
+  LegendComponent,
+  MarkLineComponent,
+  TitleComponent,
+  TooltipComponent,
+} from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
+import type { ComposeOption } from "echarts/core";
+import type { BarSeriesOption, LineSeriesOption } from "echarts/charts";
+import type {
+  GridComponentOption,
+  LegendComponentOption,
+  MarkLineComponentOption,
+  TitleComponentOption,
+  TooltipComponentOption,
+} from "echarts/components";
 import { useEffect, useRef } from "react";
+
+echarts.use([
+  BarChart,
+  LineChart,
+  GridComponent,
+  LegendComponent,
+  MarkLineComponent,
+  TitleComponent,
+  TooltipComponent,
+  CanvasRenderer,
+]);
+
+type ChartOption = ComposeOption<
+  | BarSeriesOption
+  | LineSeriesOption
+  | GridComponentOption
+  | LegendComponentOption
+  | MarkLineComponentOption
+  | TitleComponentOption
+  | TooltipComponentOption
+>;
 
 const { Text } = Typography;
 
@@ -49,7 +90,7 @@ export function JsonBlock({ value, maxHeight = 260 }: { value: unknown; maxHeigh
   );
 }
 
-export function EChart({ option, height = 260 }: { option: echarts.EChartsOption; height?: number }) {
+export function EChart({ option, height = 260 }: { option: ChartOption; height?: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
 

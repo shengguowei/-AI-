@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Card, Col, Descriptions, Row, Select, Space, Table, Tag, Typography, message } from "antd";
 import { api, runAgent, type AgentOutput, type Envelope } from "../api/client";
 import { AgentOutputView, PageTitle } from "../components/AgentOutput";
+import { useRevision } from "../components/useRevision";
 import { KpiCard } from "../components/ui";
 
 const { Text } = Typography;
@@ -19,6 +20,7 @@ export default function P5Returns() {
   const [cases, setCases] = useState<any[]>([]);
   const [rma, setRma] = useState<string>();
   const [result, setResult] = useState<Envelope<AgentOutput> | null>(null);
+  const revision = useRevision(result, setResult);
   const [loading, setLoading] = useState(false);
 
   const loadCases = () => {
@@ -202,6 +204,7 @@ export default function P5Returns() {
           </Descriptions>
         </Card>
       ) : null}
+      {revision.revisionPanel}
     </div>
   );
 }
