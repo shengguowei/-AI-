@@ -4,7 +4,7 @@
 PY ?= .venv/Scripts/python.exe
 API ?= .venv/Scripts/python.exe -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
 
-.PHONY: help install dev seed reset migrate test verify lint invariants demo web build-web e2e clean
+.PHONY: help install dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs clean
 
 help:
 	@echo "install     创建 .venv 并安装依赖"
@@ -18,6 +18,9 @@ help:
 	@echo "demo        CLI 跑 4 个 Agent，打印七段式结论"
 	@echo "web         前端开发服务器（Vite，5173）"
 	@echo "build-web   构建前端到 apps/web/dist 由 API 托管"
+	@echo "scan        手动触发告警巡检（超期审批 / 不变量）"
+	@echo "alerts      列出未确认告警"
+	@echo "obs         打印黄金指标（成功率 / P95 / 工具失败率）"
 
 install:
 	python -m venv .venv
@@ -59,6 +62,15 @@ web:
 
 build-web:
 	cd apps/web && npm run build
+
+scan:
+	$(PY) scripts/scan_alerts.py --scan
+
+alerts:
+	$(PY) scripts/scan_alerts.py --list
+
+obs:
+	$(PY) scripts/scan_alerts.py --summary
 
 clean:
 	rm -rf .venv data apps/web/dist apps/web/node_modules .pytest_cache
