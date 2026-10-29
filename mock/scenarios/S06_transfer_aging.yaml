@@ -1,0 +1,48 @@
+id: S06_transfer_aging
+name: 调拨不重置计龄（继承首次入库时间）
+case: C6
+dataset: sku_a_v1
+steps:
+  - op: reset
+    dataset: sku_a_v1
+  - op: post
+    path: /api/v1/actions
+    json:
+      action_type: transfer_request
+      agent: scenario
+      payload:
+        batch_ids: ["B-0910"]
+        qty: 20
+        to_warehouse: WH-B
+        from_warehouse: WH-A
+    save_as: act
+    expect:
+      - path: act.data.status
+        eq: pending
+  - op: post
+    path: /api/v1/approvals/{act.data.approval_id}/decide
+    json:
+      decision: approve
+      reason: ""
+    save_as: dec
+    expect:
+      - path: dec.data.status
+        eq: approved
+  - op: post
+    path: /api/v1/actions/{act.data.action_id}/execute
+    headers:
+      X-Actor-Id: scenario_runner
+      X-Role: admin
+      Idempotency-Key: s06-exec-1
+    save_as: ex
+    expect:
+      - path: ex.data.status
+        eq: succeeded
+      - path: ex.data.effects.moved_qty
+        eq: 20
+  - op: post
+    path: /api/v1/mock/invariants/check
+    save_as: inv
+expect:
+  - path: inv.data.all_ok
+    eq: true

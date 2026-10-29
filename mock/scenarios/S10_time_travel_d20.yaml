@@ -1,0 +1,53 @@
+id: S10_time_travel_d20
+name: 时间旅行第 20 天（在途 500 转可售、缺口后移、库龄变老）
+case: C10
+dataset: sku_a_v1
+steps:
+  - op: reset
+    dataset: sku_a_v1
+  # 逐日重放 20 天：真实产生出库流水、收货入库与每日快照，不是只改日期字段
+  - op: clock
+    target: "2026-10-24T08:00:00Z"
+    save_as: clock
+    expect:
+      - path: clock.data.advanced_days
+        eq: 20
+      - path: clock.data.snapshots_created
+        eq: 20
+      # 12 天有货日出库 + 1 次收货 + 到货当日出库 = 14 个真实业务事件。
+      # 第 13–19 天因缺货没有出库事件，这正是"逐日重放"与"只改日期"的区别。
+      - path: clock.data.events_applied
+        gte: 12
+  - op: run_agent
+    agent: inventory_risk
+    input:
+      sku: SKU-A
+      warehouse_code: WH-A
+    options:
+      horizon_days: 60
+    save_as: risk
+    expect:
+      # 在途 500 已经到货 → 转成可售，不再有在途
+      - path: risk.data.extra.in_transit_qty
+        eq: 0
+      # 到货 500 - 当日销 25 = 475，覆盖 19 天，缺口从第 13 天后移到第 20 天
+      - path: risk.data.extra.available_qty
+        eq: 475
+      - path: risk.data.extra.coverage_days
+        eq: 19.0
+      - path: risk.data.extra.first_gap_day
+        eq: 20
+      # 需求口径没被缺货日带偏（12 天有货日均值仍是 25）
+      - path: risk.data.extra.daily_qty
+        eq: 25.0
+  - op: get
+    path: /api/v1/aging/matrix?warehouse_code=WH-A
+    save_as: aging
+expect:
+  - path: clock.data.now
+    contains: ["2026-10-24"]
+  # 库龄分桶仍然成立（90+ 桶存在），在库总量 = 475 可售 + 40 预留 + 20 不可售
+  - path: aging.data.buckets.3.key
+    eq: "90+"
+  - path: aging.data.totals.on_hand_qty
+    gte: 500

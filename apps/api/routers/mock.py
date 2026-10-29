@@ -1,0 +1,160 @@
+"""Mock 控制台：数据集、时钟（事件重放）、故障、实体、不变量、场景。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter
+from pydantic import BaseModel, Field
+
+from apps.api.deps import Ctx
+from apps.api.envelope import respond
+from core.db.models import Batch, EventInbox, InboundOrderLine, InventoryLedger, ReturnCase
+from core.errors import invalid_argument, not_found
+from mock.world import eventgen, loader
+from mock.world import faults as faults_module
+from mock.world import invariants as invariants_module
+
+router = APIRouter(prefix="/mock", tags=["mock"])
+
+EDITABLE = {
+    "batch": Batch,
+    "inbound_order_line": InboundOrderLine,
+    "return_case": ReturnCase,
+    "inventory_ledger": InventoryLedger,
+    "event_inbox": EventInbox,
+}
+
+
+class ResetRequest(BaseModel):
+    dataset: str = "sku_a_v1"
+    keep_faults: bool = True
+
+
+class ClockRequest(BaseModel):
+    target: datetime
+    mode: str = "replay"
+    step_days: int = 1
+
+
+class FaultItem(BaseModel):
+    code: str
+    enabled: bool = False
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class FaultRequest(BaseModel):
+    faults: list[FaultItem]
+
+
+@router.get("/datasets")
+def datasets(ctx: Ctx) -> dict:
+    ctx.require("mock")
+    return respond(
+        ctx,
+        {"available": loader.available_datasets(), "active": loader.active_datasets(ctx.session), "seed": ctx.settings.random_seed},
+    )
+
+
+@router.post("/reset")
+def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
+    ctx.require("mock")
+    payload = payload or ResetRequest()
+    names = loader.available_datasets() if payload.dataset in ("all", "") else [payload.dataset]
+    unknown = [name for name in names if name not in loader.available_datasets()]
+    if unknown:
+        raise not_found("数据集", ",".join(unknown))
+    result = loader.reset(ctx.session, ctx.clock, datasets=names, keep_faults=payload.keep_faults)
+    return respond(ctx, result)
+
+
+@router.get("/clock")
+def get_clock(ctx: Ctx) -> dict:
+    ctx.require("mock")
+    return respond(
+        ctx,
+        {
+            "now": ctx.clock.now().isoformat(),
+            "today": ctx.clock.today().isoformat(),
+            "frozen": False,
+        },
+    )
+
+
+@router.put("/clock")
+def set_clock(ctx: Ctx, payload: ClockRequest) -> dict:
+    ctx.require("mock")
+    result = eventgen.advance(ctx.session, ctx.clock, payload.target, step_days=payload.step_days)
+    return respond(ctx, result, extra={"mode": payload.mode})
+
+
+@router.get("/faults")
+def get_faults(ctx: Ctx) -> dict:
+    ctx.require("mock")
+    return respond(ctx, {"faults": faults_module.snapshot_rows(ctx.session)})
+
+
+@router.put("/faults")
+def set_faults(ctx: Ctx, payload: FaultRequest) -> dict:
+    ctx.require("mock")
+    rows = faults_module.toggle(ctx.session, [item.model_dump() for item in payload.faults])
+    applied = faults_module.apply_faults(ctx.session, ctx.clock)
+    return respond(ctx, {"faults": rows, "applied": applied, "note": "故障在数据层注入，重置数据集后需重新开启"})
+
+
+@router.patch("/entities/{entity}/{entity_id}")
+def patch_entity(ctx: Ctx, entity: str, entity_id: str, body: dict[str, Any]) -> dict:
+    ctx.require("mock")
+    model = EDITABLE.get(entity)
+    if model is None:
+        raise invalid_argument(
+            f"{entity} 不允许直接修改（快照与审计为不可变证据）",
+            editable=list(EDITABLE),
+            rule="IMMUTABLE-EVIDENCE",
+        )
+    row = ctx.session.get(model, entity_id)
+    if row is None:
+        raise not_found(entity, entity_id)
+    changed = {}
+    for key, value in body.items():
+        if not hasattr(row, key):
+            continue
+        setattr(row, key, value)
+        changed[key] = value
+    ctx.session.flush()
+    return respond(ctx, {"entity": entity, "id": entity_id, "changed": changed})
+
+
+@router.post("/invariants/check")
+def check_invariants(ctx: Ctx) -> dict:
+    ctx.require("mock")
+    results = invariants_module.check_all(ctx.session)
+    return respond(ctx, {"results": results, "all_ok": all(item["ok"] for item in results)})
+
+
+class ScenarioRunRequest(BaseModel):
+    pass
+
+
+@router.get("/scenarios")
+def scenarios(ctx: Ctx) -> dict:
+    ctx.require("mock")
+    from mock.scenarios import runner
+
+    items = runner.load_all()
+    return respond(ctx, [{"id": item["id"], "name": item.get("name"), "case": item.get("case"), "file": item["file"]} for item in items])
+
+
+@router.post("/scenarios/{scenario_id}/run")
+def run_scenario(ctx: Ctx, scenario_id: str) -> dict:
+    ctx.require("mock")
+    from fastapi.testclient import TestClient
+
+    from apps.api.main import app
+    from mock.scenarios import runner
+
+    scenario = runner.load(scenario_id)
+    with TestClient(app) as client:
+        result = runner.run(scenario, client)
+    return respond(ctx, result, extra={"scenario_id": scenario_id})

@@ -1,0 +1,605 @@
+"""31 张表 + 1 张补充表（batch_segment）+ 1 个视图，对应 05_表设计_v1.md。
+
+补充表说明（唯一偏离 DDL 的地方，必须有）：
+`inventory_snapshot_line` 需要 available/reserved/unsellable/frozen 四量，而 `batch` 只有
+`qty_remaining`。四量的来源是批次分段（一次入库的货可能一部分可售、一部分残次、一部分被
+订单预留）。没有这张表，快照四量只能靠硬编码，F4 预留泄漏与 F7 退货未质检两个场景都无法验证。
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    Computed,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    event,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from core.db.session import Base
+
+JSONType = JSON().with_variant(JSONB, "postgresql")
+
+
+def _id() -> Mapped[str]:
+    return mapped_column(String(32), primary_key=True)
+
+
+class Warehouse(Base):
+    __tablename__ = "warehouse"
+    id: Mapped[str] = _id()
+    code: Mapped[str] = mapped_column(String(16), unique=True)
+    name: Mapped[str] = mapped_column(String(64))
+    region: Mapped[str | None] = mapped_column(String(32))
+    timezone: Mapped[str] = mapped_column(String(32), default="UTC")
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ProductMapping(Base):
+    __tablename__ = "product_mapping"
+    __table_args__ = (UniqueConstraint("sku", "marketplace", "warehouse_code", name="uk_sku_mkt_wh"),)
+    id: Mapped[str] = _id()
+    sku: Mapped[str] = mapped_column(String(64))
+    asin: Mapped[str | None] = mapped_column(String(32))
+    msku: Mapped[str | None] = mapped_column(String(96))
+    marketplace: Mapped[str] = mapped_column(String(8))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    title_cn: Mapped[str | None] = mapped_column(String(200))
+    unit: Mapped[str] = mapped_column(String(8), default="EA")
+    pack_qty: Mapped[int] = mapped_column(Integer, default=1)
+    box_qty: Mapped[int] = mapped_column(Integer, default=50)
+    variant_group: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Supplier(Base):
+    __tablename__ = "supplier"
+    id: Mapped[str] = _id()
+    code: Mapped[str] = mapped_column(String(32), unique=True)
+    name: Mapped[str] = mapped_column(String(128))
+    country: Mapped[str | None] = mapped_column(String(8))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    leadtime_days_mean: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    leadtime_days_p90: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    on_time_rate: Mapped[Decimal | None] = mapped_column(Numeric(5, 4))
+    moq: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SupplierLeadtime(Base):
+    __tablename__ = "supplier_leadtime"
+    id: Mapped[str] = _id()
+    supplier_id: Mapped[str] = mapped_column(String(32), ForeignKey("supplier.id"))
+    sku: Mapped[str | None] = mapped_column(String(64))
+    mean_days: Mapped[Decimal] = mapped_column(Numeric(6, 2))
+    p90_days: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    source: Mapped[str] = mapped_column(String(32), default="history")
+    effective_from: Mapped[date] = mapped_column(Date)
+    effective_to: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SalesDaily(Base):
+    __tablename__ = "sales_daily"
+    __table_args__ = (UniqueConstraint("sku", "warehouse_code", "stat_date", name="uk_sales_sku_wh_date"),)
+    id: Mapped[str] = _id()
+    sku: Mapped[str] = mapped_column(String(64))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    stat_date: Mapped[date] = mapped_column(Date)
+    qty: Mapped[int] = mapped_column(Integer)
+    source_system: Mapped[str] = mapped_column(String(32), default="bi:mock")
+    snapshot_version: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PromotionPlan(Base):
+    __tablename__ = "promotion_plan"
+    id: Mapped[str] = _id()
+    sku: Mapped[str] = mapped_column(String(64))
+    marketplace: Mapped[str] = mapped_column(String(8))
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    uplift_ratio: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("1.00"))
+    status: Mapped[str] = mapped_column(String(16), default="planned")
+    source_system: Mapped[str] = mapped_column(String(32), default="scm:mock")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Batch(Base):
+    __tablename__ = "batch"
+    id: Mapped[str] = _id()
+    batch_no: Mapped[str] = mapped_column(String(32), unique=True)
+    sku: Mapped[str] = mapped_column(String(64))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    first_received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    qty_received: Mapped[int] = mapped_column(Integer)
+    qty_remaining: Mapped[int] = mapped_column(Integer)
+    unit_cost: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    supplier_id: Mapped[str | None] = mapped_column(String(32))
+    inbound_order_id: Mapped[str | None] = mapped_column(String(32))
+    bin_code: Mapped[str | None] = mapped_column(String(24))
+    quality_status: Mapped[str] = mapped_column(String(16), default="good")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class BatchSegment(Base):
+    """补充表：批次库存分段（available / reserved / frozen / unsellable）。"""
+
+    __tablename__ = "batch_segment"
+    id: Mapped[str] = _id()
+    batch_id: Mapped[str] = mapped_column(String(32), ForeignKey("batch.id"))
+    sku: Mapped[str] = mapped_column(String(64))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    sellable_status: Mapped[str] = mapped_column(String(16))  # available/reserved/frozen/unsellable
+    qty: Mapped[int] = mapped_column(Integer)
+    ref: Mapped[str | None] = mapped_column(String(48))  # 预留单号 / 残次单号
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class InventorySnapshot(Base):
+    __tablename__ = "inventory_snapshot"
+    id: Mapped[str] = _id()
+    snapshot_version: Mapped[str] = mapped_column(String(32), unique=True)
+    as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    scope_sku: Mapped[str | None] = mapped_column(String(64))
+    scope_warehouse: Mapped[str | None] = mapped_column(String(16))
+    generated_by: Mapped[str] = mapped_column(String(32))
+    row_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class InventorySnapshotLine(Base):
+    __tablename__ = "inventory_snapshot_line"
+    id: Mapped[str] = _id()
+    snapshot_id: Mapped[str] = mapped_column(String(32), ForeignKey("inventory_snapshot.id"))
+    batch_id: Mapped[str] = mapped_column(String(32), ForeignKey("batch.id"))
+    sku: Mapped[str] = mapped_column(String(64))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    available_qty: Mapped[int] = mapped_column(Integer, default=0)
+    reserved_qty: Mapped[int] = mapped_column(Integer, default=0)
+    unsellable_qty: Mapped[int] = mapped_column(Integer, default=0)
+    frozen_qty: Mapped[int] = mapped_column(Integer, default=0)
+    in_transit_qty: Mapped[int] = mapped_column(Integer, default=0)
+    age_days: Mapped[int] = mapped_column(Integer, default=0)
+    age_days_platform: Mapped[int | None] = mapped_column(Integer)
+    first_received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    quality_flag: Mapped[str] = mapped_column(String(16), default="ok")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class InventoryLedger(Base):
+    __tablename__ = "inventory_ledger"
+    id: Mapped[str] = _id()
+    event_id: Mapped[str] = mapped_column(String(48), unique=True)
+    sku: Mapped[str] = mapped_column(String(64))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    batch_id: Mapped[str | None] = mapped_column(String(32))
+    event_type: Mapped[str] = mapped_column(String(24))
+    qty_delta: Mapped[int] = mapped_column(Integer)
+    qty_after: Mapped[int] = mapped_column(Integer)
+    ref_type: Mapped[str | None] = mapped_column(String(24))
+    ref_no: Mapped[str | None] = mapped_column(String(48))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_system: Mapped[str] = mapped_column(String(32))
+    snapshot_version: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class InboundOrder(Base):
+    __tablename__ = "inbound_order"
+    id: Mapped[str] = _id()
+    po_no: Mapped[str] = mapped_column(String(48), unique=True)
+    supplier_id: Mapped[str] = mapped_column(String(32), ForeignKey("supplier.id"))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class InboundOrderLine(Base):
+    __tablename__ = "inbound_order_line"
+    id: Mapped[str] = _id()
+    inbound_order_id: Mapped[str] = mapped_column(String(32), ForeignKey("inbound_order.id"))
+    sku: Mapped[str] = mapped_column(String(64))
+    qty_ordered: Mapped[int] = mapped_column(Integer)
+    qty_shipped: Mapped[int] = mapped_column(Integer, default=0)
+    qty_received: Mapped[int] = mapped_column(Integer, default=0)
+    qty_open: Mapped[int] = mapped_column(Integer, Computed("qty_ordered - qty_received", persisted=True))
+    unit_cost: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    expected_arrival_date: Mapped[date | None] = mapped_column(Date)
+    expected_sellable_date: Mapped[date | None] = mapped_column(Date)
+    mode: Mapped[str] = mapped_column(String(16), default="sea")
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class DiscrepancyCase(Base):
+    __tablename__ = "discrepancy_case"
+    id: Mapped[str] = _id()
+    case_no: Mapped[str] = mapped_column(String(48), unique=True)
+    sku: Mapped[str] = mapped_column(String(64))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    batch_id: Mapped[str | None] = mapped_column(String(32))
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source: Mapped[str] = mapped_column(String(16))
+    book_qty: Mapped[int] = mapped_column(Integer)
+    actual_qty: Mapped[int] = mapped_column(Integer)
+    diff_qty: Mapped[int] = mapped_column(Integer)
+    diff_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    duration_days: Mapped[int] = mapped_column(Integer, default=0)
+    trust_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 4))
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    resolution: Mapped[str | None] = mapped_column(String(32))
+    run_id: Mapped[str | None] = mapped_column(String(32))
+    snapshot_version: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class DiscrepancyHypothesis(Base):
+    __tablename__ = "discrepancy_hypothesis"
+    __table_args__ = (UniqueConstraint("case_id", "rank_no", name="uk_hyp_case_rank"),)
+    id: Mapped[str] = _id()
+    case_id: Mapped[str] = mapped_column(String(32), ForeignKey("discrepancy_case.id"))
+    code: Mapped[str] = mapped_column(String(32))
+    statement: Mapped[str] = mapped_column(Text)
+    score: Mapped[Decimal] = mapped_column(Numeric(5, 4))
+    rank_no: Mapped[int] = mapped_column(Integer)
+    support_refs: Mapped[Any] = mapped_column(JSONType, default=list)
+    falsify_if: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ReturnCase(Base):
+    __tablename__ = "return_case"
+    id: Mapped[str] = _id()
+    rma_no: Mapped[str] = mapped_column(String(48), unique=True)
+    order_no: Mapped[str | None] = mapped_column(String(48))
+    sku: Mapped[str] = mapped_column(String(64))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    batch_id: Mapped[str | None] = mapped_column(String(32))
+    returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refund_status: Mapped[str] = mapped_column(String(16), default="none")
+    physical_status: Mapped[str] = mapped_column(String(16), default="not_returned")
+    qc_status: Mapped[str] = mapped_column(String(16), default="pending")
+    qty: Mapped[int] = mapped_column(Integer)
+    reason_code: Mapped[str | None] = mapped_column(String(32))
+    reason_text_masked: Mapped[str | None] = mapped_column(Text)
+    image_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 4))
+    image_score_source: Mapped[str | None] = mapped_column(String(32), default="mock")
+    proposed_grading: Mapped[str | None] = mapped_column(String(16))
+    proposed_qty: Mapped[int | None] = mapped_column(Integer)
+    final_grading: Mapped[str | None] = mapped_column(String(16))
+    final_qty: Mapped[int | None] = mapped_column(Integer)
+    net_recovery: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    run_id: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class QcTask(Base):
+    __tablename__ = "qc_task"
+    id: Mapped[str] = _id()
+    return_case_id: Mapped[str] = mapped_column(String(32), ForeignKey("return_case.id"))
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    assignee: Mapped[str | None] = mapped_column(String(64))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result: Mapped[str | None] = mapped_column(String(16))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Approval(Base):
+    __tablename__ = "approval"
+    __table_args__ = (
+        CheckConstraint(
+            "status <> 'rejected' OR length(coalesce(reject_reason,'')) >= 5", name="ck_reject_reason"
+        ),
+    )
+    id: Mapped[str] = _id()
+    approval_no: Mapped[str] = mapped_column(String(48), unique=True)
+    biz_type: Mapped[str] = mapped_column(String(32))
+    biz_id: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    requested_by: Mapped[str] = mapped_column(String(64))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[str | None] = mapped_column(String(64))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reject_reason: Mapped[str | None] = mapped_column(Text)
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
+    currency: Mapped[str | None] = mapped_column(String(3))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    snapshot_version: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ActionRequest(Base):
+    __tablename__ = "action_request"
+    id: Mapped[str] = _id()
+    action_no: Mapped[str] = mapped_column(String(48), unique=True)
+    action_type: Mapped[str] = mapped_column(String(32))
+    agent: Mapped[str | None] = mapped_column(String(32))
+    run_id: Mapped[str | None] = mapped_column(String(32))
+    payload: Mapped[Any] = mapped_column(JSONType, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    risk_level: Mapped[str] = mapped_column(String(8), default="medium")
+    requires_approval: Mapped[bool] = mapped_column(Boolean, default=True)
+    approval_id: Mapped[str | None] = mapped_column(String(32))
+    idempotency_key: Mapped[str] = mapped_column(String(96), unique=True)
+    snapshot_version: Mapped[str] = mapped_column(String(32))
+    receipt: Mapped[Any | None] = mapped_column(JSONType)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class IdempotencyKey(Base):
+    __tablename__ = "idempotency_key"
+    key: Mapped[str] = mapped_column(String(96), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(32))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    response: Mapped[Any | None] = mapped_column(JSONType)
+    status: Mapped[str] = mapped_column(String(16), default="in_progress")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AgentRun(Base):
+    __tablename__ = "agent_run"
+    id: Mapped[str] = _id()
+    run_id: Mapped[str] = mapped_column(String(32), unique=True)
+    agent: Mapped[str] = mapped_column(String(32))
+    agent_version: Mapped[str] = mapped_column(String(16))
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    input: Mapped[Any] = mapped_column(JSONType, default=dict)
+    output: Mapped[Any | None] = mapped_column(JSONType)
+    degraded: Mapped[bool] = mapped_column(Boolean, default=False)
+    error_code: Mapped[str | None] = mapped_column(String(48))
+    snapshot_version: Mapped[str | None] = mapped_column(String(32))
+    trace_id: Mapped[str | None] = mapped_column(String(32))
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=0)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ToolCall(Base):
+    __tablename__ = "tool_call"
+    __table_args__ = (UniqueConstraint("run_id", "seq", name="uk_tool_run_seq"),)
+    id: Mapped[str] = _id()
+    run_id: Mapped[str] = mapped_column(String(32))
+    seq: Mapped[int] = mapped_column(Integer)
+    tool_name: Mapped[str] = mapped_column(String(64))
+    tool_type: Mapped[str] = mapped_column(String(16))
+    args: Mapped[Any] = mapped_column(JSONType, default=dict)
+    ok: Mapped[bool] = mapped_column(Boolean)
+    error_code: Mapped[str | None] = mapped_column(String(48))
+    elapsed_ms: Mapped[int] = mapped_column(Integer, default=0)
+    result_digest: Mapped[str | None] = mapped_column(String(64))
+    source_system: Mapped[str | None] = mapped_column(String(32))
+    snapshot_version: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class EvidenceItem(Base):
+    __tablename__ = "evidence_item"
+    id: Mapped[str] = _id()
+    run_id: Mapped[str] = mapped_column(String(32))
+    claim: Mapped[str] = mapped_column(Text)
+    value_num: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
+    value_text: Mapped[str | None] = mapped_column(Text)
+    unit: Mapped[str | None] = mapped_column(String(16))
+    source_table: Mapped[str] = mapped_column(String(64))
+    source_pk: Mapped[str] = mapped_column(String(96))
+    snapshot_version: Mapped[str] = mapped_column(String(32))
+    as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    locator: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ActionLog(Base):
+    __tablename__ = "action_log"
+    id: Mapped[str] = _id()
+    log_no: Mapped[str] = mapped_column(String(48), unique=True)
+    run_id: Mapped[str | None] = mapped_column(String(32))
+    agent: Mapped[str | None] = mapped_column(String(32))
+    action_id: Mapped[str | None] = mapped_column(String(32))
+    approval_id: Mapped[str | None] = mapped_column(String(32))
+    suggestion: Mapped[Any | None] = mapped_column(JSONType)
+    evidence: Mapped[Any | None] = mapped_column(JSONType)
+    snapshot_version: Mapped[str | None] = mapped_column(String(32))
+    prompt_version: Mapped[str | None] = mapped_column(String(32))
+    model: Mapped[str | None] = mapped_column(String(64))
+    tool_trace: Mapped[Any | None] = mapped_column(JSONType)
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=0)
+    decision: Mapped[str] = mapped_column(String(16))
+    decision_by: Mapped[str | None] = mapped_column(String(64))
+    decision_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    receipt: Mapped[Any | None] = mapped_column(JSONType)
+    trace_id: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class EventInbox(Base):
+    __tablename__ = "event_inbox"
+    id: Mapped[str] = _id()
+    event_id: Mapped[str] = mapped_column(String(48), unique=True)
+    type: Mapped[str] = mapped_column(String(32))
+    sku: Mapped[str | None] = mapped_column(String(64))
+    warehouse_code: Mapped[str | None] = mapped_column(String(16))
+    batch_id: Mapped[str | None] = mapped_column(String(32))
+    qty: Mapped[int | None] = mapped_column(Integer)
+    payload: Mapped[Any] = mapped_column(JSONType, default=dict)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_system: Mapped[str] = mapped_column(String(32))
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16), default="received")
+
+
+class PolicyDoc(Base):
+    __tablename__ = "policy_doc"
+    __table_args__ = (UniqueConstraint("doc_code", "version", name="uk_policy_code_version"),)
+    id: Mapped[str] = _id()
+    doc_code: Mapped[str] = mapped_column(String(32))
+    title: Mapped[str] = mapped_column(String(128))
+    version: Mapped[str] = mapped_column(String(16))
+    effective_from: Mapped[date] = mapped_column(Date)
+    uri: Mapped[str | None] = mapped_column(String(256))
+    checksum: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PolicyChunk(Base):
+    __tablename__ = "policy_chunk"
+    id: Mapped[str] = _id()
+    doc_id: Mapped[str] = mapped_column(String(32), ForeignKey("policy_doc.id"))
+    seq: Mapped[int] = mapped_column(Integer)
+    section: Mapped[str | None] = mapped_column(String(64))
+    content: Mapped[str] = mapped_column(Text)
+    tokens: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class TaskTicket(Base):
+    __tablename__ = "task_ticket"
+    id: Mapped[str] = _id()
+    ticket_no: Mapped[str] = mapped_column(String(48), unique=True)
+    type: Mapped[str] = mapped_column(String(24))
+    sku: Mapped[str | None] = mapped_column(String(64))
+    batch_id: Mapped[str | None] = mapped_column(String(32))
+    return_case_id: Mapped[str | None] = mapped_column(String(32))
+    discrepancy_id: Mapped[str | None] = mapped_column(String(32))
+    payload: Mapped[Any] = mapped_column(JSONType, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    assignee: Mapped[str | None] = mapped_column(String(64))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MockDataset(Base):
+    __tablename__ = "mock_dataset"
+    __table_args__ = (UniqueConstraint("name", "version", name="uk_dataset_name_version"),)
+    id: Mapped[str] = _id()
+    name: Mapped[str] = mapped_column(String(48))
+    version: Mapped[str] = mapped_column(String(16))
+    seed: Mapped[int] = mapped_column(Integer, default=42)
+    path: Mapped[str] = mapped_column(String(256))
+    active: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class MockFault(Base):
+    __tablename__ = "mock_fault"
+    id: Mapped[str] = _id()
+    code: Mapped[str] = mapped_column(String(32), unique=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    params: Mapped[Any] = mapped_column(JSONType, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class MockClock(Base):
+    __tablename__ = "mock_clock"
+    __table_args__ = (CheckConstraint("id = 'singleton'", name="ck_clock_singleton"),)
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default="singleton")
+    now_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    frozen: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# ---------------------------------------------------------------------------
+# 索引（对应 05 文档第 6 章）
+# ---------------------------------------------------------------------------
+Index("idx_pm_asin", ProductMapping.asin)
+Index("idx_leadtime_supplier_sku", SupplierLeadtime.supplier_id, SupplierLeadtime.sku)
+Index("idx_promo_sku_date", PromotionPlan.sku, PromotionPlan.start_date)
+Index("idx_batch_sku_wh", Batch.sku, Batch.warehouse_code, Batch.first_received_at)
+Index("idx_snap_as_of", InventorySnapshot.as_of)
+Index("idx_snap_line_snapshot", InventorySnapshotLine.snapshot_id)
+Index("idx_snap_line_batch", InventorySnapshotLine.batch_id)
+Index("idx_snap_line_sku", InventorySnapshotLine.sku, InventorySnapshotLine.warehouse_code, InventorySnapshotLine.age_days)
+Index("idx_ledger_sku_time", InventoryLedger.sku, InventoryLedger.warehouse_code, InventoryLedger.occurred_at)
+Index("idx_ledger_batch", InventoryLedger.batch_id, InventoryLedger.occurred_at)
+Index("idx_inbound_sku_wh", InboundOrderLine.sku, InboundOrderLine.expected_sellable_date)
+Index("idx_disc_sku_status", DiscrepancyCase.sku, DiscrepancyCase.status)
+Index("idx_return_sku", ReturnCase.sku, ReturnCase.received_at)
+Index("idx_return_qc", ReturnCase.qc_status, ReturnCase.physical_status)
+Index("idx_appr_status", Approval.status, Approval.requested_at)
+Index("idx_action_status", ActionRequest.status, ActionRequest.created_at)
+Index("idx_run_agent_time", AgentRun.agent, AgentRun.started_at)
+Index("idx_ev_run", EvidenceItem.run_id)
+Index("idx_ev_source", EvidenceItem.source_table, EvidenceItem.source_pk)
+Index("idx_log_run", ActionLog.run_id)
+Index("idx_event_type_time", EventInbox.type, EventInbox.occurred_at)
+
+
+# ---------------------------------------------------------------------------
+# 不可变约束：快照与审计表只允许 INSERT（DDL 里的触发器换成 ORM 事件）
+# ---------------------------------------------------------------------------
+_APPEND_ONLY = {InventorySnapshot, InventorySnapshotLine, EvidenceItem, ActionLog, ToolCall}
+
+
+def _forbid_update(_mapper, _connection, target) -> None:  # type: ignore[no-untyped-def]
+    raise RuntimeError(f"table {target.__tablename__} is append-only")
+
+
+def _forbid_delete(_mapper, _connection, target) -> None:  # type: ignore[no-untyped-def]
+    raise RuntimeError(f"table {target.__tablename__} is append-only")
+
+
+for _model in _APPEND_ONLY:
+    event.listen(_model, "before_update", _forbid_update)
+    event.listen(_model, "before_delete", _forbid_delete)
+
+
+VIEW_INVENTORY_POSITION = """
+CREATE VIEW IF NOT EXISTS v_inventory_position AS
+SELECT s.snapshot_version,
+       l.sku,
+       l.warehouse_code,
+       SUM(l.available_qty)  AS available_qty,
+       SUM(l.reserved_qty)   AS reserved_qty,
+       SUM(l.unsellable_qty) AS unsellable_qty,
+       SUM(l.frozen_qty)     AS frozen_qty,
+       SUM(l.in_transit_qty) AS in_transit_qty,
+       SUM(l.amount)         AS amount,
+       MIN(l.age_days)       AS min_age_days,
+       MAX(l.age_days)       AS max_age_days
+FROM inventory_snapshot_line l
+JOIN inventory_snapshot s ON s.id = l.snapshot_id
+WHERE s.snapshot_version = (SELECT snapshot_version FROM inventory_snapshot ORDER BY as_of DESC, created_at DESC LIMIT 1)
+GROUP BY s.snapshot_version, l.sku, l.warehouse_code
+"""

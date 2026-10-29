@@ -1,0 +1,30 @@
+id: S04_count_diff
+name: 盘点差异 12 件（账 120 / 实 108 / 金额 -312）
+case: C4
+dataset: sku_a_v1
+steps:
+  - op: reset
+    dataset: sku_a_v1
+  - op: run_agent
+    agent: discrepancy
+    input:
+      sku: SKU-A
+      warehouse_code: WH-A
+      window_days: 7
+    save_as: diff
+    expect:
+      - path: diff.data.extra.book_qty
+        eq: 120
+      - path: diff.data.extra.actual_qty
+        eq: 108
+      - path: diff.data.extra.diff_qty
+        eq: -12
+      - path: diff.data.extra.diff_amount
+        eq: "-312.0000"
+      - path: diff.data.hypotheses.0.falsify_if
+        truthy: true
+      - path: diff.data.extra.trust_score
+        gte: 0.5
+expect:
+  - path: diff.data.hypotheses
+    truthy: true

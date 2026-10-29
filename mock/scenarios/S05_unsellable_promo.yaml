@@ -1,0 +1,21 @@
+id: S05_unsellable_promo
+name: 不可售禁入促销池（接口层 422）
+case: C5
+dataset: sku_a_v1
+steps:
+  - op: reset
+    dataset: sku_a_v1
+  - op: post
+    path: /api/v1/aging/disposition/simulate
+    json:
+      batch_ids: ["B-0910", "B-0911"]
+      options: ["discount"]
+    save_as: promo
+    expect:
+      - path: promo.error.code
+        eq: WH-422-RULE_VIOLATION
+      - path: promo.error.details.rule
+        eq: AGING-UNSELLABLE-PROMO
+expect:
+  - path: promo.data
+    eq: null

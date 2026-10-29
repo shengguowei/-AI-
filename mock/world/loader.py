@@ -1,0 +1,472 @@
+"""数据集装载器：把 JSON 数据集灌进业务库，并生成首版快照。
+
+数据集不是"假数据"，而是仿真世界的初始状态：有在途、有预留、有残次、有瑕疵记录，
+这样 7 类故障与 12 个场景才有可推进的空间。
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from core.db.models import (
+    ActionLog,
+    ActionRequest,
+    AgentRun,
+    Approval,
+    Batch,
+    BatchSegment,
+    DiscrepancyCase,
+    DiscrepancyHypothesis,
+    EventInbox,
+    EvidenceItem,
+    IdempotencyKey,
+    InboundOrder,
+    InboundOrderLine,
+    InventoryLedger,
+    InventorySnapshot,
+    InventorySnapshotLine,
+    MockClock,
+    MockDataset,
+    MockFault,
+    PolicyChunk,
+    PolicyDoc,
+    ProductMapping,
+    PromotionPlan,
+    QcTask,
+    ReturnCase,
+    SalesDaily,
+    Supplier,
+    SupplierLeadtime,
+    TaskTicket,
+    ToolCall,
+    Warehouse,
+)
+from core.ids import ulid
+from core.tools.rag import seed_policy
+from mock.world.faults import FAULT_CODES, apply_faults
+
+DATASET_DIR = Path(__file__).resolve().parent.parent / "datasets"
+
+WIPE_ORDER = [
+    EvidenceItem,
+    ToolCall,
+    ActionLog,
+    ActionRequest,
+    Approval,
+    IdempotencyKey,
+    AgentRun,
+    DiscrepancyHypothesis,
+    DiscrepancyCase,
+    QcTask,
+    ReturnCase,
+    TaskTicket,
+    InventorySnapshotLine,
+    InventorySnapshot,
+    InventoryLedger,
+    EventInbox,
+    InboundOrderLine,
+    InboundOrder,
+    BatchSegment,
+    Batch,
+    SupplierLeadtime,
+    Supplier,
+    PromotionPlan,
+    SalesDaily,
+    ProductMapping,
+    Warehouse,
+    PolicyChunk,
+    PolicyDoc,
+]
+
+
+def read_dataset(name: str) -> dict[str, Any]:
+    path = DATASET_DIR / f"{name}.json"
+    if not path.exists():
+        raise FileNotFoundError(f"数据集不存在：{path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def available_datasets() -> list[str]:
+    return sorted(path.stem for path in DATASET_DIR.glob("sku_*.json"))
+
+
+def wipe(session: Session) -> None:
+    for model in WIPE_ORDER:
+        session.execute(delete(model))
+    session.flush()
+
+
+def _parse_dt(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def load(session: Session, name: str, clock) -> dict[str, Any]:
+    data = read_dataset(name)
+    now = clock.now()
+    start = _parse_dt(data.get("clock_start")) if data.get("clock_start") else now
+    if data.get("clock_start") and start < now:
+        start = now
+
+    warehouses: dict[str, Warehouse] = {}
+    for item in data.get("warehouses", []):
+        # 多数据集共享同一物理仓：已存在就复用，否则 "load all" 会撞 warehouse.code 唯一键
+        row = session.execute(select(Warehouse).where(Warehouse.code == item["code"])).scalar_one_or_none()
+        if row is None:
+            row = Warehouse(
+                id=ulid(),
+                code=item["code"],
+                name=item["name"],
+                region=item.get("region"),
+                timezone=item.get("timezone", "UTC"),
+                is_primary=bool(item.get("is_primary")),
+                active=True,
+                created_at=start,
+            )
+            session.add(row)
+        warehouses[row.code] = row
+
+    suppliers: dict[str, Supplier] = {}
+    for item in data.get("suppliers", []):
+        row = session.execute(select(Supplier).where(Supplier.code == item["code"])).scalar_one_or_none()
+        if row is None:
+            row = Supplier(
+                id=ulid(),
+                code=item["code"],
+                name=item["name"],
+                country=item.get("country"),
+                currency=item.get("currency", "USD"),
+                leadtime_days_mean=Decimal(str(item.get("leadtime_days_mean", 0))),
+                leadtime_days_p90=Decimal(str(item.get("leadtime_days_p90", 0))),
+                on_time_rate=Decimal(str(item.get("on_time_rate", 0))),
+                moq=item.get("moq"),
+                created_at=start,
+            )
+            session.add(row)
+        suppliers[row.code] = row
+    session.flush()
+
+    for item in data.get("supplier_leadtimes", []):
+        session.add(
+            SupplierLeadtime(
+                id=ulid(),
+                supplier_id=suppliers[item["supplier_code"]].id,
+                sku=item.get("sku"),
+                mean_days=Decimal(str(item["mean_days"])),
+                p90_days=Decimal(str(item.get("p90_days", 0))),
+                source=item.get("source", "history"),
+                effective_from=date.fromisoformat(item["effective_from"]),
+                effective_to=None,
+                created_at=start,
+            )
+        )
+
+    for item in data.get("products", []):
+        session.add(
+            ProductMapping(
+                id=ulid(),
+                sku=item["sku"],
+                asin=item.get("asin"),
+                msku=item.get("msku"),
+                marketplace=item.get("marketplace", "US"),
+                warehouse_code=item["warehouse_code"],
+                title_cn=item.get("title_cn"),
+                unit=item.get("unit", "EA"),
+                pack_qty=int(item.get("pack_qty", 1)),
+                box_qty=int(item.get("box_qty", 50)),
+                variant_group=item.get("variant_group"),
+                status=item.get("status", "active"),
+                created_at=start,
+                updated_at=start,
+            )
+        )
+
+    sales = data.get("sales")
+    if sales:
+        for offset in range(int(sales.get("days", 30))):
+            stat_date = start.date() - timedelta(days=offset)
+            session.add(
+                SalesDaily(
+                    id=ulid(),
+                    sku=sales["sku"],
+                    warehouse_code=sales["warehouse_code"],
+                    stat_date=stat_date,
+                    qty=int(sales.get("qty_per_day", 0)),
+                    source_system="bi:mock",
+                    snapshot_version=None,
+                    created_at=start,
+                )
+            )
+
+    for item in data.get("promotion_plans", []):
+        session.add(
+            PromotionPlan(
+                id=ulid(),
+                sku=item["sku"],
+                marketplace=item.get("marketplace", "US"),
+                start_date=date.fromisoformat(item["start"]),
+                end_date=date.fromisoformat(item["end"]),
+                uplift_ratio=Decimal(str(item.get("uplift_ratio", 1))),
+                status=item.get("status", "planned"),
+                source_system="scm:mock",
+                created_at=start,
+            )
+        )
+
+    batches: dict[str, Batch] = {}
+    for item in data.get("batches", []):
+        supplier = suppliers.get(item.get("supplier_code", ""))
+        batch = Batch(
+            id=ulid(),
+            batch_no=item["batch_no"],
+            sku=item["sku"],
+            warehouse_code=item["warehouse_code"],
+            first_received_at=_parse_dt(item["first_received_at"]),
+            qty_received=int(item["qty_received"]),
+            qty_remaining=int(item.get("qty_remaining", item["qty_received"])),
+            unit_cost=Decimal(str(item.get("unit_cost", 0))),
+            currency=item.get("currency", "USD"),
+            supplier_id=supplier.id if supplier else None,
+            bin_code=item.get("bin_code"),
+            quality_status=item.get("quality_status", "good"),
+            created_at=start,
+            updated_at=start,
+        )
+        session.add(batch)
+        batches[batch.batch_no] = batch
+        session.flush()
+        for segment in item.get("segments", []):
+            session.add(
+                BatchSegment(
+                    id=ulid(),
+                    batch_id=batch.id,
+                    sku=batch.sku,
+                    warehouse_code=batch.warehouse_code,
+                    sellable_status=segment["status"],
+                    qty=int(segment["qty"]),
+                    ref=segment.get("ref"),
+                    created_at=start,
+                )
+            )
+
+    for item in data.get("inbound_orders", []):
+        order = InboundOrder(
+            id=ulid(),
+            po_no=item["po_no"],
+            supplier_id=suppliers[item["supplier_code"]].id,
+            warehouse_code=item["warehouse_code"],
+            status=item.get("status", "open"),
+            currency=item.get("currency", "USD"),
+            created_at=start,
+            updated_at=start,
+        )
+        session.add(order)
+        session.flush()
+        for line in item.get("lines", []):
+            session.add(
+                InboundOrderLine(
+                    id=ulid(),
+                    inbound_order_id=order.id,
+                    sku=line["sku"],
+                    qty_ordered=int(line["qty_ordered"]),
+                    qty_shipped=int(line.get("qty_shipped", 0)),
+                    qty_received=int(line.get("qty_received", 0)),
+                    unit_cost=Decimal(str(line.get("unit_cost", 0))),
+                    expected_arrival_date=date.fromisoformat(line["expected_arrival_date"])
+                    if line.get("expected_arrival_date")
+                    else None,
+                    expected_sellable_date=date.fromisoformat(line["expected_sellable_date"])
+                    if line.get("expected_sellable_date")
+                    else None,
+                    mode=line.get("mode", "sea"),
+                    status=line.get("status", "open"),
+                    created_at=start,
+                    updated_at=start,
+                )
+            )
+
+    for item in data.get("ledger", []):
+        batch = batches[item["batch_no"]]
+        occurred = start - timedelta(days=int(item.get("days_ago", 0)))
+        session.add(
+            InventoryLedger(
+                id=ulid(),
+                event_id=f"evt_{ulid()}",
+                sku=batch.sku,
+                warehouse_code=batch.warehouse_code,
+                batch_id=batch.id,
+                event_type=item["event_type"],
+                qty_delta=int(item["qty_delta"]),
+                qty_after=int(batch.qty_remaining) + int(item["qty_delta"]),
+                ref_type=item.get("ref_type"),
+                ref_no=item.get("ref_no"),
+                occurred_at=occurred,
+                source_system="wms:mock",
+                snapshot_version=None,
+                created_at=start,
+            )
+        )
+
+    for item in data.get("return_cases", []):
+        batch = batches.get(item.get("batch_no", ""))
+        session.add(
+            ReturnCase(
+                id=ulid(),
+                rma_no=item["rma_no"],
+                order_no=item.get("order_no"),
+                sku=item["sku"],
+                warehouse_code=item["warehouse_code"],
+                batch_id=batch.id if batch else None,
+                returned_at=_parse_dt(item["returned_at"]) if item.get("returned_at") else None,
+                received_at=_parse_dt(item["received_at"]) if item.get("received_at") else None,
+                refund_status=item.get("refund_status", "none"),
+                physical_status=item.get("physical_status", "not_returned"),
+                qc_status=item.get("qc_status", "pending"),
+                qty=int(item["qty"]),
+                reason_code=item.get("reason_code"),
+                reason_text_masked=item.get("reason_text_masked"),
+                image_score=Decimal(str(item["image_score"])) if item.get("image_score") is not None else None,
+                image_score_source="mock",
+                currency=item.get("currency", "USD"),
+                created_at=start,
+                updated_at=start,
+            )
+        )
+
+    count_event = data.get("count_event")
+    if count_event:
+        batch = batches.get(count_event.get("batch_no", ""))
+        session.add(
+            EventInbox(
+                id=ulid(),
+                event_id=count_event["event_id"],
+                type=count_event["type"],
+                sku=count_event.get("sku"),
+                warehouse_code=count_event.get("warehouse_code"),
+                batch_id=batch.id if batch else None,
+                qty=int(count_event.get("qty", 0)),
+                payload=count_event.get("payload", {}),
+                occurred_at=_parse_dt(count_event["occurred_at"]),
+                source_system=count_event.get("source_system", "wms:mock"),
+                processed_at=None,
+                status="received",
+            )
+        )
+
+    dataset_row = session.execute(
+        select(MockDataset).where(
+            MockDataset.name == data["name"], MockDataset.version == data.get("version", "1.0")
+        )
+    ).scalar_one_or_none()
+    if dataset_row is None:
+        dataset_row = MockDataset(
+            id=ulid(),
+            name=data["name"],
+            version=data.get("version", "1.0"),
+            seed=int(data.get("seed", 42)),
+            path=str(DATASET_DIR / f"{name}.json"),
+            active=True,
+            created_at=start,
+        )
+        session.add(dataset_row)
+    else:
+        dataset_row.active = True
+    session.flush()
+    return {
+        "dataset": data["name"],
+        "batches": len(batches),
+        "products": len(data.get("products", [])),
+        "inbound_lines": sum(len(order.get("lines", [])) for order in data.get("inbound_orders", [])),
+    }
+
+
+def ensure_fault_rows(session: Session) -> None:
+    existing = {row.code for row in session.execute(select(MockFault)).scalars().all()}
+    for code in FAULT_CODES:
+        if code not in existing:
+            session.add(
+                MockFault(
+                    id=ulid(),
+                    code=code,
+                    enabled=False,
+                    params={},
+                    updated_at=datetime.now(UTC),
+                )
+            )
+    session.flush()
+
+
+def reset(
+    session: Session,
+    clock,
+    datasets: list[str] | None = None,
+    keep_faults: bool = True,
+) -> dict[str, Any]:
+    """清库 → 装载数据集 → 应用故障 → 建首版快照。"""
+    from core.domain import snapshot as snapshot_service
+
+    datasets = datasets or ["sku_a_v1"]
+    fault_state = [(row.code, row.enabled, dict(row.params or {})) for row in session.execute(select(MockFault)).scalars()]
+    wipe(session)
+    if not keep_faults:
+        session.execute(delete(MockFault))
+        session.flush()
+        fault_state = []
+
+    now = clock.now()
+    clock.set(now)
+    session.execute(delete(MockClock).where(MockClock.id != "singleton"))
+    session.flush()
+
+    loaded = []
+    for name in datasets:
+        loaded.append(load(session, name, clock))
+    load_policies(session, clock)
+    ensure_fault_rows(session)
+    if fault_state:
+        for code, enabled, params in fault_state:
+            row = session.execute(select(MockFault).where(MockFault.code == code)).scalar_one_or_none()
+            if row is not None:
+                row.enabled = enabled
+                row.params = params
+        session.flush()
+    apply_faults(session, clock)
+    for item in loaded:
+        snapshot_service.create_snapshot(session, clock.now(), generated_by=f"seed:{item['dataset']}")
+    session.flush()
+    return {"datasets": loaded, "snapshot_version": snapshot_service.current_version(session)}
+
+
+def load_policies(session: Session, clock) -> int:
+    path = DATASET_DIR / "policies.json"
+    if not path.exists():
+        return 0
+    docs = json.loads(path.read_text(encoding="utf-8"))
+    seed_policy(session, docs)
+    return len(docs)
+
+
+def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str, Any]:
+    """首次初始化：数据集 + 制度 + 故障字典 + 快照。"""
+    return reset(session, clock, datasets=datasets or ["sku_a_v1", "sku_b_v1"], keep_faults=True)
+
+
+def active_datasets(session: Session) -> list[dict[str, Any]]:
+    rows = session.execute(select(MockDataset).order_by(MockDataset.created_at)).scalars().all()
+    return [
+        {
+            "name": row.name,
+            "version": row.version,
+            "seed": row.seed,
+            "active": row.active,
+            "path": row.path,
+        }
+        for row in rows
+    ]

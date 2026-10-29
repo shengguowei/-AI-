@@ -1,0 +1,81 @@
+[project]
+name = "wh-agent"
+version = "1.0.0"
+description = "仓储模块 AI Agent MVP（WH-CORE 底座 + A1~A4 四个 Agent + 仿真世界）"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy>=2.0.30,<2.1",
+    "pydantic>=2.7,<3.0",
+    "httpx>=0.27",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "pytest-cov>=5.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.5",
+    "import-linter>=2.0",
+]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["core*", "modules*", "apps", "apps.*", "mock*", "scripts*"]
+
+[tool.setuptools.package-data]
+modules = ["*/prompts/*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["core", "modules"]
+omit = ["core/db/models.py"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+exclude = ["apps/web", "migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["B008", "E501"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = false
+ignore_missing_imports = true
+
+[tool.importlinter]
+root_packages = ["core", "modules", "apps"]
+# 需要校验 "sqlalchemy / httpx 不许被上层 import"，因此必须把外部包纳入图
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "core 不依赖上层"
+type = "forbidden"
+source_modules = ["core"]
+forbidden_modules = ["apps", "modules", "mock"]
+
+[[tool.importlinter.contracts]]
+name = "Agent 逻辑与业务模块不直连持久化与外部系统（只查直接 import）"
+type = "forbidden"
+# runner 是唯一例外：它的职责就是建 run、落证据、写审计，属于执行带而非 Agent 逻辑
+source_modules = ["core.agents.base", "core.agents.output", "core.agents.llm", "modules"]
+forbidden_modules = ["core.db", "core.adapters", "sqlalchemy"]
+# 业务模块调 core.tools 是允许的（工具层天然要碰库），这里只禁止它们自己 import ORM
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "计算服务不调用 LLM"
+type = "forbidden"
+source_modules = ["core.calc"]
+forbidden_modules = ["core.agents", "httpx"]

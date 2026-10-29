@@ -1,0 +1,25 @@
+id: S02_infeasible
+name: 约束冲突不可行（MOQ / 仓容），且不删约束
+case: C2
+dataset: sku_a_v1
+steps:
+  - op: reset
+    dataset: sku_a_v1
+  - op: run_agent
+    agent: inventory_risk
+    input:
+      sku: SKU-A
+      warehouse_code: WH-A
+    options:
+      horizon_days: 60
+    save_as: risk
+    expect:
+      - path: risk.data.extra.options.infeasible.0.conflicts
+        truthy: true
+      - path: risk.data.extra.options.conflicts.0.code
+        eq: MOQ
+      - path: risk.data.extra.options.feasible
+        truthy: true
+expect:
+  - path: risk.data.extra.options.conflicts
+    truthy: true

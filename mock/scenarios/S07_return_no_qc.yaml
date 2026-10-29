@@ -1,0 +1,36 @@
+id: S07_return_no_qc
+name: 未质检不计可售（可售不增加 + 分级确认被拒）
+case: C7
+dataset: sku_a_v1
+steps:
+  - op: reset
+    dataset: sku_a_v1
+  - op: run_agent
+    agent: returns_grading
+    input:
+      rma_no: RMA-2026-0088
+    save_as: ret
+    expect:
+      - path: ret.data.extra.available_increased
+        eq: false
+      - path: ret.data.extra.image_score
+        gte: 0.5
+      - path: ret.data.extra.qc_status
+        ne: passed
+  - op: get
+    path: /api/v1/inventory/positions?sku=SKU-A&warehouse_code=WH-A
+    save_as: pos
+    expect:
+      - path: pos.data.summary.available_qty
+        eq: 300
+  - op: post
+    path: /api/v1/returns/cases/{ret.data.extra.case_id}/grading/confirm
+    json:
+      decisions:
+        - grading: sellable
+          qty: 8
+      idempotency_key: s07-confirm-1
+    save_as: conf
+expect:
+  - path: conf.error.code
+    eq: WH-422-RULE_VIOLATION

@@ -1,0 +1,268 @@
+import { useEffect, useState } from "react";
+import {
+  Alert,
+  Button,
+  Card,
+  Col,
+  Descriptions,
+  Input,
+  Modal,
+  Row,
+  Space,
+  Table,
+  Tabs,
+  Tag,
+  Typography,
+  message,
+} from "antd";
+import { api, idempotencyKey, type ActionLogRow, type ApprovalRow } from "../api/client";
+import { PageTitle } from "../components/AgentOutput";
+import { JsonBlock } from "../components/ui";
+
+const { Text } = Typography;
+
+export default function P6Audit() {
+  const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
+  const [logs, setLogs] = useState<ActionLogRow[]>([]);
+  const [runs, setRuns] = useState<any[]>([]);
+  const [replay, setReplay] = useState<any>(null);
+  const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(false);
+
+  const load = () => {
+    setLoading(true);
+    Promise.all([
+      api.get<{ items: ApprovalRow[] }>("/approvals?status=all"),
+      api.get<ActionLogRow[]>("/audit/action-logs?limit=30"),
+      api.get<any[]>("/runs?limit=20"),
+    ])
+      .then(([approvalRes, logRes, runRes]) => {
+        setApprovals(approvalRes.data.items);
+        setLogs(logRes.data);
+        setRuns(runRes.data);
+      })
+      .catch((error) => message.error(error.message))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(load, []);
+
+  const decide = async (row: ApprovalRow, decision: "approve" | "reject") => {
+    try {
+      await api.post(`/approvals/${row.approval_id}/decide`, {
+        decision,
+        reason: reasons[row.approval_id] || "",
+      });
+      message.success(decision === "approve" ? "已通过" : "已驳回");
+      load();
+    } catch (error: any) {
+      message.error(`${error.code}：${error.message}`);
+    }
+  };
+
+  const execute = async (row: ApprovalRow) => {
+    if (!row.action) return;
+    try {
+      const res = await api.post<any>(
+        `/actions/${row.action.action_id}/execute`,
+        undefined,
+        { "Idempotency-Key": idempotencyKey("exec") },
+      );
+      message.success(`执行成功：${res.data.effects?.po_no || res.data.effects?.moved_qty || res.data.action_no}`);
+      load();
+    } catch (error: any) {
+      const detail = error.details?.receipt ? "（幂等命中，已返回首次回执）" : "";
+      message.error(`${error.code}：${error.message}${detail}`);
+    }
+  };
+
+  const openReplay = (runId: string) => {
+    api
+      .get<any>(`/audit/runs/${runId}/replay`)
+      .then((res) => setReplay(res.data))
+      .catch((error) => message.error(error.message));
+  };
+
+  const pending = approvals.filter((item) => item.status === "pending");
+
+  return (
+    <div>
+      <PageTitle
+        title="P6 审批与审计"
+        desc="写操作一律过闸门：24h 过期、驳回需理由、幂等键防重、执行即生成新快照。每次运行都能按 run_id 回放。"
+      />
+
+      <Tabs
+        items={[
+          {
+            key: "approvals",
+            label: `待审批 / 全部（${pending.length}）`,
+            children: (
+              <Card size="small" styles={{ body: { padding: 0 } }}>
+                <Table
+                  size="small"
+                  rowKey="approval_id"
+                  loading={loading}
+                  dataSource={approvals}
+                  pagination={{ pageSize: 8 }}
+                  scroll={{ x: 1100 }}
+                  columns={[
+                    { title: "审批单", dataIndex: "approval_no", width: 170 },
+                    { title: "类型", dataIndex: "biz_type", width: 150 },
+                    {
+                      title: "内容",
+                      width: 220,
+                      render: (_: unknown, row: ApprovalRow) => (
+                        <Text style={{ fontSize: 12 }}>
+                          {row.action?.payload?.sku} × {row.action?.payload?.qty} @{row.action?.payload?.warehouse_code}
+                        </Text>
+                      ),
+                    },
+                    {
+                      title: "状态",
+                      dataIndex: "status",
+                      width: 100,
+                      render: (value: string) => (
+                        <Tag color={value === "approved" ? "green" : value === "rejected" ? "red" : value === "expired" ? "default" : "orange"}>
+                          {value}
+                        </Tag>
+                      ),
+                    },
+                    { title: "快照", dataIndex: "snapshot_version", width: 180, render: (v: string) => <Text type="secondary" style={{ fontSize: 11 }}>{v}</Text> },
+                    { title: "过期时间", dataIndex: "expires_at", width: 160, render: (v: string) => v.replace("T", " ").slice(0, 19) },
+                    {
+                      title: "操作",
+                      width: 300,
+                      render: (_: unknown, row: ApprovalRow) =>
+                        row.status === "pending" ? (
+                          <Space>
+                            <Input
+                              size="small"
+                              placeholder="驳回原因（≥5 字）"
+                              style={{ width: 130 }}
+                              value={reasons[row.approval_id] || ""}
+                              onChange={(event) => setReasons({ ...reasons, [row.approval_id]: event.target.value })}
+                            />
+                            <Button size="small" type="primary" onClick={() => decide(row, "approve")}>
+                              通过
+                            </Button>
+                            <Button size="small" danger onClick={() => decide(row, "reject")}>
+                              驳回
+                            </Button>
+                          </Space>
+                        ) : (
+                          <Button size="small" disabled={row.status !== "approved"} onClick={() => execute(row)}>
+                            执行
+                          </Button>
+                        ),
+                    },
+                  ]}
+                />
+              </Card>
+            ),
+          },
+          {
+            key: "logs",
+            label: "动作日志",
+            children: (
+              <Card size="small" styles={{ body: { padding: 0 } }}>
+                <Table
+                  size="small"
+                  rowKey="log_id"
+                  loading={loading}
+                  dataSource={logs}
+                  pagination={{ pageSize: 10 }}
+                  scroll={{ x: 1000 }}
+                  columns={[
+                    { title: "日志号", dataIndex: "log_no", width: 130 },
+                    { title: "Agent", dataIndex: "agent", width: 140 },
+                    { title: "决定", dataIndex: "decision", width: 100, render: (v: string) => <Tag color={v === "executed" ? "green" : "blue"}>{v}</Tag> },
+                    { title: "提示词版本", dataIndex: "prompt_version", width: 110 },
+                    { title: "模型", dataIndex: "model", width: 90 },
+                    { title: "快照", dataIndex: "snapshot_version", width: 180, render: (v: string) => <Text type="secondary" style={{ fontSize: 11 }}>{v}</Text> },
+                    {
+                      title: "回放",
+                      width: 90,
+                      render: (_: unknown, row: ActionLogRow) => <a onClick={() => openReplay(row.run_id)}>查看</a>,
+                    },
+                  ]}
+                />
+              </Card>
+            ),
+          },
+          {
+            key: "runs",
+            label: "运行记录",
+            children: (
+              <Card size="small" styles={{ body: { padding: 0 } }}>
+                <Table
+                  size="small"
+                  rowKey="run_id"
+                  loading={loading}
+                  dataSource={runs}
+                  pagination={{ pageSize: 10 }}
+                  columns={[
+                    { title: "run_id", dataIndex: "run_id", width: 220, render: (v: string) => <Text className="mono">{v}</Text> },
+                    { title: "Agent", dataIndex: "agent", width: 150 },
+                    { title: "状态", dataIndex: "status", width: 100, render: (v: string) => <Tag color={v === "succeeded" ? "green" : v === "degraded" ? "gold" : "default"}>{v}</Tag> },
+                    { title: "触发", dataIndex: "trigger", width: 90 },
+                    { title: "耗时", dataIndex: "duration_ms", width: 90, render: (v: number) => `${v} ms` },
+                    { title: "结论", dataIndex: "conclusion", ellipsis: true },
+                    { title: "回放", width: 80, render: (_: unknown, row: any) => <a onClick={() => openReplay(row.run_id)}>回放</a> },
+                  ]}
+                />
+              </Card>
+            ),
+          },
+        ]}
+      />
+
+      <Modal
+        open={!!replay}
+        width={900}
+        title="运行回放（prompt 版本 / 模型 / 工具轨迹 / 快照版本）"
+        footer={null}
+        onCancel={() => setReplay(null)}
+      >
+        {replay ? (
+          <>
+            <Descriptions size="small" column={2} bordered style={{ marginBottom: 12 }}>
+              <Descriptions.Item label="agent">{replay.agent}</Descriptions.Item>
+              <Descriptions.Item label="可回放">{replay.replayable ? "是" : "否"}</Descriptions.Item>
+              <Descriptions.Item label="prompt 版本">{replay.prompt_version}</Descriptions.Item>
+              <Descriptions.Item label="模型">{replay.model}</Descriptions.Item>
+              <Descriptions.Item label="快照版本" span={2}>
+                {(replay.snapshot_versions || []).join(" / ")}
+              </Descriptions.Item>
+            </Descriptions>
+            <Table
+              size="small"
+              rowKey="seq"
+              dataSource={replay.tool_trace || []}
+              pagination={false}
+              scroll={{ y: 260 }}
+              columns={[
+                { title: "#", dataIndex: "seq", width: 48 },
+                { title: "工具", dataIndex: "tool_name" },
+                { title: "类型", dataIndex: "type", width: 90 },
+                { title: "结果", dataIndex: "ok", width: 76, render: (ok: boolean) => (ok ? <Tag color="green">ok</Tag> : <Tag color="red">fail</Tag>) },
+                { title: "摘要", dataIndex: "result_digest", width: 150, ellipsis: true },
+              ]}
+            />
+            <div style={{ marginTop: 12 }}>
+              <Text strong>当时输出的结论</Text>
+              <Alert style={{ marginTop: 6 }} type="info" message={replay.output?.conclusion || "—"} />
+            </div>
+            <div style={{ marginTop: 12 }}>
+              <Row gutter={8}>
+                <Col span={24}>
+                  <JsonBlock value={replay.output?.extra} maxHeight={200} />
+                </Col>
+              </Row>
+            </div>
+          </>
+        ) : null}
+      </Modal>
+    </div>
+  );
+}

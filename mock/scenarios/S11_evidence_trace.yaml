@@ -1,0 +1,33 @@
+id: S11_evidence_trace
+name: 证据可溯源（结论里的每个数都能反查到来源行与快照）
+case: C11
+dataset: sku_a_v1
+steps:
+  - op: reset
+    dataset: sku_a_v1
+  - op: run_agent
+    agent: discrepancy
+    input:
+      sku: SKU-A
+      warehouse_code: WH-A
+      window_days: 7
+    save_as: diff
+  # 用 run_id 反查该次运行的第一条证据（engine 同时支持 evidence_id / run_id / source_pk）
+  - op: get
+    path: /api/v1/evidence/{diff.meta.run_id}
+    save_as: ev
+    expect:
+      - path: ev.data.claim
+        truthy: true
+      - path: ev.data.source.table
+        truthy: true
+      - path: ev.data.snapshot.version
+        truthy: true
+      - path: ev.data.snapshot.as_of
+        truthy: true
+expect:
+  # 反查到的来源行必须是真实数据，不能只是"见同名接口"这种空话
+  - path: ev.data.source.row
+    truthy: true
+  - path: ev.data.evidence_id
+    truthy: true

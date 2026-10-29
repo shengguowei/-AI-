@@ -1,0 +1,39 @@
+id: S12_replay
+name: 运行可回放（prompt 版本 / 模型 / 工具轨迹 / 快照版本齐全）
+case: C12
+dataset: sku_a_v1
+steps:
+  - op: reset
+    dataset: sku_a_v1
+  - op: run_agent
+    agent: inventory_risk
+    input:
+      sku: SKU-A
+      warehouse_code: WH-A
+    options:
+      horizon_days: 60
+    save_as: risk
+  - op: get
+    path: /api/v1/audit/runs/{risk.meta.run_id}/replay
+    save_as: replay
+    expect:
+      - path: replay.data.replayable
+        eq: true
+      - path: replay.data.prompt_version
+        eq: v1
+      - path: replay.data.model
+        truthy: true
+      - path: replay.data.tool_trace
+        truthy: true
+      - path: replay.data.tool_trace.0.tool_name
+        truthy: true
+      - path: replay.data.snapshot_versions
+        truthy: true
+      - path: replay.data.output.conclusion
+        truthy: true
+expect:
+  # 工具轨迹里每个调用都带结果摘要与快照，缺一个就不可回放
+  - path: replay.data.tool_trace.0.result_digest
+    truthy: true
+  - path: replay.data.agent
+    eq: inventory_risk

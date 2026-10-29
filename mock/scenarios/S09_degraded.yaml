@@ -1,0 +1,35 @@
+id: S09_degraded
+name: LLM 不可用降级（无措辞但不丢数值与方案表）
+case: C9
+dataset: sku_a_v1
+steps:
+  - op: reset
+    dataset: sku_a_v1
+  - op: run_agent
+    agent: inventory_risk
+    input:
+      sku: SKU-A
+      warehouse_code: WH-A
+    options:
+      horizon_days: 60
+      llm_mode: "off"
+    save_as: risk
+    expect:
+      - path: risk.meta.degraded
+        eq: true
+      - path: risk.data.conclusion
+        truthy: true
+      - path: risk.data.extra.coverage_days
+        eq: 12.0
+      - path: risk.data.extra.first_gap_day
+        eq: 13
+      - path: risk.data.extra.options.feasible
+        truthy: true
+      - path: risk.data.evidence
+        truthy: true
+expect:
+  # 降级不等于残废：动作清单与方案表仍然完整，只是少了自然语言润色
+  - path: risk.data.actions
+    truthy: true
+  - path: risk.data.risks_and_gaps
+    truthy: true

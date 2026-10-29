@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+data/
+.env
+.pytest_cache/
+.ruff_cache/
+node_modules/
+apps/web/dist/
+*.tsbuildinfo
+*.egg-info/
+build/
+dist/
+*.log
+coverage.xml
+.verify/

@@ -1,0 +1,29 @@
+id: S03_duplicate_request
+name: 重复草稿命中幂等（409 / 返回首个单号）
+case: C3
+dataset: sku_a_v1
+steps:
+  - op: reset
+    dataset: sku_a_v1
+  - op: run_agent
+    agent: inventory_risk
+    input:
+      sku: SKU-A
+      warehouse_code: WH-A
+    options:
+      horizon_days: 60
+    save_as: first
+  - op: run_agent
+    agent: inventory_risk
+    input:
+      sku: SKU-A
+      warehouse_code: WH-A
+    options:
+      horizon_days: 60
+    save_as: second
+    expect:
+      - path: second.data.extra.draft.duplicate
+        eq: true
+expect:
+  - path: second.data.extra.draft.action_id
+    eq: "{first.data.extra.draft.action_id}"

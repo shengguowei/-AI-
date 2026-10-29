@@ -1,0 +1,111 @@
+"""统一错误码。前端按 04_接口文档 §2.3 映射，不允许自定义新码。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+class ApiError(Exception):
+    """业务错误。code 必须来自接口文档错误码表。"""
+
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.details = details or {}
+        self.retryable = retryable
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "message": self.message,
+            "details": self.details,
+            "retryable": self.retryable,
+        }
+
+
+def invalid_argument(message: str, **details: Any) -> ApiError:
+    return ApiError(400, "WH-400-INVALID_ARGUMENT", message, details)
+
+
+def unauthenticated() -> ApiError:
+    return ApiError(401, "WH-401-UNAUTHENTICATED", "缺少身份头 X-Actor-Id / X-Role")
+
+
+def forbidden(message: str = "角色权限不足", **details: Any) -> ApiError:
+    return ApiError(403, "WH-403-FORBIDDEN", message, details)
+
+
+def tool_not_allowed(tool: str, agent: str) -> ApiError:
+    return ApiError(403, "WH-403-TOOL_NOT_ALLOWED", f"{agent} 调用了白名单外工具 {tool}", {"tool": tool, "agent": agent})
+
+
+def not_found(what: str, key: str) -> ApiError:
+    return ApiError(404, "WH-404-NOT_FOUND", f"{what} 不存在", {"key": key})
+
+
+def duplicate(message: str, **details: Any) -> ApiError:
+    return ApiError(409, "WH-409-DUPLICATE", message, details)
+
+
+def not_approved(message: str = "动作未审批，禁止执行", **details: Any) -> ApiError:
+    return ApiError(409, "WH-409-NOT_APPROVED", message, details)
+
+
+def stale_snapshot(message: str = "快照已过期，需重新计算", **details: Any) -> ApiError:
+    return ApiError(409, "WH-409-STALE_SNAPSHOT", message, details)
+
+
+def rule_violation(message: str, **details: Any) -> ApiError:
+    return ApiError(422, "WH-422-RULE_VIOLATION", message, details)
+
+
+def constraint_infeasible(message: str, **details: Any) -> ApiError:
+    return ApiError(422, "WH-422-CONSTRAINT_INFEASIBLE", message, details)
+
+
+def rate_limited() -> ApiError:
+    return ApiError(429, "WH-429-RATE_LIMITED", "触发限流（Mock 注入）", retryable=True)
+
+
+def internal(message: str = "未预期异常", **details: Any) -> ApiError:
+    return ApiError(500, "WH-500-INTERNAL", message, details)
+
+
+def tool_unavailable(tool: str, detail: str = "") -> ApiError:
+    return ApiError(503, "WH-503-TOOL_UNAVAILABLE", f"工具 {tool} 不可用，且无降级数据", {"tool": tool, "detail": detail}, True)
+
+
+def agent_disabled(agent: str) -> ApiError:
+    return ApiError(503, "WH-503-AGENT_DISABLED", f"{agent} 未启用（Phase 2/3）", {"agent": agent})
+
+
+class ToolError(Exception):
+    """工具内部错误（不直接暴露给前端）。"""
+
+    def __init__(self, code: str, message: str, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.retryable = retryable
+
+
+class ToolTimeout(ToolError):
+    def __init__(self, tool: str, timeout_ms: int) -> None:
+        super().__init__("WH-503-TOOL_UNAVAILABLE", f"{tool} 超时 {timeout_ms}ms", retryable=True)
+        self.tool = tool
+
+
+class ToolPermissionError(ToolError):
+    def __init__(self, tool: str, agent: str) -> None:
+        super().__init__("WH-403-TOOL_NOT_ALLOWED", f"{agent} 无权调用 {tool}")
+        self.tool = tool
+        self.agent = agent

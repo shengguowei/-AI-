@@ -1,0 +1,64 @@
+# 仓储模块 AI Agent —— 单一入口
+# 说明：Windows 下若没有 make，用等价命令 `python scripts/dev.py <target>`，见 README。
+
+PY ?= .venv/Scripts/python.exe
+API ?= .venv/Scripts/python.exe -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
+
+.PHONY: help install dev seed reset migrate test verify lint invariants demo web build-web e2e clean
+
+help:
+	@echo "install     创建 .venv 并安装依赖"
+	@echo "migrate     初始化/升级数据库结构"
+	@echo "seed        导入演示数据集 sku_a_v1（含 SKU-A/SKU-B）"
+	@echo "reset       清库并重新 seed"
+	@echo "dev         启动 API（默认 127.0.0.1:8000，含前端静态托管）"
+	@echo "test        单测 + 集成测试"
+	@echo "verify      C1–C12 全量验收 + 不变量检查（DoD 判据）"
+	@echo "invariants  只跑不变量检查"
+	@echo "demo        CLI 跑 4 个 Agent，打印七段式结论"
+	@echo "web         前端开发服务器（Vite，5173）"
+	@echo "build-web   构建前端到 apps/web/dist 由 API 托管"
+
+install:
+	python -m venv .venv
+	$(PY) -m pip install --no-cache-dir -U pip
+	$(PY) -m pip install --no-cache-dir -e ".[dev]"
+	cd apps/web && npm install
+
+migrate:
+	$(PY) scripts/init_db.py
+
+seed:
+	$(PY) scripts/seed.py --dataset sku_a_v1
+
+reset:
+	$(PY) scripts/reset.py --dataset sku_a_v1
+
+dev:
+	$(API)
+
+test:
+	$(PY) -m pytest -q
+
+verify:
+	$(PY) -m pytest -q
+	$(PY) scripts/verify.py
+
+lint:
+	$(PY) -m ruff check .
+	$(PY) -m lint_imports 2>/dev/null || $(PY) -c "import subprocess,sys; sys.exit(subprocess.call([r'.venv/Scripts/lint-imports.exe']))"
+
+invariants:
+	$(PY) scripts/check_invariants.py
+
+demo:
+	$(PY) scripts/demo.py
+
+web:
+	cd apps/web && npm run dev
+
+build-web:
+	cd apps/web && npm run build
+
+clean:
+	rm -rf .venv data apps/web/dist apps/web/node_modules .pytest_cache
