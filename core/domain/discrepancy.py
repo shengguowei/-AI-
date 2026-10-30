@@ -6,10 +6,11 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.db.models import DiscrepancyCase, DiscrepancyHypothesis
+from core.db.sequence import format_code, next_value
 from core.ids import ulid
 
 
@@ -42,10 +43,10 @@ def upsert_case(
     ).scalars().first()
 
     if existing is None:
-        seq = session.execute(select(func.count(DiscrepancyCase.id))).scalar_one() + 1
+        seq = next_value(session, "discrepancy")
         existing = DiscrepancyCase(
             id=ulid(),
-            case_no=f"DISC-{detected_at.strftime('%Y%m%d')}-{seq:04d}",
+            case_no=format_code("DISC", seq, middle=detected_at.strftime("%Y%m%d")),
             sku=sku,
             warehouse_code=warehouse_code,
             batch_id=batch_id,

@@ -45,6 +45,7 @@ from core.db.models import (
     QcTask,
     ReturnCase,
     SalesDaily,
+    SequenceCounter,
     Supplier,
     SupplierLeadtime,
     TaskTicket,
@@ -93,6 +94,8 @@ WIPE_ORDER = [
     Warehouse,
     PolicyChunk,
     PolicyDoc,
+    # 计数器最后清零：重置后单号从 0001 重新开始，演示时看着干净
+    SequenceCounter,
 ]
 
 

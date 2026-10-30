@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from apps.api.deps import Ctx
 from apps.api.envelope import respond
 from core.db.models import DiscrepancyCase, EventInbox, InventoryLedger, TaskTicket
+from core.db.sequence import format_code, next_value
 from core.errors import not_found
 from core.ids import ulid
 from core.tools import query as query_tools
@@ -31,14 +32,28 @@ class CloseRequest(BaseModel):
 
 
 @router.get("")
-def list_cases(ctx: Ctx, status: str | None = None, sku: str | None = None) -> dict:
+def list_cases(
+    ctx: Ctx,
+    status: str | None = None,
+    sku: str | None = None,
+    limit: int = Query(100, ge=1, le=500, description="单页条数"),
+    offset: int = Query(0, ge=0, description="跳过条数"),
+) -> dict:
     ctx.require("read")
     stmt = select(DiscrepancyCase)
     if status:
         stmt = stmt.where(DiscrepancyCase.status == status)
     if sku:
         stmt = stmt.where(DiscrepancyCase.sku == sku)
-    rows = ctx.session.execute(stmt.order_by(DiscrepancyCase.detected_at.desc())).scalars().all()
+    # 列表一定要有上限：数据涨起来之后，无界查询会把内存和响应时间一起拖垮。
+    total = ctx.session.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
+    rows = (
+        ctx.session.execute(
+            stmt.order_by(DiscrepancyCase.detected_at.desc()).limit(limit).offset(offset)
+        )
+        .scalars()
+        .all()
+    )
     return respond(
         ctx,
         [
@@ -60,6 +75,7 @@ def list_cases(ctx: Ctx, status: str | None = None, sku: str | None = None) -> d
             }
             for row in rows
         ],
+        extra={"total": total, "limit": limit, "offset": offset, "has_more": offset + len(rows) < total},
     )
 
 
@@ -136,10 +152,10 @@ def create_ticket(ctx: Ctx, case_id: str, payload: TicketRequest) -> dict:
     case = ctx.session.get(DiscrepancyCase, case_id)
     if case is None:
         raise not_found("差异案件", case_id)
-    seq = len(ctx.session.execute(select(TaskTicket.id)).scalars().all()) + 1
+    seq = next_value(ctx.session, "ticket")
     ticket = TaskTicket(
         id=ulid(),
-        ticket_no=f"TK-{seq:04d}",
+        ticket_no=format_code("TK", seq),
         type=payload.ticket_type,
         sku=case.sku,
         batch_id=case.batch_id,

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from decimal import Decimal
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, Query
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
@@ -52,14 +52,25 @@ class QcTaskRequest(BaseModel):
 
 
 @router.get("/cases")
-def cases(ctx: Ctx, qc_status: str | None = None, sku: str | None = None) -> dict:
+def cases(
+    ctx: Ctx,
+    qc_status: str | None = None,
+    sku: str | None = None,
+    limit: int = Query(100, ge=1, le=500, description="单页条数"),
+    offset: int = Query(0, ge=0, description="跳过条数"),
+) -> dict:
     ctx.require("read")
     stmt = select(ReturnCase)
     if qc_status:
         stmt = stmt.where(ReturnCase.qc_status == qc_status)
     if sku:
         stmt = stmt.where(ReturnCase.sku == sku)
-    rows = ctx.session.execute(stmt.order_by(ReturnCase.created_at.desc())).scalars().all()
+    total = ctx.session.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
+    rows = (
+        ctx.session.execute(stmt.order_by(ReturnCase.created_at.desc()).limit(limit).offset(offset))
+        .scalars()
+        .all()
+    )
     return respond(
         ctx,
         [
@@ -82,6 +93,7 @@ def cases(ctx: Ctx, qc_status: str | None = None, sku: str | None = None) -> dic
             }
             for row in rows
         ],
+        extra={"total": total, "limit": limit, "offset": offset, "has_more": offset + len(rows) < total},
     )
 
 

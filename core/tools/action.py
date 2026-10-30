@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.db.models import (
@@ -26,6 +26,7 @@ from core.db.models import (
     Supplier,
     TaskTicket,
 )
+from core.db.sequence import format_code, next_value
 from core.domain import snapshot as snapshot_service
 from core.errors import duplicate, forbidden, not_approved, not_found, stale_snapshot
 from core.gate import approval as approval_gate
@@ -78,10 +79,10 @@ class ActionService:
                 "duplicate": True,
             }
 
-        seq = self.session.execute(select(func.count(ActionRequest.id))).scalar_one() + 1
+        seq = next_value(self.session, "action")
         action = ActionRequest(
             id=ulid(),
-            action_no=f"ACT-{seq:04d}",
+            action_no=format_code("ACT", seq),
             action_type=action_type,
             agent=agent,
             run_id=run_id or None,
@@ -100,7 +101,7 @@ class ActionService:
         if requires_approval:
             approval = approval_gate.create_approval(
                 self.session,
-                approval_no=f"APR-{self.clock.today().strftime('%Y%m%d')}-{seq:04d}",
+                approval_no=format_code("APR", seq, middle=self.clock.today().strftime("%Y%m%d")),
                 biz_type=action_type,
                 biz_id=action.id,
                 requested_by=agent,
@@ -243,8 +244,8 @@ class ActionService:
         assert_positive_qty(qty)
         supplier = self.session.execute(select(Supplier).limit(1)).scalars().first()
         warehouse = payload.get("warehouse_code") or "WH-A"
-        seq = self.session.execute(select(func.count(InboundOrder.id))).scalar_one() + 1
-        po_no = payload.get("po_no") or f"PO-{self.clock.today().strftime('%Y%m')}-{seq:04d}"
+        seq = next_value(self.session, "inbound_order")
+        po_no = payload.get("po_no") or format_code("PO", seq, middle=self.clock.today().strftime("%Y%m"))
         order = InboundOrder(
             id=ulid(),
             po_no=po_no,
@@ -380,10 +381,10 @@ class ActionService:
         return {"stock_changed": True, "removed_qty": consumed, "option": option}
 
     def _apply_ticket(self, action: ActionRequest, payload: dict[str, Any]) -> dict[str, Any]:
-        seq = self.session.execute(select(func.count(TaskTicket.id))).scalar_one() + 1
+        seq = next_value(self.session, "ticket")
         ticket = TaskTicket(
             id=ulid(),
-            ticket_no=f"TK-{seq:04d}",
+            ticket_no=format_code("TK", seq),
             type=payload.get("ticket_type", "count_review"),
             sku=payload.get("sku"),
             batch_id=payload.get("batch_id"),
@@ -475,11 +476,11 @@ class ActionService:
         actor: str | None = None,
         receipt: dict[str, Any] | None = None,
     ) -> None:
-        seq = self.session.execute(select(func.count(ActionLog.id))).scalar_one() + 1
+        seq = next_value(self.session, "action_log")
         self.session.add(
             ActionLog(
                 id=ulid(),
-                log_no=f"LOG-{seq:06d}",
+                log_no=format_code("LOG", seq, width=6),
                 run_id=run_id or None,
                 agent=agent,
                 action_id=action.id if action else None,

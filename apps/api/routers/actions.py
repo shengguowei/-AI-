@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from apps.api.deps import Ctx
 from apps.api.envelope import respond
@@ -47,12 +47,25 @@ def create_action(ctx: Ctx, payload: CreateActionRequest) -> dict:
 
 
 @router.get("")
-def list_actions(ctx: Ctx, status: str | None = None) -> dict:
+def list_actions(
+    ctx: Ctx,
+    status: str | None = None,
+    limit: int = Query(50, ge=1, le=500, description="单页条数"),
+    offset: int = Query(0, ge=0, description="跳过条数"),
+) -> dict:
     ctx.require("read")
     stmt = select(ActionRequest)
     if status:
         stmt = stmt.where(ActionRequest.status == status)
-    rows = ctx.session.execute(stmt.order_by(ActionRequest.created_at.desc()).limit(50)).scalars().all()
+    # 原来写死 limit(50)：第 51 条以后永远翻不到。分页参数化之后才能真翻页。
+    total = ctx.session.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
+    rows = (
+        ctx.session.execute(
+            stmt.order_by(ActionRequest.created_at.desc()).limit(limit).offset(offset)
+        )
+        .scalars()
+        .all()
+    )
     return respond(
         ctx,
         [
@@ -71,6 +84,7 @@ def list_actions(ctx: Ctx, status: str | None = None) -> dict:
             }
             for row in rows
         ],
+        extra={"total": total, "limit": limit, "offset": offset, "has_more": offset + len(rows) < total},
     )
 
 

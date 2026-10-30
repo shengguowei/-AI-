@@ -46,6 +46,18 @@ COLUMN_PATCHES: list[tuple[str, str, list[tuple[str, str, str]]]] = [
 ]
 
 
+# 索引单独一张清单：create_all 只给「新建的表」建索引，老库不会自动补。
+# 语句里带 IF NOT EXISTS，因此可以反复执行，不需要额外的版本判断。
+INDEX_PATCHES: list[tuple[str, str]] = [
+    ("ix_action_status_created", "CREATE INDEX IF NOT EXISTS ix_action_status_created ON action_request (status, created_at)"),
+    ("ix_return_created", "CREATE INDEX IF NOT EXISTS ix_return_created ON return_case (created_at)"),
+    ("ix_disc_detected", "CREATE INDEX IF NOT EXISTS ix_disc_detected ON discrepancy_case (detected_at)"),
+    ("ix_tool_run", "CREATE INDEX IF NOT EXISTS ix_tool_run ON tool_call (run_id, seq)"),
+    ("ix_run_created", "CREATE INDEX IF NOT EXISTS ix_run_created ON agent_run (created_at)"),
+    ("ix_span_started", "CREATE INDEX IF NOT EXISTS ix_span_started ON trace_span (started_at)"),
+]
+
+
 def _existing_columns(engine: Engine, table: str) -> set[str]:
     inspector = inspect(engine)
     if table not in inspector.get_table_names():
@@ -103,11 +115,33 @@ def apply_migrations(engine: Engine, session: Session) -> dict[str, Any]:
 
     # 补列之后要回填，否则老数据在指标窗口里是「不存在」的：
     # created_at 为 NULL 的行会被 coalesce 到业务时钟时间，时间旅行后就落到窗口外。
+    created_indexes = _ensure_indexes(session)
+    if created_indexes:
+        log.warning("补建索引：%s", ", ".join(created_indexes))
+
     backfilled = _backfill_null_wall_clock(session)
     if backfilled:
         log.warning("回填墙钟时间 %s 行", backfilled)
 
-    return {"applied": added, "skipped": skipped, "backfilled": backfilled}
+    return {
+        "applied": added,
+        "skipped": skipped,
+        "backfilled": backfilled,
+        "indexes": created_indexes,
+    }
+
+
+def _ensure_indexes(session: Session) -> list[str]:
+    """给老库补索引。语句都是 IF NOT EXISTS，执行失败只跳过不阻断启动。"""
+    created: list[str] = []
+    for name, statement in INDEX_PATCHES:
+        try:
+            session.execute(text(statement))
+            session.commit()
+            created.append(name)
+        except Exception:  # noqa: BLE001 - 表还不存在/方言不支持时跳过
+            session.rollback()
+    return created
 
 
 def _backfill_null_wall_clock(session: Session) -> int:

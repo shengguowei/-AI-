@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from core.agents.output import ActionItem, AgentOutput, Evidence, validate_output
 from core.db.models import ActionRequest, AgentRun, Approval, OutputRevision
+from core.db.sequence import format_code, next_value
 from core.errors import ApiError, not_found
 from core.ids import ulid
 
@@ -93,10 +94,10 @@ def _rebuild_action_request(
 
     business_key = f"{run_id}:rev{revision_no}:{action_type}"
     key = f"manual:{business_key}:{ulid()[:8]}"
-    seq = session.execute(select(func.count(ActionRequest.id))).scalar_one() + 1
+    seq = next_value(session, "action.manual")
     record = ActionRequest(
         id=ulid(),
-        action_no=f"ACT-M{seq:04d}",
+        action_no=format_code("ACT-M", seq),
         action_type=action_type,
         agent="manual",
         run_id=run_id,
@@ -112,7 +113,7 @@ def _rebuild_action_request(
     session.flush()
     approval = approval_gate.create_approval(
         session,
-        approval_no=f"APR-M{now.strftime('%Y%m%d')}-{seq:04d}",
+        approval_no=format_code("APR-M", seq, middle=now.strftime("%Y%m%d")),
         biz_type=action_type,
         biz_id=record.id,
         requested_by=editor,

@@ -240,6 +240,7 @@ class InboundOrderLine(Base):
 
 class DiscrepancyCase(Base):
     __tablename__ = "discrepancy_case"
+    __table_args__ = (Index("ix_disc_detected", "detected_at"),)
     id: Mapped[str] = _id()
     case_no: Mapped[str] = mapped_column(String(48), unique=True)
     sku: Mapped[str] = mapped_column(String(64))
@@ -278,6 +279,7 @@ class DiscrepancyHypothesis(Base):
 
 class ReturnCase(Base):
     __tablename__ = "return_case"
+    __table_args__ = (Index("ix_return_created", "created_at"),)
     id: Mapped[str] = _id()
     rma_no: Mapped[str] = mapped_column(String(48), unique=True)
     order_no: Mapped[str | None] = mapped_column(String(48))
@@ -344,6 +346,8 @@ class Approval(Base):
 
 class ActionRequest(Base):
     __tablename__ = "action_request"
+    # 列表默认按 status 过滤、按 created_at 倒序；没有复合索引时数据量一大就全表扫
+    __table_args__ = (Index("ix_action_status_created", "status", "created_at"),)
     id: Mapped[str] = _id()
     action_no: Mapped[str] = mapped_column(String(48), unique=True)
     action_type: Mapped[str] = mapped_column(String(32))
@@ -374,6 +378,8 @@ class IdempotencyKey(Base):
 
 class AgentRun(Base):
     __tablename__ = "agent_run"
+    # 指标窗口按墙钟 created_at 过滤，没有索引时窗口查询会退化成全表扫
+    __table_args__ = (Index("ix_run_created", "created_at"),)
     id: Mapped[str] = _id()
     run_id: Mapped[str] = mapped_column(String(32), unique=True)
     agent: Mapped[str] = mapped_column(String(32))
@@ -399,7 +405,10 @@ class AgentRun(Base):
 
 class ToolCall(Base):
     __tablename__ = "tool_call"
-    __table_args__ = (UniqueConstraint("run_id", "seq", name="uk_tool_run_seq"),)
+    __table_args__ = (
+        UniqueConstraint("run_id", "seq", name="uk_tool_run_seq"),
+        Index("ix_tool_run", "run_id", "seq"),
+    )
     id: Mapped[str] = _id()
     run_id: Mapped[str] = mapped_column(String(32))
     seq: Mapped[int] = mapped_column(Integer)
@@ -624,6 +633,8 @@ class TraceSpan(Base):
         Index("ix_span_trace", "trace_id", "started_at"),
         Index("ix_span_run", "run_id", "seq"),
         Index("ix_span_name", "name", "started_at"),
+        # 指标窗口只按 started_at 过滤，复合索引的前导列用不上
+        Index("ix_span_started", "started_at"),
     )
     id: Mapped[str] = _id()
     trace_id: Mapped[str] = mapped_column(String(32))
@@ -729,3 +740,17 @@ class SchemaMigration(Base):
     version: Mapped[str] = mapped_column(String(32), unique=True)
     description: Mapped[str] = mapped_column(String(200), default="")
     applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SequenceCounter(Base):
+    """业务单号计数器：一张表管所有「ACT-0001 / LOG-000123 / TK-0007」这类序号。
+
+    为什么需要它（两个真实故障）：
+    1. **删过数据就重号**：`count(*)+1` 在删掉中间行后会算出已存在的号，撞唯一键直接 500；
+    2. **并发撞号**：两个请求同时读到同一个 count，谁先提交谁赢，另一个 500。
+    计数器用单条 UPDATE 让数据库完成「读-改-写」，天然串行化，且删数据不影响下一个号。
+    """
+
+    __tablename__ = "sequence_counter"
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[int] = mapped_column(Integer, default=0)

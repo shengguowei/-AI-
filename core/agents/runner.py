@@ -9,7 +9,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.agents.base import AgentRequest
@@ -18,6 +18,7 @@ from core.agents.output import AgentOutput, validate_output
 from core.agents.registry import get_agent_meta
 from core.config import Settings
 from core.db.models import ActionLog, AgentRun, EvidenceItem
+from core.db.sequence import format_code, next_value
 from core.domain import snapshot as snapshot_service
 from core.errors import ApiError, ToolPermissionError, agent_disabled, internal, not_found
 from core.ids import ulid
@@ -242,11 +243,11 @@ class AgentRunner:
             )
 
     def _persist_action_log(self, agent: str, run_id: str, output: AgentOutput, executor: ToolExecutor) -> None:
-        seq = self.session.execute(select(func.count(ActionLog.id))).scalar_one() + 1
+        seq = next_value(self.session, "action_log")
         self.session.add(
             ActionLog(
                 id=ulid(),
-                log_no=f"LOG-{seq:06d}",
+                log_no=format_code("LOG", seq, width=6),
                 run_id=run_id,
                 agent=agent,
                 suggestion={
