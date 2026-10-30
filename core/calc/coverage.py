@@ -17,6 +17,16 @@ def calc_coverage_days(available_qty: int, daily_qty: float, *, window_days: int
             formula_id="coverage_days",
             note="日均需求为 0，覆盖天数无定义（不得按无限大处理）",
         )
+    if available_qty < 0:
+        # 负库存（故障注入/跨系统不同步）会让「可售 ÷ 日均」算出负数天数，
+        # 前端排序时负数会被当成"最紧急"排到最前，把真正的风险挤下去。
+        return CalcResult(
+            value=0.0,
+            unit="天",
+            inputs=inputs,
+            formula_id="coverage_days",
+            note=f"可售为负（{available_qty}），属数据异常，覆盖天数按 0 处理",
+        )
     days = available_qty / daily_qty
     return CalcResult(
         value=round(days, 2),
@@ -38,5 +48,22 @@ def calc_days_of_supply(available_qty: int, in_transit_qty: int, daily_qty: floa
     }
     if daily_qty <= 0:
         return CalcResult(value=None, unit="天", inputs=inputs, formula_id="days_of_supply", note="日均需求为 0")
-    days = (available_qty + in_transit_qty) / daily_qty
-    return CalcResult(value=round(days, 2), unit="天", inputs=inputs, formula_id="days_of_supply")
+    total_qty = available_qty + in_transit_qty
+    if total_qty < 0:
+        return CalcResult(
+            value=0.0,
+            unit="天",
+            inputs=inputs,
+            formula_id="days_of_supply",
+            note=f"可售 + 在途为负（{total_qty}），属数据异常，可供天数按 0 处理",
+        )
+    days = total_qty / daily_qty
+    return CalcResult(
+        value=round(days, 2),
+        unit="天",
+        inputs=inputs,
+        formula_id="days_of_supply",
+        steps=[
+            {"expr": "(available_qty + in_transit_qty) / daily_qty", "value": round(days, 4)},
+        ],
+    )

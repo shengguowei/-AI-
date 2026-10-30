@@ -15,15 +15,24 @@ from core.money import dec, q4
 
 
 class DispositionOption(BaseModel):
+    """一个处置候选方案。
+
+    字段都加了边界约束：负数数量/负成本算出来的"净回收"看起来像正常数字，
+    但排序会把它顶到最前，比直接报错更危险。
+    """
+
     code: str
     label: str
-    qty: int
-    resale_price: Decimal = Decimal("0")
-    discount_ratio: Decimal = Decimal("1")
-    cost: Decimal = Decimal("0")
-    days: int = 0
+    qty: int = Field(ge=0)
+    resale_price: Decimal = Field(default=Decimal("0"), ge=0)
+    # None 表示"没指定，用 grade 的默认折价"；显式传 1 必须真的表示不打折。
+    # 之前用 Decimal("1") 当默认值，导致"明确要求不打折"被悄悄替换成 grade 默认（liquidate 只有 0.25）。
+    discount_ratio: Decimal | None = Field(default=None, ge=0, le=1)
+    cost: Decimal = Field(default=Decimal("0"), ge=0)
+    days: int = Field(default=0, ge=0)
     batch_ids: list[str] = Field(default_factory=list)
     includes_unsellable: bool = False
+    grade: str = "sellable"
 
 
 class RankedOption(BaseModel):
@@ -50,11 +59,15 @@ def calc_disposition_value(
     cost: Decimal | float | str,
     resale_price: Decimal | float | str,
     qty: int = 1,
-    discount_ratio: Decimal | float | str = 1,
+    discount_ratio: Decimal | float | str | None = None,
 ) -> CalcResult:
-    """单件（或指定数量）净回收。grade 只影响默认折价，不改变公式。"""
+    """单件（或指定数量）净回收。
+
+    `discount_ratio=None` 才用 grade 的默认折价；显式传 0 / 1 一律照办，
+    不做"等于 1 就当没传"的猜测。
+    """
     default_ratio = {"sellable": Decimal("0.85"), "refurbish": Decimal("0.55"), "liquidate": Decimal("0.25"), "scrap": Decimal("0")}
-    ratio = dec(discount_ratio) if discount_ratio not in (1, "1", 1.0) else default_ratio.get(grade, Decimal("1"))
+    ratio = default_ratio.get(grade, Decimal("1")) if discount_ratio is None else dec(discount_ratio)
     revenue = dec(resale_price) * ratio * int(qty)
     net = revenue - dec(cost)
     return CalcResult(
@@ -94,7 +107,9 @@ def simulate_disposition(
                 )
             )
             continue
-        net = calc_disposition_value("sellable", option.cost, option.resale_price, option.qty, option.discount_ratio).value
+        net = calc_disposition_value(
+            option.grade, option.cost, option.resale_price, option.qty, option.discount_ratio
+        ).value
         ranked.append(
             RankedOption(
                 code=option.code,

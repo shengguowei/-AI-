@@ -80,6 +80,9 @@ class ScoredHypothesis(BaseModel):
     rank: int
     support: list[str] = Field(default_factory=list)
     falsify_if: str
+    # 不认识的信号名：权重表里没有就直接按 0 算会把分数悄悄压低，
+    # 而"分低了"看起来完全正常，没人会发现信号名打错了。这里显式回传。
+    unknown_signals: list[str] = Field(default_factory=list)
 
 
 SIGNAL_WEIGHTS: dict[str, float] = {
@@ -98,6 +101,7 @@ SIGNAL_WEIGHTS: dict[str, float] = {
 def score_hypotheses(candidates: list[HypothesisCandidate], window_days: int = 7) -> list[ScoredHypothesis]:
     scored: list[ScoredHypothesis] = []
     for candidate in candidates:
+        unknown = [sig for sig in candidate.signals if sig not in SIGNAL_WEIGHTS]
         score = float(candidate.base) + sum(SIGNAL_WEIGHTS.get(sig, 0.0) for sig in candidate.signals)
         scored.append(
             ScoredHypothesis(
@@ -105,6 +109,7 @@ def score_hypotheses(candidates: list[HypothesisCandidate], window_days: int = 7
                 statement=candidate.statement,
                 score=round(min(max(score, 0.01), 0.99), 2),
                 rank=0,
+                unknown_signals=unknown,
                 support=list(candidate.support),
                 falsify_if=candidate.falsify_if or "若证据链中不存在支持该假设的记录"
                 + (f"（窗口 {window_days} 天）" if window_days else ""),

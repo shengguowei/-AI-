@@ -163,9 +163,15 @@ def tool_disposition_compare(
 
 
 def tool_disposition_value(
-    ctx: ToolContext, grade: str, cost: float, resale_price: float, qty: int = 1
+    ctx: ToolContext,
+    grade: str,
+    cost: float,
+    resale_price: float,
+    qty: int = 1,
+    discount_ratio: float | None = None,
 ) -> tuple[dict, SourceMeta]:
+    """单方案净回收。discount_ratio 省略时才用 grade 的默认折价。"""
     return (
-        calc_disposition_value(grade, cost, resale_price, qty).model_dump(mode="json"),
+        calc_disposition_value(grade, cost, resale_price, qty, discount_ratio).model_dump(mode="json"),
         _src(ctx),
     )
