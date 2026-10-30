@@ -19,7 +19,7 @@ wh-agent/
 ├─ apps/api/                # FastAPI：76 个接口，统一 {data, meta, error} 封套
 ├─ apps/web/                # React 18 + TS + AntD 5 + ECharts：八屏工作台
 ├─ scripts/                 # init_db / seed / reset / demo / verify / launcher（一键启动器）
-└─ tests/                   # 95 个用例：计算契约 / 闸门 / 输出契约 / 接口 / 12 场景 / 扩展性 / 修订 / 可观测性
+└─ tests/                   # 171 个用例（16 个文件）：计算契约 / 闸门 / 输出契约 / 接口 / 12 场景 / 扩展性 / 修订 / 可观测性
 ```
 
 ## 快速开始
@@ -73,7 +73,7 @@ LLM_API_KEY=sk-xxx
 ## 验收（DoD 判据）
 
 ```bash
-make test      # 95 个用例
+make test      # 171 个用例
 make verify    # pytest + C1–C12 场景 + I1–I6 不变量，失败即非零退出
 make lint      # ruff + 三条分层依赖契约（import-linter）
 make demo      # CLI 依次跑 4 个 Agent，打印七段式结论
