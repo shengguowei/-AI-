@@ -1,0 +1,30 @@
+services:
+  api:
+    build: .
+    image: wh-agent:local
+    container_name: wh-agent
+    ports:
+      - "8000:8000"
+    environment:
+      # 容器内路径固定为 /app/data，由下面挂的卷承载
+      DATABASE_URL: sqlite:////app/data/wh.db
+      LOG_FORMAT: json
+      LOG_LEVEL: INFO
+      # 演示用 dev 鉴权只信任 X-Role 头；对外暴露前务必改成 token 并配 API_TOKENS
+      AUTH_MODE: ${AUTH_MODE:-dev}
+      API_TOKENS: ${API_TOKENS:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8000}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4).status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s

@@ -198,11 +198,47 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_origins=list(settings.cors_origins),
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Role", "X-Actor-Id", "X-Trace-Id", "Idempotency-Key", "Authorization"],
+        expose_headers=["X-Trace-Id", "X-Elapsed-Ms", "Retry-After"],
     )
+
+    SECURITY_HEADERS = {
+        # 禁掉 MIME 嗅探：否则一个上传的 .txt 被浏览器当 HTML 执行就是 XSS
+        "X-Content-Type-Options": "nosniff",
+        # 禁止被第三方站点 iframe 嵌套（点击劫持）
+        "X-Frame-Options": "DENY",
+        # 跨站跳转时不要泄漏完整 URL（可能含 token）
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
+        # antd/echarts 大量使用行内 style，style-src 必须放开 unsafe-inline；
+        # 但脚本一律只允许同源文件，避免任何注入脚本被执行。
+        "Content-Security-Policy": (
+            "default-src 'self'; "
+            "script-src 'self'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; "
+            "font-src 'self' data:; "
+            "connect-src 'self'; "
+            "frame-ancestors 'none'; "
+            "base-uri 'self'; "
+            "form-action 'self'"
+        ),
+    }
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        """给所有响应补安全头。
+
+        放在最外层（最后注册）：限流 429、413 这些在 trace 中间件里提前 return 的
+        响应也必须带上，否则恰恰是异常路径最容易被扫描器挑出来。
+        """
+        response = await call_next(request)
+        for name, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        return response
 
     @app.exception_handler(ApiError)
     async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
@@ -273,16 +309,26 @@ def create_app() -> FastAPI:
 
         app.mount("/assets", StaticFiles(directory=static_dir / "assets"), name="assets")
 
+        root = static_dir.resolve()
+
         @app.get("/", include_in_schema=False)
         def index() -> FileResponse:
-            return FileResponse(static_dir / "index.html")
+            return FileResponse(root / "index.html")
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def spa(full_path: str) -> FileResponse:
-            candidate = static_dir / full_path
-            if candidate.is_file():
+            # 1) /api/** 绝不能落到 SPA 兜底：否则 /api/v1/nope 会返回 200 + HTML，
+            #    前端 JSON.parse 失败、监控抓不到 404，接口契约直接被兜底吞掉。
+            if full_path == "api" or full_path.startswith("api/"):
+                raise ApiError(404, "WH-404-NOT_FOUND", "接口不存在", {"path": f"/{full_path}"})
+
+            # 2) 静态文件命中前必须归一化再判归属。
+            #    直接把 full_path 拼进路径，`GET /..%2f..%2f..%2fpyproject.toml`
+            #    就能把服务器上任意文件读出来（含 data/wh.db 整个库）。
+            candidate = (root / full_path).resolve()
+            if candidate.is_file() and candidate.is_relative_to(root):
                 return FileResponse(candidate)
-            return FileResponse(static_dir / "index.html")
+            return FileResponse(root / "index.html")
 
     return app
 

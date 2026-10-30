@@ -1,0 +1,18 @@
+# 构建上下文排除项：镜像里只应该有运行需要的东西
+.git
+.gitignore
+.venv
+.env
+.pytest_cache
+.ruff_cache
+.import_linter_cache
+**/__pycache__
+**/*.pyc
+**/*.egg-info
+apps/web/node_modules
+apps/web/dist
+data
+tests
+docs
+*.md
+!README.md

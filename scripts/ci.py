@@ -1,0 +1,120 @@
+"""一键本地 CI：把「提交前到底该跑什么」固化成一条命令。
+
+为什么不用 shell 串一堆 `&&`：
+1. **失败要看得懂**：只报某个命令 exit 1 等于没说，这里每步给出耗时与失败阶段；
+2. **该跳过的要跳过**：没装 npm 的环境不该让后端流水线跟着红；
+3. **结果要能贴**：末尾一行汇总，答辩/交接时可以直接截图。
+
+阶段顺序按「越便宜越靠前」排：静态检查 30 秒内出结果，不必等 40 秒的测试跑完才发现 import 写错。
+
+用法：
+    python scripts/ci.py            # 全量
+    python scripts/ci.py --fast     # 跳过前端构建（只做后端）
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PY = sys.executable
+
+
+def lint_imports_cmd() -> list[str] | None:
+    """import-linter 只提供控制台脚本，没有 `python -m` 入口。
+
+    之前写成 `python -m lint_imports`，结果这一步永远「跳过」而汇总还显示通过——
+    架构契约是这套底座的核心承诺，绝不能用一句警告带过。
+    """
+    candidates = [
+        Path(PY).parent / ("lint-imports.exe" if sys.platform == "win32" else "lint-imports"),
+        Path(PY).parent / "lint-imports",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return [str(candidate)]
+    found = shutil.which("lint-imports")
+    return [found] if found else None
+
+
+def run(name: str, command: list[str], cwd: Path | None = None) -> tuple[bool, float, str]:
+    started = time.perf_counter()
+    print(f"\n▶ {name}\n  $ {' '.join(command)}")
+    try:
+        result = subprocess.run(command, cwd=cwd or ROOT, capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        return False, time.perf_counter() - started, "超时（>900s）"
+    elapsed = time.perf_counter() - started
+    output = (result.stdout or "") + (result.stderr or "")
+    tail = "\n".join(output.strip().splitlines()[-25:])
+    if result.returncode != 0:
+        print(tail)
+    return result.returncode == 0, elapsed, tail
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="本地 CI")
+    parser.add_argument("--fast", action="store_true", help="跳过前端构建")
+    args = parser.parse_args()
+
+    contracts = lint_imports_cmd()
+    if contracts is None:
+        print("✗ 找不到 lint-imports（import-linter 未安装）：分层契约无法校验，CI 不通过")
+        return 1
+
+    stages: list[tuple[str, list[str], Path | None, bool]] = [
+        ("静态检查 ruff", [PY, "-m", "ruff", "check", "."], None, True),
+        ("分层依赖契约", contracts, None, True),
+    ]
+
+    # 前端构建排在测试之前：test_serving.py 要验证 SPA 兜底与安全头，
+    # 没有 dist 就会静默 skip —— 「跳过」在 CI 里等于没测。
+    web = ROOT / "apps" / "web"
+    if not args.fast and web.exists() and (web / "node_modules").exists():
+        npm = shutil.which("npm")
+        npx = shutil.which("npx")
+        if npm:
+            stages.append(("前端构建 tsc+vite", [npm, "run", "--silent", "build"], web, True))
+        elif npx:
+            stages.append(("前端构建 tsc+vite", [npx, "tsc", "--noEmit"], web, True))
+    elif not args.fast:
+        print("⚠ 未找到 apps/web/node_modules，跳过前端构建（先 cd apps/web && npm install）")
+        print("  注意：SPA 兜底与安全头用例会因此 skip，本次结果不代表静态托管可用")
+
+    stages.append(("单元 + 集成测试", [PY, "-m", "pytest", "-rs"], None, True))
+    stages.append(("C1–C12 验收与不变量", [PY, "scripts/verify.py"], None, True))
+
+    results: list[tuple[str, bool, float, bool]] = []
+    for name, command, cwd, required in stages:
+        ok, elapsed, _ = run(name, command, cwd)
+        results.append((name, ok, elapsed, required))
+        if not ok and required:
+            print(f"\n✗ 关键阶段失败，后续阶段不再执行：{name}")
+            break
+
+    print("\n" + "=" * 62)
+    passed = skipped = failed = 0
+    for name, ok, elapsed, required in results:
+        if ok:
+            passed += 1
+            mark = "✓"
+        elif required:
+            failed += 1
+            mark = "✗"
+        else:
+            skipped += 1
+            mark = "⚠"
+        print(f" {mark} {name:<24} {elapsed:6.1f}s")
+    print("=" * 62)
+    # 三态分开报：跳过不等于通过，含糊的「N/N 通过」会让人误以为全跑了
+    print(f"通过 {passed} · 失败 {failed} · 跳过 {skipped}（共 {len(results)} 步）")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

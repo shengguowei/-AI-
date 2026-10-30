@@ -198,6 +198,27 @@ curl -X POST -H "X-Role: operator" -H "Content-Type: application/json" \
 - 所有外部系统（WMS/OMS/ERP/TMS/SCM/BI）均为 Mock Adapter，接口形态对齐真实系统，
   未来接真系统只需替换 `mock/adapters/mock_all.py` 的六个类，业务代码不动
 
+## 交付与运维
+
+```bash
+python scripts/ci.py                 # 一键本地 CI：ruff → 分层契约 → 测试 → C1–C12 验收 → 前端构建
+make backup                          # 一致性备份到 data/backups（含 sha256 与行数 manifest）
+python scripts/backup.py --list      # 看已有备份
+python scripts/backup.py --restore <file> --yes   # 恢复（会先另存当前库）
+docker compose up -d --build         # 容器化部署，数据挂 ./data 卷
+```
+
+- **CI**：`.github/workflows/ci.yml` 只负责装环境，真正的步骤收在 `scripts/ci.py`，
+  两个平台共用一份逻辑，避免 YAML 慢慢跑偏。跳过 ≠ 通过，汇总会分开报「通过/失败/跳过」。
+- **备份**：不是 `cp wh.db`。WAL 模式下主文件可能缺最新事务，脚本用 SQLite backup API 做一致性快照，
+  备完立刻 `integrity_check` + 数关键表行数，并写 manifest。
+- **容器**：两段构建（node 编译前端 → python 运行），非 root 用户、`HEALTHCHECK` 用 python 自检
+  （slim 镜像不带 curl）、数据走卷。SQLite 只允许单写者，**不要开多 worker**。
+- **安全基线**：`X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy` /
+  `Permissions-Policy` / `Content-Security-Policy` 由中间件统一补齐；CORS 白名单走
+  `CORS_ORIGINS`，启动即校验，拒绝 `*`。
+- **运维细节**（故障处置表、发布回滚、值班三指标）见 [`RUNBOOK.md`](./RUNBOOK.md)。
+
 ## 上生产前还要做什么（诚实清单）
 
 | 项 | 现状 | 差距 |
@@ -208,3 +229,6 @@ curl -X POST -H "X-Role: operator" -H "Content-Type: application/json" \
 | 可观测 | 自建 span + 分钟桶指标，落同库 | 多副本或高写入量应落 OTel Collector + Prometheus，`core/obs` 是接口边界，替换不碰业务 |
 | 告警 | 落库 + ack/close，邮件/IM 未接 | 需接通知渠道，否则只能靠看板轮询 |
 | 并发 | `expected_revision` 乐观锁 | 审批与执行之间无分布式锁，多实例下靠幂等键兜底 |
+| 备份 | SQLite 一致性快照 + 体检 + 恢复前另存 | 只支持 SQLite；MySQL/PG 要走自己的 dump 工具，未做定时任务 |
+| 部署 | Dockerfile + compose（单副本） | 未做 K8s manifest、未配 TLS 终止与 WAF |
+| 前端测试 | 类型检查 + 构建 + 接口层封装 | **没有浏览器端 E2E**，八屏交互靠手工点；接 Playwright 才有回归保护 |

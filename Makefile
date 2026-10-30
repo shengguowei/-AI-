@@ -4,7 +4,7 @@
 PY ?= .venv/Scripts/python.exe
 API ?= .venv/Scripts/python.exe -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
 
-.PHONY: help install dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs clean
+.PHONY: help install dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci clean
 
 help:
 	@echo "install     创建 .venv 并安装依赖"
@@ -21,6 +21,8 @@ help:
 	@echo "scan        手动触发告警巡检（超期审批 / 不变量）"
 	@echo "alerts      列出未确认告警"
 	@echo "obs         打印黄金指标（成功率 / P95 / 工具失败率）"
+	@echo "backup      备份数据库到 data/backups（附带完整性校验与 manifest）"
+	@echo "ci          本地跑一遍完整 CI（ruff + 契约 + 测试 + 验收 + 前端构建）"
 
 install:
 	python -m venv .venv
@@ -71,6 +73,12 @@ alerts:
 
 obs:
 	$(PY) scripts/scan_alerts.py --summary
+
+backup:
+	$(PY) scripts/backup.py --out data/backups
+
+ci:
+	$(PY) scripts/ci.py
 
 clean:
 	rm -rf .venv data apps/web/dist apps/web/node_modules .pytest_cache

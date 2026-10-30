@@ -1,0 +1,48 @@
+# 两段式构建：前端在 node 里编译，运行镜像里不带 node_modules 和源码之外的构建工具。
+# 目标镜像只做一件事：托管 API + 已构建的前端静态文件。
+
+FROM node:20-alpine AS web
+WORKDIR /web
+# 先只拷依赖清单：npm ci 这一层能被缓存，改业务代码不会重装依赖
+COPY apps/web/package.json apps/web/package-lock.json* ./
+RUN npm ci --no-audit --no-fund
+COPY apps/web/ ./
+RUN npm run build
+
+
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    TZ=UTC
+
+WORKDIR /app
+
+# 先装依赖再拷源码：改代码不会让依赖层失效
+COPY pyproject.toml README.md ./
+COPY core/__init__.py core/__init__.py
+RUN pip install --no-cache-dir "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.30" \
+    "sqlalchemy>=2.0.30,<2.1" "pydantic>=2.7,<3.0" "httpx>=0.27" "pyyaml>=6.0"
+
+COPY . .
+COPY --from=web /web/dist ./apps/web/dist
+
+# 非 root 运行：容器逃逸后拿到的也只是普通用户权限
+RUN useradd --create-home --uid 10001 appuser \
+    && mkdir -p /app/data \
+    && chown -R appuser:appuser /app
+USER appuser
+
+# 数据目录挂卷，容器删了数据还在
+VOLUME ["/app/data"]
+EXPOSE 8000
+
+# slim 镜像里没有 curl，用 python 自检，少装一个包
+HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
+    CMD python -c "import urllib.request,sys; \
+sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4).status == 200 else 1)"
+
+# 单 worker：SQLite 写并发靠单进程 + 限流已经够用；
+# 要横向扩容请先换 MySQL，否则多进程抢同一个库文件会互相锁死。
+CMD ["uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

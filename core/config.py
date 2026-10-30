@@ -46,6 +46,9 @@ class Settings:
     write_rate_limit_per_minute: int = 300
     max_body_bytes: int = 2 * 1024 * 1024
     request_timeout_ms: int = 60000
+    # CORS 白名单：写死 localhost:5173 只适合本机开发，上线必须显式配置，
+    # 否则运营域名要么被挡、要么有人图省事改成 "*"。
+    cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
     # 可观测性阈值
     slow_run_ms: int = 5000
     slow_tool_ms: int = 1500
@@ -97,6 +100,11 @@ class Settings:
             write_rate_limit_per_minute=int(os.getenv("WRITE_RATE_LIMIT_PER_MINUTE", "300")),
             max_body_bytes=int(os.getenv("MAX_BODY_BYTES", str(2 * 1024 * 1024))),
             request_timeout_ms=int(os.getenv("REQUEST_TIMEOUT_MS", "60000")),
+            cors_origins=tuple(
+                item.strip()
+                for item in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+                if item.strip()
+            ),
             slow_run_ms=int(os.getenv("SLOW_RUN_MS", "5000")),
             slow_tool_ms=int(os.getenv("SLOW_TOOL_MS", "1500")),
             slow_request_ms=int(os.getenv("SLOW_REQUEST_MS", "3000")),
@@ -136,6 +144,9 @@ class Settings:
             problems.append("配了 LLM_BASE_URL/LLM_MODEL 但没有 LLM_API_KEY")
         if self.rate_limit_per_minute <= 0:
             problems.append("RATE_LIMIT_PER_MINUTE 必须为正数")
+        if "*" in self.cors_origins:
+            # allow_credentials=True 配 "*" 会被浏览器直接拒掉，属于「配了等于没配」
+            problems.append('CORS_ORIGINS 不允许写 "*"，请列出具体来源（本服务带凭据）')
         if problems:
             raise ValueError("配置校验失败：" + "；".join(problems))
 
