@@ -30,6 +30,8 @@ export default function P6Audit() {
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<unknown | null>(null);
+  // 正在执行的动作 id：按钮据此置灰，避免手快点两下
+  const [executing, setExecuting] = useState<string | null>(null);
 
   const load = () => {
     setLoading(true);
@@ -67,18 +69,31 @@ export default function P6Audit() {
   };
 
   const execute = async (row: ApprovalRow) => {
-    if (!row.action) return;
+    if (!row.action || executing) return;
+    setExecuting(row.action.action_id);
     try {
       const res = await api.post<any>(
         `/actions/${row.action.action_id}/execute`,
         undefined,
-        { "Idempotency-Key": idempotencyKey("exec") },
+        // 键必须跟着动作走：同一个动作重复提交要拿到同一个键，后端才认得出这是重试
+        { "Idempotency-Key": idempotencyKey("exec", row.action.action_id) },
       );
       message.success(`执行成功：${res.data.effects?.po_no || res.data.effects?.moved_qty || res.data.action_no}`);
       load();
     } catch (error: any) {
-      const detail = error.details?.receipt ? "（幂等命中，已返回首次回执）" : "";
-      message.error(`${error.code}：${error.message}${detail}`);
+      const receipt = error.details?.receipt;
+      if (error.code === "WH-409-DUPLICATE" && receipt) {
+        // 这不是失败：动作此前已经执行成功，这里只是把首次回执再取给你看一遍。
+        // 用红色 error 提示会让人以为没生效，转头就再下一单。
+        message.warning(`该动作已于 ${receipt.executed_at || "此前"} 执行成功（${receipt.action_no}），未重复执行`);
+        load();
+      } else if (error.code === "WH-409-DUPLICATE" && error.details?.retry_after_seconds) {
+        message.warning(`上一次请求还在处理中，请 ${error.details.retry_after_seconds} 秒后刷新查看结果`);
+      } else {
+        message.error(`${error.code}：${error.message}`);
+      }
+    } finally {
+      setExecuting(null);
     }
   };
 
@@ -163,7 +178,12 @@ export default function P6Audit() {
                             </Button>
                           </Space>
                         ) : (
-                          <Button size="small" disabled={row.status !== "approved"} onClick={() => execute(row)}>
+                          <Button
+                            size="small"
+                            disabled={row.status !== "approved"}
+                            loading={executing === row.action?.action_id}
+                            onClick={() => execute(row)}
+                          >
                             执行
                           </Button>
                         ),

@@ -218,6 +218,13 @@ docker compose up -d --build         # 容器化部署，数据挂 ./data 卷
   `Permissions-Policy` / `Content-Security-Policy` 由中间件统一补齐；CORS 白名单走
   `CORS_ORIGINS`，启动即校验，拒绝 `*`。
 - **运维细节**（故障处置表、发布回滚、值班三指标）见 [`RUNBOOK.md`](./RUNBOOK.md)。
+- **镜像验证记录**：`docker build` 实机构建通过（280MB，两段构建，运行层非 root uid 10001）；
+  容器实测 health 200、`HEALTHCHECK` 转 healthy、前端产物与 `/assets` 可访问、SPA 深链接可用、
+  目录穿越被拒（返回首页而非源码/库文件）、未知 `/api/**` 返回 404 JSON、五项安全头齐备；
+  宿主目录挂载可读写，老库进容器会自动补建索引并保留原有数据。
+- **幂等键约定**：客户端必须按「同一业务动作」确定派生（`idempotencyKey("exec", actionId)`），
+  **不能掺时间戳或随机数**——否则重试永远命中不了幂等，等于没做。服务端会比对
+  `request_hash`：同键同请求返回首次回执，同键换动作直接 400，首次仍在处理中则要求等待。
 
 ## 上生产前还要做什么（诚实清单）
 
@@ -229,6 +236,7 @@ docker compose up -d --build         # 容器化部署，数据挂 ./data 卷
 | 可观测 | 自建 span + 分钟桶指标，落同库 | 多副本或高写入量应落 OTel Collector + Prometheus，`core/obs` 是接口边界，替换不碰业务 |
 | 告警 | 落库 + ack/close，邮件/IM 未接 | 需接通知渠道，否则只能靠看板轮询 |
 | 并发 | `expected_revision` 乐观锁 | 审批与执行之间无分布式锁，多实例下靠幂等键兜底 |
+| 幂等 | 键 + `request_hash` 比对；同键重试返回首次回执，键被挪用直接 400 | 键由客户端生成，服务端无法强制；跨实例仍靠唯一键约束 |
 | 备份 | SQLite 一致性快照 + 体检 + 恢复前另存 | 只支持 SQLite；MySQL/PG 要走自己的 dump 工具，未做定时任务 |
-| 部署 | Dockerfile + compose（单副本） | 未做 K8s manifest、未配 TLS 终止与 WAF |
+| 部署 | Dockerfile + compose；镜像 280MB、非 root、`HEALTHCHECK` 实测转 healthy | 未做 K8s manifest、未配 TLS 终止与 WAF；单副本（SQLite 单写者） |
 | 前端测试 | 类型检查 + 构建 + 接口层封装 | **没有浏览器端 E2E**，八屏交互靠手工点；接 Playwright 才有回归保护 |

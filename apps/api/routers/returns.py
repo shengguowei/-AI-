@@ -193,9 +193,21 @@ def confirm(ctx: Ctx, case_id: str, payload: ConfirmRequest, idempotency_key: st
         assert_qc_passed(case.qc_status)
 
     key = idempotency_key or payload.idempotency_key
-    record, existed = idem.reserve(ctx.session, key, "grading_confirm", payload.model_dump(), now=ctx.clock.now())
-    if existed and record.response:
-        raise duplicate("幂等键已使用，返回首次结果", response=record.response)
+    body = payload.model_dump()
+    record, existed = idem.reserve(ctx.session, key, "grading_confirm", body, now=ctx.clock.now())
+    if existed:
+        # 同键不同内容：用户改了分级意见又拿旧键提交，或者客户端复用了键。
+        # 不比对内容就返回首次结果，等于把上一版的分级当成这一版的结果给他。
+        if record.request_hash != idem.request_hash(body):
+            raise invalid_argument(
+                "幂等键已用于另一份分级内容，修改后提交请换一个键",
+                idempotency_key=key,
+            )
+        wait = idem.in_progress_hold(record, ctx.clock.now())
+        if wait:
+            raise duplicate("同一幂等键的首次请求仍在处理中，请稍后查询", retry_after_seconds=wait)
+        if record.response:
+            raise duplicate("幂等命中：该分级此前已确认，首次结果见 details.response", response=record.response)
 
     net = Decimal("0")
     price = Decimal("26")

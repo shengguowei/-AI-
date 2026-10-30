@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, Col, Descriptions, Row, Select, Space, Table, Tag, Typography, message } from "antd";
-import { api, runAgent, type AgentOutput, type Envelope } from "../api/client";
+import { api, idempotencyKey, runAgent, type AgentOutput, type Envelope } from "../api/client";
 import { AgentOutputView, PageTitle } from "../components/AgentOutput";
 import { ErrorState } from "../components/StateViews";
 import { useRevision } from "../components/useRevision";
@@ -60,10 +60,13 @@ export default function P5Returns() {
 
   const confirmGrading = async (grading: string) => {
     if (!caseId) return;
+    const decisions = [{ grading, qty: extra.suggestions?.[0]?.qty ?? 0 }];
     try {
       await api.post(`/returns/cases/${caseId}/grading/confirm`, {
-        decisions: [{ grading, qty: extra.suggestions?.[0]?.qty ?? 0 }],
-        idempotency_key: `confirm-${Date.now()}`,
+        decisions,
+        // 键里带上「哪张单 + 什么分级 + 多少件」：内容没变就是重试，内容变了才是新请求。
+        // 原来用 Date.now()，每次点都是新键，重复确认根本拦不住。
+        idempotency_key: idempotencyKey("confirm", caseId, grading, String(decisions[0].qty)),
       });
       message.success("分级已确认（说明质检已通过）");
       loadCases();

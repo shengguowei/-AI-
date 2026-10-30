@@ -28,7 +28,7 @@ from core.db.models import (
 )
 from core.db.sequence import format_code, next_value
 from core.domain import snapshot as snapshot_service
-from core.errors import duplicate, forbidden, not_approved, not_found, stale_snapshot
+from core.errors import duplicate, forbidden, invalid_argument, not_approved, not_found, stale_snapshot
 from core.gate import approval as approval_gate
 from core.gate import idempotency as idem
 from core.gate.rules import assert_positive_qty, assert_qc_passed
@@ -187,8 +187,29 @@ class ActionService:
         record, existed = idem.reserve(
             self.session, idempotency_key, "execute", {"action_id": action_id}, now=self.clock.now()
         )
-        if existed and record.response:
-            raise duplicate("幂等键已使用，返回首次执行结果", action_no=action.action_no, receipt=record.response)
+        if existed:
+            # 同一个键换个动作再用，是最危险的一种误用：下面如果不比对 request_hash，
+            # 就会把动作 A 的回执当成动作 B 的执行结果返回——B 根本没执行，
+            # 调用方却拿到一个带 PO 号的"成功回执"。键复用必须当成错误挡回去。
+            if record.request_hash != idem.request_hash({"action_id": action_id}):
+                raise invalid_argument(
+                    "幂等键已用于另一个动作，请为新动作换一个键",
+                    idempotency_key=idempotency_key,
+                )
+            # 首次请求还在处理中（用户双击、客户端重试）：直接放行会真下两次单，
+            # 所以这里必须等或拒，不能因为暂时还没有 response 就往下执行。
+            wait = idem.in_progress_hold(record, self.clock.now())
+            if wait:
+                raise duplicate(
+                    "同一幂等键的首次请求仍在处理中，请稍后查询回执",
+                    retry_after_seconds=wait,
+                )
+            if record.response:
+                raise duplicate(
+                    "幂等命中：该请求此前已成功执行，首次回执见 details.receipt",
+                    action_no=action.action_no,
+                    receipt=record.response,
+                )
 
         effects = self._apply(action)
         # 执行会真实改变库存/在途，必须立刻生成新快照，否则"当前快照"与批次对不上（不变量 I2）

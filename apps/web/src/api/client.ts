@@ -186,8 +186,30 @@ export function runAgent(agent: string, input: Record<string, unknown>, options:
   return api.post<AgentOutput>(`/agents/${agent}/run`, { input, trigger: "web", options });
 }
 
-export function idempotencyKey(prefix: string): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+/**
+ * 幂等键：由「同一个业务动作」确定性派生，绝不能掺时间戳或随机数。
+ *
+ * 原来这里是 `prefix-${Date.now()}-${random}`，等于每次点击都是新键——
+ * 幂等机制就白带了：用户双击、网络超时后重试，后端看到的是两个不同的键，
+ * 于是走「该动作已执行」的分支，而不是命中幂等返回首次回执；
+ * 而真正该防的重复下单，一次也没防住。
+ *
+ * 现在把业务标识（动作 ID、退货单 ID + 分级内容）喂进来做哈希：
+ * 同一件事重复提交 → 同一个键 → 后端能认出这是重试；
+ * 内容改了或换了对象 → 新键 → 当成新请求。
+ *
+ * 注：这是前端侧的去重手段，不是安全边界。真正的唯一性仍由后端
+ * idempotency_key 表主键 + request_hash 校验保证。
+ */
+export function idempotencyKey(prefix: string, ...parts: (string | number)[]): string {
+  const raw = [prefix, ...parts.map(String)].join("|");
+  // FNV-1a 32 位：够短、无依赖，碰撞概率对「同一业务对象的重复提交」足够低
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i += 1) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `${prefix}-${hash.toString(16).padStart(8, "0")}`;
 }
 
 // ---------------- 业务类型 ----------------
