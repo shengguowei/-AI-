@@ -18,21 +18,40 @@ wh-agent/
 ├─ mock/                    # 仿真世界：数据集、事件重放、7 类故障、12 个业务场景
 ├─ apps/api/                # FastAPI：76 个接口，统一 {data, meta, error} 封套
 ├─ apps/web/                # React 18 + TS + AntD 5 + ECharts：八屏工作台
-├─ scripts/                 # init_db / seed / reset / demo / verify / check_invariants / scan_alerts
+├─ scripts/                 # init_db / seed / reset / demo / verify / launcher（一键启动器）
 └─ tests/                   # 95 个用例：计算契约 / 闸门 / 输出契约 / 接口 / 12 场景 / 扩展性 / 修订 / 可观测性
 ```
 
 ## 快速开始
 
+### 最省事：双击就开，不用命令行
+
+项目根目录有三个双击即用的入口：
+
+| 双击这个文件 | 它做什么 |
+|---|---|
+| **`启动.bat`** | 启动服务并自动打开浏览器。弹出的小窗口就是服务本体，**关掉窗口即停止** |
+| **`停止.bat`** | 停掉后台残留的服务（正常情况下直接关窗口就行） |
+| **`状态.bat`** | 看是否在跑、访问地址、当前快照版本 |
+
+第一次运行会自动完成所有准备工作（建运行环境、装依赖、编译前端，视网速 10–25 分钟，
+只用等这一次），之后每次启动 3–5 秒。端口 8000 被占用会自动往后找（8001、8002…），
+不需要改任何配置。
+
+> 需要不占窗口的后台模式：`python scripts\launcher.py start --background`。
+> 但后台模式依赖系统允许子进程脱离父进程，部分终端会禁止，日常建议用双击。
+
+### 命令行
+
 ```bash
-# 1) 后端依赖 + 前端依赖
+# 一键启动（等价于双击 启动.bat，但可加参数）
+make start                          # 或 python scripts/launcher.py start
+python scripts/launcher.py start --port 8010 --no-browser --rebuild
+
+# 手动分步（想控制每一步时用）
 make install          # 或：python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"
-
-# 2) 初始化数据库并导入演示数据集（空库首次启动会自动 seed）
-make migrate && make seed
-
-# 3) 启动（API + 已构建的前端静态托管，同一端口）
-make build-web && make dev      # http://127.0.0.1:8000
+make migrate && make seed          # 空库首次启动其实会自动 seed
+make build-web && make dev         # http://127.0.0.1:8000
 ```
 
 前端开发（热更新，代理到 8000）：

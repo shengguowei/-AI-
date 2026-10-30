@@ -285,6 +285,10 @@ def create_app() -> FastAPI:
             version = snapshot_service.current_version(session)
             return ok(
                 {
+                    # 探针要能认人。同一个端口上完全可能是另一个应用（本机就出现过
+                    # 8000 被别的项目容器占用），只判断「HTTP 200 且有 JSON」会把
+                    # 别人的服务当成自己启动成功。启动器和监控都靠这个字段认亲。
+                    "service": "wh-agent",
                     "status": "ok",
                     "db": settings.database_url.split(":")[0],
                     "llm_mode": settings.llm_mode,

@@ -4,9 +4,12 @@
 PY ?= .venv/Scripts/python.exe
 API ?= .venv/Scripts/python.exe -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
 
-.PHONY: help install dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci clean
+.PHONY: help install start stop status dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci clean
 
 help:
+	@echo "start       一键启动（自检环境 + 端口避让 + 打开浏览器），等同双击 启动.bat"
+	@echo "stop        停止服务"
+	@echo "status      查看运行状态"
 	@echo "install     创建 .venv 并安装依赖"
 	@echo "migrate     初始化/升级数据库结构"
 	@echo "seed        导入演示数据集 sku_a_v1（含 SKU-A/SKU-B）"
@@ -23,6 +26,15 @@ help:
 	@echo "obs         打印黄金指标（成功率 / P95 / 工具失败率）"
 	@echo "backup      备份数据库到 data/backups（附带完整性校验与 manifest）"
 	@echo "ci          本地跑一遍完整 CI（ruff + 契约 + 测试 + 验收 + 前端构建）"
+
+start:
+	$(PY) scripts/launcher.py start
+
+stop:
+	$(PY) scripts/launcher.py stop
+
+status:
+	$(PY) scripts/launcher.py status
 
 install:
 	python -m venv .venv
