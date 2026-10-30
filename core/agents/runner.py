@@ -111,6 +111,7 @@ class AgentRunner:
         try:
             agent = meta.factory(llm)
             output = agent.run(ctx, executor, request)
+            self._attach_grounding(agent, output)
             validate_output(output)
         except ToolPermissionError as exc:
             self._finish_failed(record, run_span, trace, exc.code, started_perf, executor)
@@ -241,6 +242,29 @@ class AgentRunner:
                     created_at=datetime.now(UTC),
                 )
             )
+
+    @staticmethod
+    def _attach_grounding(agent, output) -> None:
+        """把数字落地校验的结果写进风险清单与 extra。
+
+        模型编了数字时，`explain()` 已经把结论换成模板了；这里保证**这件事被看见**——
+        否则"降级"看起来只是没配 LLM，没人知道模型刚才试图编一个数。
+        """
+        report = getattr(agent, "last_grounding", None)
+        if report is None:
+            return
+        output.extra["numeric_grounding"] = report.to_dict()
+        if not report.unsupported:
+            return
+        from core.agents.output import RiskGap
+
+        output.risks_and_gaps.append(
+            RiskGap(
+                type="numeric_grounding",
+                detail=f"模型输出含无出处的数字：{'、'.join(report.unsupported[:5])}，已回落规则模板",
+                impact="结论文字由模板生成，数值与方案不受影响；请核对提示词或输入事实是否缺字段",
+            )
+        )
 
     def _persist_action_log(self, agent: str, run_id: str, output: AgentOutput, executor: ToolExecutor) -> None:
         seq = next_value(self.session, "action_log")

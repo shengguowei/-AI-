@@ -9,6 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from core.agents.grounding import GroundingReport, audit_text, grounding_hint
 from core.agents.llm import LLMClient, LLMResult, brief
 from core.agents.output import AgentOutput, Evidence
 from core.tools.spec import ToolContext, ToolExecutor
@@ -58,6 +59,8 @@ class BaseAgent(ABC):
 
     def __init__(self, llm: LLMClient) -> None:
         self.llm = llm
+        # 最近一次数字落地校验的结果，runner 会读它写进 risks_and_gaps
+        self.last_grounding: GroundingReport | None = None
 
     @abstractmethod
     def run(self, ctx: ToolContext, tools: ToolExecutor, request: AgentRequest) -> AgentOutput:
@@ -65,8 +68,31 @@ class BaseAgent(ABC):
 
     # ------------------------------------------------------------------
     def explain(self, system: str, payload: dict[str, Any], fallback: str) -> tuple[str, LLMResult]:
-        user = brief(payload)
+        """调模型写措辞，并核对它有没有编数字。
+
+        模型返回的每个数字都必须在 `payload` 里出现过——对不上就整段回落到模板。
+        宁可文字机械一点，也不能让一句"建议下单 775 件"里出现我们没算过的数。
+        """
+        # 把「可引用的数字」直接摆到模型面前：护栏在出字之后才生效，
+        # 但先告诉它边界，能显著减少"整段被回退成模板"的情况。
+        user = f"{grounding_hint(payload)}\n\n事实数据（JSON，唯一数字来源）：\n{brief(payload)}"
         result = self.llm.complete(system, user, fallback)
+        if result.degraded:
+            # 已经是模板了，没有可核对的东西
+            self.last_grounding = GroundingReport(checked=0, unsupported=[])
+            return result.text, result
+
+        report = audit_text(result.text, payload)
+        self.last_grounding = report
+        if report.unsupported:
+            return fallback, LLMResult(
+                text=fallback,
+                model=result.model,
+                tokens_in=result.tokens_in,
+                tokens_out=result.tokens_out,
+                degraded=True,
+                error=f"numeric_grounding: 无出处的数字 {report.summary()}",
+            )
         return result.text, result
 
     def evidence(

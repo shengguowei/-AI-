@@ -27,7 +27,9 @@ class RateLimiter:
     burst: int = field(default=0)
 
     def __post_init__(self) -> None:
-        self.burst = self.burst or max(self.per_minute // 5, 5)
+        # 突发容量按 20 秒的量估算：//5（12 秒）对批量调用太紧，
+        # 一次冒烟/场景回放就会被自己的限流挡住。
+        self.burst = self.burst or max(self.per_minute // 3, 5)
         self._buckets: dict[str, Bucket] = {}
         self._lock = threading.Lock()
 

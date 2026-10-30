@@ -91,6 +91,7 @@ def _fmt(value: Any, variables: dict[str, Any]) -> Any:
 def run(scenario: dict[str, Any], client) -> dict[str, Any]:
     variables: dict[str, Any] = {}
     last: Any = None
+    last_error: str | None = None
     checks: list[dict[str, Any]] = []
     failure: str | None = None
 
@@ -127,10 +128,49 @@ def run(scenario: dict[str, Any], client) -> dict[str, Any]:
             kwargs: dict[str, Any] = {"headers": _fmt(step.get("headers", ADMIN_HEADERS), variables)}
             if "json" in step:
                 kwargs["json"] = _fmt(step["json"], variables)
-            response = getattr(client, op)(_fmt(step["path"], variables), **kwargs)
+            path = _fmt(step["path"], variables)
+            if isinstance(path, str) and "{" in path:
+                hint = f"（上一步失败：{last_error}）" if last_error else "（前一步可能没有返回该字段）"
+                failure = failure or f"步骤 {op} 的路径占位符未解析：{path}{hint}"
+                checks.append(
+                    {
+                        "step": op,
+                        "path": f"{op}.path",
+                        "passed": False,
+                        "detail": f"占位符未解析：{path}",
+                        "actual": path,
+                    }
+                )
+                break
+            response = getattr(client, op)(path, **kwargs)
             last = response.json()
         else:
             raise ValueError(f"未知操作 {op}")
+
+        # 步骤本身失败（429 限流 / 400 参数错 / 500）必须当场说清楚。
+        # 不检查状态码的话，后面会拿着一个 error 封套去解析 run_id，
+        # 最后报出"replayable 期望 True 实际 None"这种谁也看不懂的错。
+        # 4xx 可能是**预期内的拦截**（S05/S07/S08 就是靠 422/409 证明闸门生效），
+        # 所以不能一律当失败：先记下来，等真有步骤因为拿不到数据而卡住时再一起报。
+        # 5xx 没有任何场景期待，直接判失败。
+        if response.status_code >= 400:
+            payload = last if isinstance(last, dict) else {}
+            error = payload.get("error") or {}
+            code = error.get("code") or f"HTTP-{response.status_code}"
+            message = error.get("message") or (response.text or "")[:120]
+            last_error = f"{op} → {code} {message}"
+            if response.status_code >= 500:
+                failure = failure or f"步骤 {op} 返回 {response.status_code}：{code} {message}"
+                checks.append(
+                    {
+                        "step": op,
+                        "path": f"{op}.status",
+                        "passed": False,
+                        "detail": f"{code} {message}",
+                        "actual": response.status_code,
+                    }
+                )
+                break
 
         if name:
             variables[name] = last

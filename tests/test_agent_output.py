@@ -104,3 +104,33 @@ def test_returns_grading_does_not_touch_sellable(run_agent, reset, client):
     assert data["extra"]["available_increased"] is False
     position = client.get("/api/v1/inventory/positions?sku=SKU-A&warehouse_code=WH-A").json()["data"]
     assert position["summary"]["available_qty"] == 300
+
+
+# ---------------------------------------------------------------- 提示词卫生
+
+
+def test_prompt_files_exist_and_are_substantial():
+    """每个 Agent 都该有一份成形的提示词。
+
+    提示词是"护栏的第一层"：它在模型出字之前就把边界讲清楚。
+    文件被改名/误删后系统仍能跑（会走 fallback），所以必须靠测试盯住。
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent / "modules"
+    prompts = sorted(root.glob("*/prompts/v1.md"))
+    assert len(prompts) >= 4, f"提示词文件缺失：{[str(p) for p in root.glob('*/prompts/*')]}"
+    for path in prompts:
+        text = path.read_text(encoding="utf-8")
+        assert len(text) > 500, f"{path} 内容过短，可能被截断了"
+        assert "不得" in text, f"{path} 缺少禁止性约束"
+
+
+def test_prompt_rejects_inventing_numbers():
+    """提示词必须明确禁止编数字，与代码里的落地校验形成前后两道闸。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent / "modules"
+    for path in sorted(root.glob("*/prompts/v1.md")):
+        text = path.read_text(encoding="utf-8")
+        assert "不得自己算" in text or "不得自行计算" in text or "只能引用" in text, f"{path} 未约束数字来源"

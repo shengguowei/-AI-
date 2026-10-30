@@ -41,7 +41,9 @@ class Settings:
     api_tokens: tuple[tuple[str, str, str], ...] = ()
     # 限流与请求约束
     rate_limit_per_minute: int = 600
-    write_rate_limit_per_minute: int = 120
+    # 写操作更贵，限得更紧；但默认值要能容纳「批量跑场景 + 人工点几下」，
+    # 120/min（突发 24）会让 make verify 连跑两遍就被自己挡住，实际是把保护变成了障碍。
+    write_rate_limit_per_minute: int = 300
     max_body_bytes: int = 2 * 1024 * 1024
     request_timeout_ms: int = 60000
     # 可观测性阈值
@@ -92,7 +94,7 @@ class Settings:
             auth_mode=os.getenv("AUTH_MODE", "dev").strip().lower(),
             api_tokens=tokens,
             rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "600")),
-            write_rate_limit_per_minute=int(os.getenv("WRITE_RATE_LIMIT_PER_MINUTE", "120")),
+            write_rate_limit_per_minute=int(os.getenv("WRITE_RATE_LIMIT_PER_MINUTE", "300")),
             max_body_bytes=int(os.getenv("MAX_BODY_BYTES", str(2 * 1024 * 1024))),
             request_timeout_ms=int(os.getenv("REQUEST_TIMEOUT_MS", "60000")),
             slow_run_ms=int(os.getenv("SLOW_RUN_MS", "5000")),
