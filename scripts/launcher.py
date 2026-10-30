@@ -792,7 +792,21 @@ def main(argv: list[str] | None = None) -> int:
         "status": cmd_status,
         "restart": cmd_restart,
     }
-    return handlers[args.action](args)
+    try:
+        return handlers[args.action](args)
+    except BrokenPipeError:
+        # 输出管道被关闭时（比如前面接了 head、或者终端被关掉），
+        # print 会抛 BrokenPipeError。这不是「服务出错」，不该让整个启动器
+        # 连着服务一起退出。把 stdout 指到黑洞，安静收场。
+        try:
+            devnull = open(os.devnull, "w")  # noqa: SIM115
+            sys.stdout = devnull
+            sys.stderr = devnull
+        except OSError:
+            pass
+        return 0
+    except KeyboardInterrupt:
+        return 0
 
 
 if __name__ == "__main__":
