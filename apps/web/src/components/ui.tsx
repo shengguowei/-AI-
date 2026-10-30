@@ -90,7 +90,7 @@ export function JsonBlock({ value, maxHeight = 260 }: { value: unknown; maxHeigh
   );
 }
 
-export function EChart({ option, height = 260 }: { option: ChartOption; height?: number }) {
+export function EChart({ option, height = 260, ariaLabel }: { option: ChartOption; height?: number; ariaLabel?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
 
@@ -100,12 +100,30 @@ export function EChart({ option, height = 260 }: { option: ChartOption; height?:
       chartRef.current = echarts.init(ref.current);
     }
     chartRef.current.setOption(option, true);
+
+    // 只监听 window.resize 不够：侧边栏折叠、卡片换列时窗口尺寸没变，
+    // 但容器宽度变了，图表会停在旧宽度上留一片空白。
+    const observer = new ResizeObserver(() => chartRef.current?.resize());
+    observer.observe(ref.current);
     const onResize = () => chartRef.current?.resize();
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
   }, [option]);
 
-  return <div ref={ref} style={{ width: "100%", height }} />;
+  // 卸载必须 dispose：不销毁的话 echarts 实例和它的 canvas 会一直挂在
+  // 已经脱离文档的节点上，切页十几轮之后内存就上去了。
+  useEffect(
+    () => () => {
+      chartRef.current?.dispose();
+      chartRef.current = null;
+    },
+    [],
+  );
+
+  return <div ref={ref} role="img" aria-label={ariaLabel} style={{ width: "100%", height }} />;
 }
 
 export function DegradedTag({ degraded }: { degraded?: boolean }) {

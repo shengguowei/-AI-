@@ -3,6 +3,7 @@ import { Alert, Button, Card, Col, Descriptions, InputNumber, Row, Select, Space
 import { api, runAgent, type AgentOutput, type Envelope, type Evidence } from "../api/client";
 import { AgentOutputView, PageTitle } from "../components/AgentOutput";
 import { useRevision } from "../components/useRevision";
+import { ErrorState } from "../components/StateViews";
 import { JsonBlock, KpiCard } from "../components/ui";
 
 const { Text } = Typography;
@@ -26,14 +27,18 @@ export default function P3Discrepancy() {
 
   useEffect(loadCases, []);
 
+  const [runError, setRunError] = useState<unknown | null>(null);
+
   const run = async () => {
     setLoading(true);
+    setRunError(null);
     try {
       const res = await runAgent("discrepancy", { sku, warehouse_code: warehouse, window_days: windowDays });
       setResult(res);
       loadCases();
       message.success("差异诊断完成：只给差异与假设，不给结论性定性");
     } catch (error: any) {
+      setRunError(error);
       message.error(`${error.code || ""} ${error.message}`);
     } finally {
       setLoading(false);
@@ -79,6 +84,8 @@ export default function P3Discrepancy() {
           <Button onClick={loadCases}>刷新差异单</Button>
         </Space>
       </Card>
+
+      {runError ? <ErrorState error={runError} onRetry={run} /> : null}
 
       {result ? (
         <>

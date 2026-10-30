@@ -3,10 +3,28 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="仓储模块 AI Agent 工作台：库存风险补货、账实差异诊断、库龄处置、退货定级四条 AI 链路，含审批闸门、人工修订与全链路可观测。"
+    />
+    <meta name="theme-color" content="#0f1c2e" />
+    <meta name="color-scheme" content="light" />
     <title>仓储模块 AI Agent 工作台</title>
+    <style>
+      /* 首屏兜底底色：脚本加载完之前避免闪一下纯白 */
+      html,
+      body {
+        background: #f4f6fa;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <p style="font-family: sans-serif; padding: 24px">
+        这是一个需要 JavaScript 的单页应用。请启用 JavaScript，或直接调用后端 API（<code>/api/v1/docs</code>）。
+      </p>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

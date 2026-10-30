@@ -16,6 +16,7 @@ import {
   message,
 } from "antd";
 import { api, idempotencyKey, type ActionLogRow, type ApprovalRow } from "../api/client";
+import { ErrorState } from "../components/StateViews";
 import { PageTitle } from "../components/AgentOutput";
 import { JsonBlock } from "../components/ui";
 
@@ -28,9 +29,11 @@ export default function P6Audit() {
   const [replay, setReplay] = useState<any>(null);
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<unknown | null>(null);
 
   const load = () => {
     setLoading(true);
+    setLoadError(null);
     Promise.all([
       api.get<{ items: ApprovalRow[] }>("/approvals?status=all"),
       api.get<ActionLogRow[]>("/audit/action-logs?limit=30"),
@@ -41,7 +44,10 @@ export default function P6Audit() {
         setLogs(logRes.data);
         setRuns(runRes.data);
       })
-      .catch((error) => message.error(error.message))
+      .catch((error) => {
+        setLoadError(error);
+        message.error(error.message);
+      })
       .finally(() => setLoading(false));
   };
 
@@ -80,7 +86,11 @@ export default function P6Audit() {
     api
       .get<any>(`/audit/runs/${runId}/replay`)
       .then((res) => setReplay(res.data))
-      .catch((error) => message.error(error.message));
+      .catch((error) => {
+        setReplay(null);
+        setLoadError(error);
+        message.error(error.message);
+      });
   };
 
   const pending = approvals.filter((item) => item.status === "pending");
@@ -91,6 +101,8 @@ export default function P6Audit() {
         title="P6 审批与审计"
         desc="写操作一律过闸门：24h 过期、驳回需理由、幂等键防重、执行即生成新快照。每次运行都能按 run_id 回放。"
       />
+
+      {loadError ? <ErrorState error={loadError} onRetry={load} /> : null}
 
       <Tabs
         items={[
@@ -183,7 +195,9 @@ export default function P6Audit() {
                     {
                       title: "回放",
                       width: 90,
-                      render: (_: unknown, row: ActionLogRow) => <a onClick={() => openReplay(row.run_id)}>查看</a>,
+                      render: (_: unknown, row: ActionLogRow) => <Button type="link" size="small" style={{ padding: 0, height: "auto" }} onClick={() => openReplay(row.run_id)}>
+                        查看
+                      </Button>,
                     },
                   ]}
                 />
@@ -208,7 +222,9 @@ export default function P6Audit() {
                     { title: "触发", dataIndex: "trigger", width: 90 },
                     { title: "耗时", dataIndex: "duration_ms", width: 90, render: (v: number) => `${v} ms` },
                     { title: "结论", dataIndex: "conclusion", ellipsis: true },
-                    { title: "回放", width: 80, render: (_: unknown, row: any) => <a onClick={() => openReplay(row.run_id)}>回放</a> },
+                    { title: "回放", width: 80, render: (_: unknown, row: any) => <Button type="link" size="small" style={{ padding: 0, height: "auto" }} onClick={() => openReplay(row.run_id)}>
+                      回放
+                    </Button> },
                   ]}
                 />
               </Card>

@@ -26,6 +26,7 @@ import {
   listRevisions,
   submitRevision,
 } from "../api/client";
+import { ErrorState } from "./StateViews";
 
 const { Text, Paragraph } = Typography;
 
@@ -45,6 +46,7 @@ export function RevisionPanel(props: {
   const { open, runId, output } = props;
   const [current, setCurrent] = useState(0);
   const [history, setHistory] = useState<RevisionItem[]>([]);
+  const [submitError, setSubmitError] = useState<unknown | null>(null);
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -136,12 +138,16 @@ export function RevisionPanel(props: {
       return;
     }
     setSaving(true);
+    setSubmitError(null);
     try {
       const res = await submitRevision(runId, { reason: reason.trim(), expected_revision: current, ops });
       message.success(`修订 r${res.data.revision_no} 已生效`);
       props.onApplied(res.data.output);
       props.onClose();
     } catch (error) {
+      // 409 版本冲突是最常见的一种失败：别人先提交了，你的 expected_revision 已过期。
+      // 只弹 toast 的话用户根本不知道该重读还是该丢弃自己刚填的内容，所以留在弹窗里。
+      setSubmitError(error);
       if (error instanceof ApiError) {
         message.error(`[${error.code}] ${error.message}`);
         if (error.code === "WH-409-VERSION_CONFLICT") reload().catch(() => undefined);
@@ -182,6 +188,7 @@ export function RevisionPanel(props: {
         style={{ marginBottom: 12 }}
         message="修订不是覆盖：系统会保存修改前后完整快照，重新过七段式校验，并作废受影响的审批单要求重签。"
       />
+      {submitError ? <ErrorState error={submitError} compact onRetry={() => setSubmitError(null)} /> : null}
       <Tabs
         items={[
           {

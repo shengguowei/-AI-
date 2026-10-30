@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Card, Col, Descriptions, Row, Select, Space, Table, Tag, Typography, message } from "antd";
 import { api, runAgent, type AgentOutput, type Envelope } from "../api/client";
 import { AgentOutputView, PageTitle } from "../components/AgentOutput";
+import { ErrorState } from "../components/StateViews";
 import { useRevision } from "../components/useRevision";
 import { KpiCard } from "../components/ui";
 
@@ -35,14 +36,19 @@ export default function P5Returns() {
 
   useEffect(loadCases, []);
 
+  const [runError, setRunError] = useState<unknown | null>(null);
+  const [actionError, setActionError] = useState<unknown | null>(null);
+
   const run = async () => {
     if (!rma) return;
     setLoading(true);
+    setRunError(null);
     try {
       const res = await runAgent("returns_grading", { rma_no: rma });
       setResult(res);
       message.success("分级建议已生成（只写建议，不切状态）");
     } catch (error: any) {
+      setRunError(error);
       message.error(`${error.code || ""} ${error.message}`);
     } finally {
       setLoading(false);
@@ -62,7 +68,8 @@ export default function P5Returns() {
       message.success("分级已确认（说明质检已通过）");
       loadCases();
     } catch (error: any) {
-      // 未质检就回写可售，接口层直接 422
+      // 未质检就回写可售，接口层直接 422：这是设计如此，要把原因留在页面上
+      setActionError(error);
       message.error(`${error.code}：${error.message}`);
     }
   };
@@ -71,8 +78,10 @@ export default function P5Returns() {
     if (!caseId) return;
     try {
       await api.post(`/returns/cases/${caseId}/qc-tasks`, { assignee: "质检-王", due_in_days: 1 });
+      setActionError(null);
       message.success("质检任务已创建");
     } catch (error: any) {
+      setActionError(error);
       message.error(`${error.code}：${error.message}`);
     }
   };
@@ -124,6 +133,15 @@ export default function P5Returns() {
           ]}
         />
       </Card>
+
+      {runError ? <ErrorState error={runError} onRetry={run} /> : null}
+      {actionError ? (
+        <ErrorState
+          error={actionError}
+          compact
+          onRetry={() => setActionError(null)}
+        />
+      ) : null}
 
       {result ? (
         <>

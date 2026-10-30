@@ -1,33 +1,58 @@
-import { useEffect, useState } from "react";
-import { Alert, Card, Col, Row, Space, Table, Tag, Typography, message } from "antd";
+import { useCallback } from "react";
+import { Alert, Button, Card, Col, Row, Space, Table, Tag, Typography } from "antd";
 import { api, type Overview, type RiskRow } from "../api/client";
 import { KpiCard, LevelTag } from "../components/ui";
 import { PageTitle } from "../components/AgentOutput";
+import { ErrorState, EmptyState, LoadingState } from "../components/StateViews";
+import { useAsync } from "../hooks/useAsync";
 
 const { Text } = Typography;
 
-export default function P1Workbench({ onNavigate }: { onNavigate?: (key: string) => void }) {
-  const [overview, setOverview] = useState<Overview | null>(null);
-  const [risks, setRisks] = useState<RiskRow[]>([]);
-  const [loading, setLoading] = useState(true);
+type WorkbenchData = { overview: Overview; risks: RiskRow[] };
 
-  useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    Promise.all([api.get<Overview>("/workbench/overview"), api.get<{ items: RiskRow[] }>("/replenishment/risks")])
-      .then(([overviewRes, riskRes]) => {
-        if (!alive) return;
-        setOverview(overviewRes.data);
-        setRisks(riskRes.data.items);
-      })
-      .catch((error) => message.error(error.message))
-      .finally(() => alive && setLoading(false));
-    return () => {
-      alive = false;
-    };
-  }, []);
+export default function P1Workbench({ onNavigate }: { onNavigate?: (key: string) => void }) {
+  const load = useCallback(
+    () =>
+      Promise.all([api.get<Overview>("/workbench/overview"), api.get<{ items: RiskRow[] }>("/replenishment/risks")]).then(
+        ([overviewRes, riskRes]) => ({ overview: overviewRes.data, risks: riskRes.data.items }) as WorkbenchData,
+      ),
+    [],
+  );
+
+  const { data, error, loading, reload } = useAsync<WorkbenchData>(load, []);
+  const overview = data?.overview;
+  const risks = data?.risks || [];
 
   const kpi = overview?.kpi;
+  const traceId = (() => {
+    try {
+      return localStorage.getItem("wh.last_trace");
+    } catch {
+      return null;
+    }
+  })();
+
+  // 首屏挂了就整屏报错并给重试；绝不能让 KPI 显示成「—」冒充「今天没数据」
+  if (error) {
+    return (
+      <div>
+        <PageTitle title="P1 工作台" desc="首屏聚合：断货、待审批、账实准确度。" />
+        <ErrorState error={error} onRetry={reload} traceId={traceId} />
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          首屏数据来自后端聚合接口；连不上时不要相信页面上的任何数字。
+        </Text>
+      </div>
+    );
+  }
+
+  if (loading) {
+    return (
+      <div>
+        <PageTitle title="P1 工作台" desc="首屏聚合：断货、待审批、账实准确度。" />
+        <LoadingState rows={6} tip="正在加载首屏聚合数据（KPI + 风险清单 + 断货推演）…" />
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -84,6 +109,14 @@ export default function P1Workbench({ onNavigate }: { onNavigate?: (key: string)
               loading={loading}
               dataSource={overview?.risks || []}
               pagination={false}
+              locale={{
+                emptyText: (
+                  <EmptyState
+                    title="当前快照没有需要处理的风险"
+                    hint="想验证告警链路，可到 P7 注入故障或推进时间后重跑。"
+                  />
+                ),
+              }}
               columns={[
                 { title: "级别", dataIndex: "level", width: 100, render: (level: string) => <LevelTag level={level} /> },
                 { title: "对象", width: 150, render: (_: unknown, row: any) => `${row.sku} / ${row.warehouse_code}` },
@@ -92,13 +125,16 @@ export default function P1Workbench({ onNavigate }: { onNavigate?: (key: string)
                   title: "动作",
                   width: 120,
                   render: (_: unknown, row: any) => (
-                    <a
+                    <Button
+                      type="link"
+                      size="small"
+                      style={{ padding: 0, height: "auto" }}
                       onClick={() =>
                         onNavigate?.(row.type === "discrepancy" ? "p3" : row.type === "return_pending" ? "p5" : row.type === "aging" ? "p4" : "p2")
                       }
                     >
                       {row.action_hint || "查看"}
-                    </a>
+                    </Button>
                   ),
                 },
               ]}
@@ -113,6 +149,9 @@ export default function P1Workbench({ onNavigate }: { onNavigate?: (key: string)
               loading={loading}
               dataSource={risks}
               pagination={false}
+              locale={{
+                emptyText: <EmptyState title="没有覆盖不足的 SKU" hint="默认按 60 天窗口推演，无缺口即不列出。" />,
+              }}
               columns={[
                 { title: "级别", dataIndex: "level", width: 92, render: (level: string) => <LevelTag level={level} /> },
                 { title: "SKU", dataIndex: "sku" },
@@ -130,11 +169,15 @@ export default function P1Workbench({ onNavigate }: { onNavigate?: (key: string)
             <Space direction="vertical" size={10}>
               <div>
                 <Tag color={overview?.pending_approvals ? "orange" : "default"}>待审批 {overview?.pending_approvals ?? 0}</Tag>
-                <a onClick={() => onNavigate?.("p6")}>去审批</a>
+                <Button type="link" size="small" style={{ padding: 0, height: "auto" }} onClick={() => onNavigate?.("p6")}>
+                  去审批
+                </Button>
               </div>
               <div>
                 <Tag color={overview?.pending_returns ? "orange" : "default"}>待质检 {overview?.pending_returns ?? 0}</Tag>
-                <a onClick={() => onNavigate?.("p5")}>去分级</a>
+                <Button type="link" size="small" style={{ padding: 0, height: "auto" }} onClick={() => onNavigate?.("p5")}>
+                  去分级
+                </Button>
               </div>
               <Text type="secondary" style={{ fontSize: 12 }}>
                 快照时间 {overview?.as_of?.replace("T", " ").slice(0, 19) || "—"}

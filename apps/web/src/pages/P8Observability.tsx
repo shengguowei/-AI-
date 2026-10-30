@@ -27,6 +27,7 @@ import {
   TraceTree,
   api,
 } from "../api/client";
+import { ErrorState } from "../components/StateViews";
 import { EChart, KpiCard } from "../components/ui";
 
 const { Text } = Typography;
@@ -55,9 +56,11 @@ export function P8Observability() {
   const [trace, setTrace] = useState<TraceTree | null>(null);
   const [series, setSeries] = useState<{ name: string; points: { ts: string; avg: number; max: number; count: number }[] }[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<unknown | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [summaryRes, alertRes, healthRes, runsRes, seriesRes] = await Promise.all([
         api.get<ObservabilitySummary>(`/observability/summary?window_minutes=${window_}`),
@@ -74,6 +77,8 @@ export function P8Observability() {
       setRuns(runsRes.data);
       setSeries(seriesRes.data.series);
     } catch (error) {
+      // 监控页挂了代表「看不见系统」，必须显式告诉用户：现在这些数字一个都不可信
+      setLoadError(error);
       message.error("监控数据加载失败");
     } finally {
       setLoading(false);
@@ -193,6 +198,9 @@ export function P8Observability() {
 
   return (
     <div className="stack">
+      {loadError ? (
+        <ErrorState error={loadError} onRetry={load} />
+      ) : null}
       <Card
         size="small"
         title={

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Badge, Layout, Menu, Select, Space, Tag, Typography, message } from "antd";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, Badge, Button, Layout, Menu, Select, Space, Tag, Typography, message } from "antd";
 import {
   AlertOutlined,
   AuditOutlined,
@@ -11,6 +11,7 @@ import {
   RollbackOutlined,
 } from "@ant-design/icons";
 import { api, currentRole, setRole } from "./api/client";
+import ErrorBoundary from "./components/ErrorBoundary";
 import P1Workbench from "./pages/P1Workbench";
 import P2Replenishment from "./pages/P2Replenishment";
 import P3Discrepancy from "./pages/P3Discrepancy";
@@ -38,23 +39,66 @@ const PAGES: { key: PageKey; label: string; icon: React.ReactNode; render: (nav:
   { key: "p8", label: "P8 运行监控", icon: <MonitorOutlined />, render: () => <P8Observability />, desc: "链路 / 指标 / 告警" },
 ];
 
+const KEYS = PAGES.map((item) => item.key);
+
+function isPageKey(value: string): value is PageKey {
+  return (KEYS as string[]).includes(value);
+}
+
+/** 从 location.hash 读当前页：#p5 → p5。刷新、分享链接、浏览器后退都靠它。 */
+function pageFromHash(): PageKey {
+  const raw = window.location.hash.replace(/^#\/?/, "").trim();
+  return isPageKey(raw) ? raw : "p1";
+}
+
 export default function App() {
-  const [page, setPage] = useState<PageKey>("p1");
+  const [page, setPageState] = useState<PageKey>(pageFromHash);
   const [role, setRoleState] = useState(currentRole());
   const [health, setHealth] = useState<any>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
+
+  // 切页写回 hash：刷新不丢当前位置，也方便演示时直接把某一屏的链接发出去
+  const setPage = useCallback((key: string) => {
+    if (!isPageKey(key)) return;
+    setPageState(key);
+    if (window.location.hash !== `#${key}`) window.location.hash = key;
+  }, []);
 
   useEffect(() => {
+    const onHashChange = () => setPageState(pageFromHash());
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  useEffect(() => {
+    const current_ = PAGES.find((item) => item.key === page);
+    document.title = current_ ? `${current_.label} · 仓储 AI Agent` : "仓储 AI Agent 工作台";
+  }, [page]);
+
+  const probe = useCallback(() => {
     api
       .get<any>("/health")
-      .then((res) => setHealth(res.data))
-      .catch((error) => message.error(`无法连接后端：${error.message}`));
-  }, [page, role]);
+      .then((res) => {
+        setHealth(res.data);
+        setHealthError(null);
+      })
+      .catch((error) => {
+        // 不再用一次性 toast：后端挂了要让用户一直看得见，而不是 3 秒后消失
+        setHealth(null);
+        setHealthError(error.message || "无法连接后端");
+      });
+  }, []);
+
+  useEffect(() => {
+    probe();
+  }, [probe, page, role]);
 
   const current = useMemo(() => PAGES.find((item) => item.key === page)!, [page]);
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
-      <Sider width={210} theme="dark">
+      {/* 窄屏自动折叠：210px 固定侧栏在 768px 以下会把内容压成一条缝 */}
+      <Sider width={210} theme="dark" breakpoint="lg" collapsedWidth={0}>
         <div className="brand">
           <div className="brand-title">仓储 AI Agent</div>
           <div className="brand-sub">WH-CORE MVP</div>
@@ -62,8 +106,9 @@ export default function App() {
         <Menu
           theme="dark"
           mode="inline"
+          aria-label="页面导航"
           selectedKeys={[page]}
-          onClick={(info) => setPage(info.key as PageKey)}
+          onClick={(info) => setPage(info.key)}
           items={PAGES.map((item) => ({ key: item.key, icon: item.icon, label: item.label }))}
         />
       </Sider>
@@ -87,12 +132,13 @@ export default function App() {
                 />
               </>
             ) : (
-              <Tag>连接中…</Tag>
+              <Tag color={healthError ? "red" : "default"}>{healthError ? "后端断开" : "连接中…"}</Tag>
             )}
             <Select
               size="small"
               value={role}
               style={{ width: 118 }}
+              aria-label="当前角色"
               onChange={(value) => {
                 setRole(value);
                 setRoleState(value);
@@ -107,7 +153,24 @@ export default function App() {
             />
           </Space>
         </Header>
-        <Content className="content">{current.render((key) => setPage(key as PageKey))}</Content>
+        {healthError ? (
+          <Alert
+            banner
+            type="error"
+            showIcon
+            message={`后端不可达：${healthError}`}
+            action={
+              <Button size="small" onClick={probe}>
+                重新探测
+              </Button>
+            }
+          />
+        ) : null}
+        <Content className="content">
+          <ErrorBoundary key={page} scope={current.label}>
+            {current.render((key) => setPage(key as PageKey))}
+          </ErrorBoundary>
+        </Content>
       </Layout>
     </Layout>
   );

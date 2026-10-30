@@ -18,6 +18,7 @@ import {
 import dayjs from "dayjs";
 import { api } from "../api/client";
 import { PageTitle } from "../components/AgentOutput";
+import { ErrorState } from "../components/StateViews";
 import { JsonBlock } from "../components/ui";
 
 const { Text } = Typography;
@@ -31,8 +32,10 @@ export default function P7Mock() {
   const [invariants, setInvariants] = useState<any[]>([]);
   const [target, setTarget] = useState<string>(dayjs().format("YYYY-MM-DD"));
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<unknown | null>(null);
 
   const load = () => {
+    setLoadError(null);
     Promise.all([
       api.get<any>("/mock/datasets"),
       api.get<any>("/mock/clock"),
@@ -46,7 +49,10 @@ export default function P7Mock() {
         setScenarios(scenarioRes.data);
         setTarget(clockRes.data.today);
       })
-      .catch((error) => message.error(error.message));
+      .catch((error) => {
+        setLoadError(error);
+        message.error(error.message);
+      });
   };
 
   useEffect(load, []);
@@ -121,6 +127,8 @@ export default function P7Mock() {
         title="P7 Mock 控制台（仿真世界）"
         desc="时间旅行不是改日期字段，而是逐日重放收货/出库事件并重建快照；故障注入在数据层，不在页面层伪造。"
       />
+
+      {loadError ? <ErrorState error={loadError} onRetry={load} /> : null}
 
       <Row gutter={[12, 12]}>
         <Col xs={24} lg={10}>
@@ -205,7 +213,9 @@ export default function P7Mock() {
               title: "操作",
               width: 90,
               render: (_: unknown, row: any) => (
-                <a onClick={() => runScenario(row.id)}>运行</a>
+                <Button type="link" size="small" style={{ padding: 0, height: "auto" }} onClick={() => runScenario(row.id)}>
+                  运行
+                </Button>
               ),
             },
           ]}

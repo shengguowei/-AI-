@@ -81,3 +81,67 @@ body {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
 }
+
+/* ---------------- 状态块：加载 / 空 / 错 ---------------- */
+
+.state-block {
+  padding: 20px 16px;
+  text-align: center;
+  min-height: 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+/* ---------------- 可访问性 ---------------- */
+
+/* antd 默认去掉了 outline，只用 box-shadow 表达焦点；
+   表格里的链接按钮和分页器在键盘操作时几乎看不见焦点。
+   这里统一补一个 2px 可见环，只在键盘导航时出现，鼠标点击不显示。 */
+:where(a, button, [role="button"], .ant-select-selector, .ant-input, .ant-pagination-item):focus-visible {
+  outline: 2px solid #1f5fbf;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* 屏幕阅读器专用文本：视觉上不占位，但会被读出来 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 尊重系统「减少动态效果」设置：动画对前庭功能敏感人群会造成不适 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 窄屏：侧边栏固定 210px 会把内容挤到不可用，顶栏也会换行错位 */
+@media (max-width: 768px) {
+  .topbar {
+    height: auto;
+    padding: 8px 12px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .content {
+    padding: 12px 10px 24px;
+  }
+}

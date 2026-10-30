@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, Col, Empty, Row, Select, Space, Table, Tag, Typography, message } from "antd";
 import { api, runAgent, type AgentOutput, type Envelope, type Evidence, type PositionRow } from "../api/client";
 import { AgentOutputView, PageTitle } from "../components/AgentOutput";
+import { ErrorState } from "../components/StateViews";
 import { useRevision } from "../components/useRevision";
 import { EChart, KpiCard } from "../components/ui";
 
@@ -38,13 +39,18 @@ export default function P4Aging() {
 
   useEffect(loadMatrix, []);
 
+  const [runError, setRunError] = useState<unknown | null>(null);
+  const [simError, setSimError] = useState<unknown | null>(null);
+
   const run = async () => {
     setLoading(true);
+    setRunError(null);
     try {
       const res = await runAgent("aging_disposition", { sku: "SKU-A", warehouse_code: "WH-A", age_threshold_days: 90 });
       setResult(res);
       message.success("库龄诊断完成");
     } catch (error: any) {
+      setRunError(error);
       message.error(`${error.code || ""} ${error.message}`);
     } finally {
       setLoading(false);
@@ -58,11 +64,15 @@ export default function P4Aging() {
         options,
         warehouse_code: "WH-A",
       });
+      setSimError(null);
       setSimulate(res.data);
       message.success("净回收对比已生成");
     } catch (error: any) {
-      // 不可售禁入促销是硬规则：接口层直接 422，这里如实展示
+      // 不可售禁入促销是硬规则：接口层直接 422。
+      // 原来只弹一个 toast，3 秒后就没影了，用户再点一次还是不懂为什么被拒——
+      // 现在把完整原因留在卡片里，直到下一次模拟成功才清掉。
       setSimulate(null);
+      setSimError(error);
       message.error(`${error.code}：${error.message}`);
     }
   };
@@ -149,6 +159,7 @@ export default function P4Aging() {
             }
             styles={{ body: { padding: simulate ? 0 : 12 } }}
           >
+            {simError ? <ErrorState error={simError} compact onRetry={doSimulate} /> : null}
             {simulate ? (
               <>
                 <Table
@@ -224,6 +235,7 @@ export default function P4Aging() {
       </Card>
 
       <div style={{ marginTop: 12 }}>
+        {runError ? <ErrorState error={runError} onRetry={run} /> : null}
         <Button type="primary" loading={loading} onClick={run} style={{ marginBottom: 12 }}>
           运行 A3（生成处置建议与审批草稿）
         </Button>

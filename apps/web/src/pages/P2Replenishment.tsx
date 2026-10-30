@@ -18,6 +18,7 @@ import {
 } from "antd";
 import { api, idempotencyKey, runAgent, type AgentOutput, type Evidence, type Envelope } from "../api/client";
 import { AgentOutputView, PageTitle } from "../components/AgentOutput";
+import { ErrorState } from "../components/StateViews";
 import { useRevision } from "../components/useRevision";
 import { EChart, JsonBlock, KpiCard, LevelTag } from "../components/ui";
 
@@ -31,6 +32,7 @@ export default function P2Replenishment() {
   const [mode, setMode] = useState<"auto" | "off">("auto");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<Envelope<AgentOutput> | null>(null);
+  const [runError, setRunError] = useState<unknown | null>(null);
   const revision = useRevision(result, setResult);
   const [evidence, setEvidence] = useState<{ claim: string; payload: any } | null>(null);
 
@@ -46,11 +48,14 @@ export default function P2Replenishment() {
 
   const run = async () => {
     setLoading(true);
+    setRunError(null);
     try {
       const res = await runAgent("inventory_risk", { sku, warehouse_code: warehouse }, { horizon_days: horizon, llm_mode: mode });
       setResult(res);
       message.success(`已生成补货方案，快照 ${res.meta.snapshot_version}`);
     } catch (error: any) {
+      // 只弹 toast 的话，失败后下方区域是空的，用户分不清「没生成过」和「生成失败」
+      setRunError(error);
       message.error(`${error.code || ""} ${error.message}`);
     } finally {
       setLoading(false);
@@ -130,6 +135,8 @@ export default function P2Replenishment() {
           </Button>
         </Space>
       </Card>
+
+      {runError ? <ErrorState error={runError} onRetry={run} /> : null}
 
       {result ? (
         <>

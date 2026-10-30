@@ -42,41 +42,141 @@ export class ApiError extends Error {
   code: string;
   status: number;
   details: Record<string, unknown>;
+  /** 这次失败对应的服务端 trace_id，报错时直接展示给用户 */
+  traceId: string | null;
 
-  constructor(status: number, payload: ApiErrorPayload) {
+  constructor(status: number, payload: ApiErrorPayload, traceId: string | null = null) {
     super(payload.message);
     this.code = payload.code;
     this.status = status;
     this.details = payload.details || {};
+    this.traceId = traceId;
   }
+}
+
+export type RequestOptions = {
+  headers?: Record<string, string>;
+  /** 超时毫秒数，默认 20s。请求挂死时页面会一直转圈，这是最常见的"看起来坏了"。 */
+  timeoutMs?: number;
+  /** 只对幂等请求（GET）生效：网络/超时失败重试一次。 */
+  retry?: boolean;
+};
+
+const DEFAULT_TIMEOUT_MS = 20000;
+
+/**
+ * 记住最近一次响应的 trace_id。
+ * 作用只有一个：页面崩了（白屏）或用户报「刚才那下报错了」时，有东西可查。
+ * 存 localStorage 而不是内存，是因为白屏后整棵 React 树都没了，内存也一起没了。
+ */
+function rememberTrace(traceId: string | null | undefined): void {
+  if (!traceId) return;
+  try {
+    localStorage.setItem("wh.last_trace", traceId);
+  } catch {
+    // 隐私模式下 localStorage 会抛异常，忽略即可
+  }
+}
+
+function timeoutError(ms: number): ApiError {
+  return new ApiError(0, {
+    code: "WH-CLIENT-TIMEOUT",
+    message: `请求超时（${Math.round(ms / 1000)}s），请检查后端是否在运行`,
+    retryable: true,
+  });
+}
+
+function networkError(detail: string): ApiError {
+  return new ApiError(0, {
+    code: "WH-CLIENT-NETWORK",
+    message: `无法连接后端：${detail}`,
+    retryable: true,
+  });
+}
+
+async function once<T>(method: string, path: string, body: unknown, options: RequestOptions): Promise<Envelope<T>> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}${path}`, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Role": currentRole(),
+        "X-Actor-Id": currentActor(),
+        ...(options.headers || {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    // 统一成 ApiError：页面只处理一种错误类型，不用到处判断 TypeError/AbortError
+    if (error instanceof DOMException && error.name === "AbortError") throw timeoutError(timeoutMs);
+    throw networkError((error as Error).message || "网络异常");
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const text = await response.text();
+  let payload: Envelope<T> | null = null;
+  try {
+    payload = text ? (JSON.parse(text) as Envelope<T>) : null;
+  } catch {
+    // 502/504 之类的网关错误返回的是 HTML，直接 JSON.parse 会抛出 "Unexpected token"，
+    // 用户完全看不懂。这里给一句能行动的话。
+    throw new ApiError(response.status, {
+      code: `WH-HTTP-${response.status}`,
+      message: `后端返回了非 JSON 响应（HTTP ${response.status}），可能是网关或反向代理错误`,
+      retryable: response.status >= 500,
+    });
+  }
+
+  if (!response.ok || !payload || payload.error) {
+    rememberTrace(payload?.meta?.trace_id);
+    const fallback: ApiErrorPayload = {
+      code: `WH-HTTP-${response.status}`,
+      message: `请求失败（HTTP ${response.status}）`,
+      retryable: response.status >= 500 || response.status === 429,
+    };
+    const error = new ApiError(response.status, payload?.error || fallback, payload?.meta?.trace_id ?? null);
+    if (response.status === 429) {
+      const retryAfter = response.headers.get("Retry-After");
+      if (retryAfter) error.details = { ...error.details, retry_after: retryAfter };
+    }
+    throw error;
+  }
+  rememberTrace(payload.meta?.trace_id);
+  return payload;
 }
 
 async function request<T>(
   method: string,
   path: string,
   body?: unknown,
-  extraHeaders?: Record<string, string>,
+  options: RequestOptions = {},
 ): Promise<Envelope<T>> {
-  const response = await fetch(`${BASE}${path}`, {
-    method,
-    headers: {
-      "Content-Type": "application/json",
-      "X-Role": currentRole(),
-      "X-Actor-Id": currentActor(),
-      ...(extraHeaders || {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const payload = (await response.json()) as Envelope<T>;
-  if (!response.ok || payload.error) {
-    throw new ApiError(response.status, payload.error || { code: "WH-500-INTERNAL", message: "请求失败" });
+  // 幂等请求（GET）默认允许一次重试；写请求绝不自动重试，避免重复提交
+  const attempts = (options.retry ?? method === "GET") ? 2 : 1;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await once<T>(method, path, body, options);
+    } catch (error) {
+      lastError = error;
+      const retryable = error instanceof ApiError && (error.status === 0 || error.status >= 500);
+      if (!retryable || attempt === attempts - 1) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+    }
   }
-  return payload;
+  throw lastError;
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>("GET", path),
-  post: <T>(path: string, body?: unknown, headers?: Record<string, string>) => request<T>("POST", path, body, headers),
+  get: <T>(path: string, options?: RequestOptions) => request<T>("GET", path, undefined, options),
+  post: <T>(path: string, body?: unknown, headers?: Record<string, string>) =>
+    request<T>("POST", path, body, { headers }),
   put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body),
   patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body),
 };
