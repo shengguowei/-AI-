@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 
-from apps.api.deps import Ctx
+from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import Batch, InventoryLedger, InventorySnapshot
 from core.domain import snapshot as snapshot_service
 
-router = APIRouter(prefix="/inventory", tags=["inventory"])
+router = APIRouter(
+    prefix="/inventory", tags=["inventory"], dependencies=[Depends(require_any("inventory:read"))]
+)
 
 
 @router.get("/positions")

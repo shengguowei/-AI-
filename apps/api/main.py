@@ -28,15 +28,22 @@ from apps.api.routers import (
     aging,
     approvals,
     audit,
+    auth,
     discrepancy,
     events,
+    finance,
     inventory,
+    logistics,
     meta,
     mock,
     observability,
+    operations,
+    org,
+    purchasing,
     replenishment,
     returns,
     revisions,
+    service,
     workbench,
 )
 from core.config import get_settings
@@ -52,7 +59,7 @@ from mock.adapters.mock_all import register_mock_adapters
 
 log = logging.getLogger("wh.api")
 
-SCHEMA_TARGET = "2026.10.29-obs2"
+SCHEMA_TARGET = "2026.10.31-auth1"
 
 
 def bootstrap() -> None:
@@ -88,6 +95,32 @@ def bootstrap() -> None:
             session.commit()
         log.info("空库已自动装载演示数据集 sku_a_v1 + sku_b_v1")
 
+    _seed_identity()
+
+
+def _seed_identity() -> None:
+    """补种部门、角色、权限与演示账号。
+
+    与业务 seed 分开、且**无条件执行**，原因是两者的幂等边界不同：
+    业务数据只在空库时装载（有人手动改过数据就不能被覆盖），
+    而身份数据必须每次启动都核对一遍——老库升级上来的场景里，库存数据是满的、
+    账号表却是空的，如果挂在 `count == 0` 条件里，升级后整个系统将无法登录。
+    """
+    from core.auth import service as auth_service
+
+    with get_session() as session:
+        created = auth_service.seed_org(session)
+        session.commit()
+    if any(created.values()):
+        log.info(
+            "身份数据已补种：部门 +%s / 角色 +%s / 权限 +%s / 授权 +%s / 账号 +%s",
+            created["dept"],
+            created["role"],
+            created["permission"],
+            created["grant"],
+            created["user"],
+        )
+
 
 def _record_migration() -> None:
     """记录 schema 版本：create_all 只补缺表，不会改列，漂移必须能被看见。"""
@@ -102,7 +135,7 @@ def _record_migration() -> None:
                 SchemaMigration(
                     id=ulid(),
                     version=SCHEMA_TARGET,
-                    description="可观测性 + 人工修订 + 迁移台账（含墙钟时间补列）",
+                    description="部门级登录权限：6 张身份表（dept_def / role_def / permission_def / role_permission / app_user / login_audit）",
                     applied_at=datetime.now(UTC),
                 )
             )
@@ -259,6 +292,8 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=500, content=error_payload(error, trace_id))
 
     for router in (
+        auth.router,
+        org.router,
         meta.router,
         workbench.router,
         inventory.router,
@@ -274,6 +309,11 @@ def create_app() -> FastAPI:
         observability.router,
         mock.router,
         events.router,
+        purchasing.router,
+        logistics.router,
+        operations.router,
+        service.router,
+        finance.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

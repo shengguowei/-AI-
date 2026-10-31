@@ -22,6 +22,44 @@ export type Envelope<T> = { data: T; meta: EnvelopeMeta; error: ApiErrorPayload 
 
 const BASE = "/api/v1";
 
+/**
+ * 会话令牌。
+ *
+ * 存 localStorage 而不是内存，是为了刷新页面不掉登录；代价是 XSS 能读到它。
+ * 对这个系统（内网部署、无用户生成内容）这个取舍是可接受的，但如果将来要嵌到
+ * 公开站点里，应该换成 HttpOnly Cookie + CSRF token——那时这里的读写要整体替换。
+ */
+const TOKEN_KEY = "wh.token";
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null; // 隐私模式下 localStorage 会抛异常
+  }
+}
+
+export function setToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // 存不进去就当作"本次会话有效"，刷新后重新登录，不影响当前操作
+  }
+}
+
+/**
+ * 令牌失效时的统一出口。
+ *
+ * 用回调而不是直接 `location.reload()`：登录页自己也在发请求，重载会打断
+ * 用户正在输入的表单。由 AuthProvider 注册一个"清状态并切回登录页"的处理。
+ */
+let unauthorizedHandler: (() => void) | null = null;
+
+export function onUnauthorized(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
 export function currentRole(): string {
   return localStorage.getItem("wh.role") || "admin";
 }
@@ -60,6 +98,12 @@ export type RequestOptions = {
   timeoutMs?: number;
   /** 只对幂等请求（GET）生效：网络/超时失败重试一次。 */
   retry?: boolean;
+  /**
+   * 401 时是否跳过"踢回登录页"。
+   * 登录接口必须开这个开关——它自己返回 401 是"密码错了"，不是"登录过期了"，
+   * 如果也去触发全局登出，用户会看到登录页闪一下再回到登录页，像卡住了一样。
+   */
+  skipAuthRedirect?: boolean;
 };
 
 const DEFAULT_TIMEOUT_MS = 20000;
@@ -98,12 +142,16 @@ async function once<T>(method: string, path: string, body: unknown, options: Req
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const token = getToken();
   let response: Response;
   try {
     response = await fetch(`${BASE}${path}`, {
       method,
       headers: {
         "Content-Type": "application/json",
+        // 有令牌就带令牌。X-Role / X-Actor-Id 仍然发，是为了兼容 AUTH_MODE=dev
+        // 的本地调试；jwt 模式下后端会显式忽略它们，不存在"带头覆盖角色"的绕路。
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         "X-Role": currentRole(),
         "X-Actor-Id": currentActor(),
         ...(options.headers || {}),
@@ -135,6 +183,12 @@ async function once<T>(method: string, path: string, body: unknown, options: Req
 
   if (!response.ok || !payload || payload.error) {
     rememberTrace(payload?.meta?.trace_id);
+    if (response.status === 401 && !options.skipAuthRedirect) {
+      // 令牌过期 / 被撤销 / 账号停用都会走到这里。本地令牌必须当场清掉，
+      // 否则下一个请求还会带着它再撞一次 401，页面表现为"一直在转圈"。
+      setToken(null);
+      unauthorizedHandler?.();
+    }
     const fallback: ApiErrorPayload = {
       code: `WH-HTTP-${response.status}`,
       message: `请求失败（HTTP ${response.status}）`,
@@ -175,11 +229,155 @@ async function request<T>(
 
 export const api = {
   get: <T>(path: string, options?: RequestOptions) => request<T>("GET", path, undefined, options),
-  post: <T>(path: string, body?: unknown, headers?: Record<string, string>) =>
-    request<T>("POST", path, body, { headers }),
+  post: <T>(path: string, body?: unknown, headers?: Record<string, string>, options?: RequestOptions) =>
+    request<T>("POST", path, body, { headers, ...options }),
   put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body),
   patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body),
+  delete: <T>(path: string) => request<T>("DELETE", path),
 };
+
+// ---------------- 身份与组织 ----------------
+
+export type DeptInfo = {
+  code: string;
+  name: string;
+  short_name: string;
+  color: string;
+  description: string;
+};
+
+export type PermissionGroup = { group: string; codes: string[]; count: number };
+
+export type Profile = {
+  user_id: string;
+  username: string;
+  display_name: string;
+  email: string | null;
+  dept: DeptInfo;
+  role: { code: string; name: string; description: string };
+  /** 权限点清单，前端菜单与按钮可见性都从它推导，不额外请求 */
+  permissions: string[];
+  /** 同一批权限点按业务域聚合，用于「登录即告知能做什么」 */
+  permission_groups: PermissionGroup[];
+  status: string;
+  must_change_password: boolean;
+  last_login_at: string | null;
+};
+
+export type LoginResult = {
+  token: string;
+  token_type: string;
+  expires_at: number;
+  profile: Profile;
+};
+
+export type DemoAccount = {
+  username: string;
+  display_name: string;
+  password: string;
+  dept_code: string;
+  dept_name: string;
+  dept_color: string;
+  role_code: string;
+  role_name: string;
+  permission_count: number;
+};
+
+export type DeptSummary = DeptInfo & { role_count: number; user_count: number };
+
+export type RoleSummary = {
+  code: string;
+  name: string;
+  dept_code: string;
+  dept_name: string;
+  dept_color: string;
+  description: string;
+  is_system: boolean;
+  permissions: string[];
+  user_count: number;
+};
+
+export type PermissionSummary = {
+  code: string;
+  name: string;
+  group: string;
+  description: string;
+  /** 已定义但还没有页面/接口承载的权限点（预留位），前端要标出来 */
+  reserved?: boolean;
+};
+
+export type UserRow = {
+  user_id: string;
+  username: string;
+  display_name: string;
+  email: string | null;
+  phone: string | null;
+  dept_code: string;
+  dept_name: string;
+  role_code: string;
+  role_name: string;
+  status: string;
+  must_change_password: boolean;
+  failed_attempts: number;
+  locked: boolean;
+  locked_until: string | null;
+  last_login_at: string | null;
+  last_login_ip: string | null;
+  created_at: string | null;
+};
+
+export type LoginAuditRow = {
+  username: string;
+  user_id: string | null;
+  dept_code: string | null;
+  success: boolean;
+  reason: string;
+  ip: string | null;
+  user_agent: string | null;
+  at: string | null;
+};
+
+/** 登录。401 由登录页自己解释成「账号或口令不正确」，不触发全局登出。 */
+export function login(username: string, password: string, deptCode?: string) {
+  return api.post<LoginResult>(
+    "/auth/login",
+    { username, password, dept_code: deptCode || null },
+    undefined,
+    { skipAuthRedirect: true },
+  );
+}
+
+export function logout() {
+  return api.post<{ ok: boolean }>("/auth/logout");
+}
+
+export function fetchMe() {
+  return api.get<Profile>("/auth/me");
+}
+
+export function changePassword(oldPassword: string, newPassword: string) {
+  return api.post<{ ok: boolean; relogin_required: boolean }>("/auth/password", {
+    old_password: oldPassword,
+    new_password: newPassword,
+  });
+}
+
+export function fetchDepartments() {
+  return api.get<DeptSummary[]>("/auth/departments");
+}
+
+/** 权限点字典（按组），用于把权限代码翻成中文 */
+export type PermissionDict = Record<string, { code: string; name: string; description: string }[]>;
+
+export function fetchPermissionDict() {
+  return api.get<PermissionDict>("/auth/permissions");
+}
+
+/** 演示账号。带 deptCode 时只返回该部门的账号，登录页不需要先拉全量再过滤。 */
+export function fetchDemoAccounts(deptCode?: string) {
+  const query = deptCode ? `?dept_code=${encodeURIComponent(deptCode)}` : "";
+  return api.get<{ enabled: boolean; accounts: DemoAccount[] }>(`/auth/demo-accounts${query}`);
+}
 
 /** 运行 Agent：统一带 options，便于演示降级与时间窗口。 */
 export function runAgent(agent: string, input: Record<string, unknown>, options: Record<string, unknown> = {}) {
@@ -344,6 +542,16 @@ export type ApprovalRow = {
   biz_id: string;
   status: string;
   requested_by: string;
+  /** 发起人的姓名与部门：跨部门审批要能看出"这张单从哪个部门来" */
+  requester?: {
+    actor: string;
+    display_name: string;
+    dept: { code: string; name: string; color: string } | null;
+  };
+  /** 当前账号能不能批这张单。后端按 ACTION_TYPE_ROLES 判定，前端只照着渲染按钮 */
+  can_decide?: boolean;
+  /** 能不能执行已批动作（审批权与执行权是两回事：管理层只批不执行） */
+  can_execute?: boolean;
   requested_at: string;
   expires_at: string;
   amount?: { amount: string; currency: string } | null;

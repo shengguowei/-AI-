@@ -3,10 +3,29 @@
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# 与 core/auth/rbac.py 的 ROLE_CODES 保持一致。
+# 这里不直接 import，是为了让 core.config 保持"零业务依赖"——配置层一旦反向依赖
+# 业务包，就会出现"改一个角色名要先改配置"的怪现象。不一致会被 test_auth 抓到。
+BUILTIN_ROLES: tuple[str, ...] = (
+    "viewer",
+    "operator",
+    "approver",
+    "admin",
+    "exec",
+    "wh_manager",
+    "wh_operator",
+    "pur_buyer",
+    "ops_specialist",
+    "cs_agent",
+    "fin_analyst",
+    "log_coordinator",
+)
 
 
 def _load_env_file(path: Path) -> None:
@@ -22,6 +41,33 @@ def _load_env_file(path: Path) -> None:
             os.environ[key] = value
 
 
+def _resolve_auth_secret() -> str:
+    """令牌签名密钥。三级来源：环境变量 → data/.auth_secret 文件 → 首次生成后落盘。
+
+    为什么允许落盘而不是强制配环境变量：本地演示和答辩现场不该被"先去配一个
+    随机串"挡住；但落盘的文件必须能被生产部署忽略（配了 AUTH_SECRET 就优先用）。
+    为什么不用进程内随机：那样每次重启都会把所有人踢下线，且多进程部署时各进程
+    密钥不同，令牌在 A 进程签发、B 进程校验必然失败。
+    """
+    env = os.getenv("AUTH_SECRET", "").strip()
+    if env:
+        return env
+    path = ROOT / "data" / ".auth_secret"
+    try:
+        if path.exists():
+            cached = path.read_text(encoding="utf-8").strip()
+            if cached:
+                return cached
+        generated = secrets.token_urlsafe(48)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(generated, encoding="utf-8")
+        return generated
+    except OSError:
+        # 只读文件系统（容器只挂代码不挂数据卷）下退化为进程内密钥：
+        # 重启后需要重新登录，这比启动直接失败要好。
+        return secrets.token_urlsafe(48)
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str = "sqlite:///./data/wh.db"
@@ -35,10 +81,15 @@ class Settings:
     mock_latency_ms: int = 0
     log_level: str = "INFO"
     log_format: str = "json"
-    allowed_roles: tuple[str, ...] = ("viewer", "operator", "approver", "admin")
-    # 鉴权：dev 信任 X-Role/X-Actor-Id（仅本地演示），token 强制 Bearer
-    auth_mode: str = "dev"
+    allowed_roles: tuple[str, ...] = BUILTIN_ROLES
+    # 鉴权三模式：
+    #   jwt  —— 默认。必须带 Authorization: Bearer <登录下发的令牌>
+    #   token —— 静态服务令牌，供脚本与场景回归使用
+    #   dev  —— 信任 X-Role / X-Actor-Id，**仅供测试与本地调试**，绝不可用于部署
+    auth_mode: str = "jwt"
     api_tokens: tuple[tuple[str, str, str], ...] = ()
+    auth_secret: str = field(default_factory=_resolve_auth_secret)
+    token_ttl_seconds: int = 8 * 3600
     # 限流与请求约束
     rate_limit_per_minute: int = 600
     # 写操作更贵，限得更紧；但默认值要能容纳「批量跑场景 + 人工点几下」，
@@ -79,7 +130,9 @@ class Settings:
     @classmethod
     def load(cls, env_file: Path | None = None) -> Settings:
         _load_env_file(env_file or (ROOT / ".env"))
-        roles = tuple(r.strip() for r in os.getenv("ALLOWED_ROLES", "viewer,operator,approver,admin").split(",") if r.strip())
+        roles = tuple(
+            r.strip() for r in os.getenv("ALLOWED_ROLES", ",".join(BUILTIN_ROLES)).split(",") if r.strip()
+        )
         tokens = cls._parse_tokens(os.getenv("API_TOKENS", ""))
         return cls(
             database_url=os.getenv("DATABASE_URL", "sqlite:///./data/wh.db"),
@@ -94,8 +147,9 @@ class Settings:
             log_level=os.getenv("LOG_LEVEL", "INFO"),
             log_format=os.getenv("LOG_FORMAT", "json"),
             allowed_roles=roles,
-            auth_mode=os.getenv("AUTH_MODE", "dev").strip().lower(),
+            auth_mode=os.getenv("AUTH_MODE", "jwt").strip().lower(),
             api_tokens=tokens,
+            token_ttl_seconds=int(os.getenv("TOKEN_TTL_SECONDS", str(8 * 3600))),
             rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "600")),
             write_rate_limit_per_minute=int(os.getenv("WRITE_RATE_LIMIT_PER_MINUTE", "300")),
             max_body_bytes=int(os.getenv("MAX_BODY_BYTES", str(2 * 1024 * 1024))),
@@ -134,10 +188,17 @@ class Settings:
     def validate(self) -> None:
         """启动即校验，配置错了不要等到第一个请求才炸。"""
         problems: list[str] = []
-        if self.auth_mode not in ("dev", "token"):
-            problems.append(f"AUTH_MODE 只能是 dev 或 token，当前 {self.auth_mode}")
+        if self.auth_mode not in ("dev", "token", "jwt"):
+            problems.append(f"AUTH_MODE 只能是 dev / token / jwt，当前 {self.auth_mode}")
         if self.auth_mode == "token" and not self.api_tokens:
             problems.append("AUTH_MODE=token 但没有配置 API_TOKENS")
+        if self.auth_mode == "jwt" and len(self.auth_secret or "") < 16:
+            # 短密钥让 HS256 的签名可被离线暴力枚举，等于没签名。
+            problems.append("AUTH_SECRET 长度不足 16，令牌签名强度不够")
+        if self.auth_mode == "dev" and os.getenv("WH_ALLOW_DEV_AUTH", "").strip() != "1":
+            # dev 模式等价于"谁都能自封管理员"。默认禁止，必须显式开一个开关，
+            # 目的是让"不小心用 dev 模式上线"变成一件需要主动操作两次的事。
+            problems.append("AUTH_MODE=dev 需要同时设置 WH_ALLOW_DEV_AUTH=1 才允许启动")
         if self.adapter_mode not in ("mock", "live", "hybrid"):
             problems.append(f"ADAPTER_MODE 非法：{self.adapter_mode}")
         if self.llm_enabled and not self.llm_api_key:

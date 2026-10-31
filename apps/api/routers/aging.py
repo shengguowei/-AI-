@@ -5,17 +5,19 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
-from apps.api.deps import Ctx
+from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.gate.rules import assert_unsellable_not_in_promotion
 from core.tools import calc as calc_tools
 from core.tools import query as query_tools
 from core.tools.spec import ToolContext
 
-router = APIRouter(prefix="/aging", tags=["aging"])
+router = APIRouter(
+    prefix="/aging", tags=["aging"], dependencies=[Depends(require_any("aging:read"))]
+)
 
 RATE_ANNUAL = 0.28
 

@@ -16,6 +16,7 @@ import {
   message,
 } from "antd";
 import { api, idempotencyKey, type ActionLogRow, type ApprovalRow } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
 import { ErrorState } from "../components/StateViews";
 import { PageTitle } from "../components/AgentOutput";
 import { JsonBlock } from "../components/ui";
@@ -23,6 +24,7 @@ import { JsonBlock } from "../components/ui";
 const { Text } = Typography;
 
 export default function P6Audit() {
+  const { has } = useAuth();
   const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
   const [logs, setLogs] = useState<ActionLogRow[]>([]);
   const [runs, setRuns] = useState<any[]>([]);
@@ -36,14 +38,18 @@ export default function P6Audit() {
   const load = () => {
     setLoading(true);
     setLoadError(null);
+    // 三个接口的权限要求不同：审批要 approval:read，审计明细要 audit:read，
+    // 运行记录只要 read。采购/财务有审批权但没有审计权，原来用 Promise.all
+    // 无条件拉三个接口，结果一个 403 把整页打成"没有这个权限"——审批单明明
+    // 有权看，却一条都显示不出来。这里按权限各拉各的，缺哪个只少那一块。
     Promise.all([
       api.get<{ items: ApprovalRow[] }>("/approvals?status=all"),
-      api.get<ActionLogRow[]>("/audit/action-logs?limit=30"),
+      has("audit:read") ? api.get<ActionLogRow[]>("/audit/action-logs?limit=30") : Promise.resolve(null),
       api.get<any[]>("/runs?limit=20"),
     ])
       .then(([approvalRes, logRes, runRes]) => {
         setApprovals(approvalRes.data.items);
-        setLogs(logRes.data);
+        setLogs(logRes?.data || []);
         setRuns(runRes.data);
       })
       .catch((error) => {
@@ -135,15 +141,49 @@ export default function P6Audit() {
                   scroll={{ x: 1100 }}
                   columns={[
                     { title: "审批单", dataIndex: "approval_no", width: 170 },
+                    {
+                      title: "发起",
+                      width: 150,
+                      render: (_: unknown, row: ApprovalRow) => (
+                        <Space size={4}>
+                          <Text style={{ fontSize: 12 }}>{row.requester?.display_name || row.requested_by}</Text>
+                          {row.requester?.dept ? (
+                            <Tag bordered={false} style={{ fontSize: 10.5 }}>
+                              {row.requester.dept.name}
+                            </Tag>
+                          ) : null}
+                        </Space>
+                      ),
+                    },
                     { title: "类型", dataIndex: "biz_type", width: 150 },
                     {
                       title: "内容",
-                      width: 220,
-                      render: (_: unknown, row: ApprovalRow) => (
-                        <Text style={{ fontSize: 12 }}>
-                          {row.action?.payload?.sku} × {row.action?.payload?.qty} @{row.action?.payload?.warehouse_code}
-                        </Text>
-                      ),
+                      width: 240,
+                      render: (_: unknown, row: ApprovalRow) => {
+                        // 调拨单 payload 里没有 sku（按 batch_ids 走），
+                        // 用同一套模板拼会渲染成「× 920 @」这种残句，必须按类型分开。
+                        const payload = (row.action?.payload || {}) as Record<string, any>;
+                        const text =
+                          row.biz_type === "transfer_request"
+                            ? `${payload.from_warehouse} → ${payload.to_warehouse} · ${payload.qty} 件 · ${(payload.batch_ids || []).length} 个批次`
+                            : row.biz_type === "count_task"
+                              ? `${payload.sku} · 盘点复核 · ${payload.assignee || "待指派"}`
+                              : `${payload.sku} × ${payload.qty} @${payload.warehouse_code}`;
+                        return <Text style={{ fontSize: 12 }}>{text}</Text>;
+                      },
+                    },
+                    {
+                      title: "金额",
+                      width: 110,
+                      align: "right" as const,
+                      render: (_: unknown, row: ApprovalRow) =>
+                        row.amount ? (
+                          <Text style={{ fontSize: 12 }}>
+                            {Number(row.amount.amount).toLocaleString()} {row.amount.currency}
+                          </Text>
+                        ) : (
+                          <Text type="secondary" style={{ fontSize: 12 }}>—</Text>
+                        ),
                     },
                     {
                       title: "状态",
@@ -161,7 +201,14 @@ export default function P6Audit() {
                       title: "操作",
                       width: 300,
                       render: (_: unknown, row: ApprovalRow) =>
-                        row.status === "pending" ? (
+                        row.status === "pending" && row.can_decide === false ? (
+                          // 有 approval:read 但没这类单的审批权（采购员、仓储作业员）：
+                          // 给他看，不给他按钮。写成 disabled 按钮更糟——用户会反复点、
+                          // 以为是系统卡了，而实际上是"这单不该由你批"。
+                          <Tag bordered={false} color="default">
+                            非本岗审批
+                          </Tag>
+                        ) : row.status === "pending" ? (
                           <Space>
                             <Input
                               size="small"
@@ -177,6 +224,10 @@ export default function P6Audit() {
                               驳回
                             </Button>
                           </Space>
+                        ) : row.can_execute === false && row.status === "approved" ? (
+                          // 管理层能批但不能执行（没有 execute 能力）：批完由仓储落地。
+                          // 这是职责分离的正常结果，不是故障，所以给一句解释而不是灰按钮。
+                          <Tag bordered={false}>已批 · 待执行方落地</Tag>
                         ) : (
                           <Button
                             size="small"
@@ -196,7 +247,16 @@ export default function P6Audit() {
           {
             key: "logs",
             label: "动作日志",
-            children: (
+            // 有审批权不等于有审计权：采购能看审批单，但动作日志属审计范围。
+            // 藏掉页签会让人以为是系统少了个功能，留一个说明更诚实。
+            children: !has("audit:read") ? (
+              <Alert
+                type="info"
+                showIcon
+                message="动作日志需要 audit:read 权限"
+                description="审批单你可以看，但动作日志、证据链与运行回放属于审计范围，由仓储主管、管理层与系统管理员持有。"
+              />
+            ) : (
               <Card size="small" styles={{ body: { padding: 0 } }}>
                 <Table
                   size="small"

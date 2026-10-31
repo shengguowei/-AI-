@@ -10,6 +10,7 @@ const { Text } = Typography;
 
 export default function P3Discrepancy() {
   const [cases, setCases] = useState<any[]>([]);
+  const [skus, setSkus] = useState<string[]>([]);
   const [sku, setSku] = useState("SKU-A");
   const [warehouse, setWarehouse] = useState("WH-A");
   const [windowDays, setWindowDays] = useState(7);
@@ -22,6 +23,12 @@ export default function P3Discrepancy() {
     api
       .get<any[]>("/discrepancies")
       .then((res) => setCases(res.data))
+      .catch(() => undefined);
+    // SKU 下拉从实时库存扫描结果里取，不再硬编码 SKU-A/SKU-B：
+    // 数据集扩到 8 个 SKU 后，硬编码会让新增 SKU 在差异页选不到。
+    api
+      .get<{ items: { sku: string }[] }>("/replenishment/risks")
+      .then((res) => setSkus([...new Set(res.data.items.map((item) => item.sku))].sort()))
       .catch(() => undefined);
   };
 
@@ -61,10 +68,7 @@ export default function P3Discrepancy() {
             style={{ width: 120 }}
             value={sku}
             onChange={setSku}
-            options={[
-              { value: "SKU-A", label: "SKU-A" },
-              { value: "SKU-B", label: "SKU-B" },
-            ]}
+            options={(skus.length ? skus : ["SKU-A", "SKU-B"]).map((item) => ({ value: item, label: item }))}
           />
           <span>仓库</span>
           <Select

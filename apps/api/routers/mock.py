@@ -5,18 +5,20 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
-from apps.api.deps import Ctx
+from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import Batch, EventInbox, InboundOrderLine, InventoryLedger, ReturnCase
 from core.errors import invalid_argument, not_found
-from mock.world import eventgen, loader
+from mock.world import demo_ops, eventgen, loader
 from mock.world import faults as faults_module
 from mock.world import invariants as invariants_module
 
-router = APIRouter(prefix="/mock", tags=["mock"])
+router = APIRouter(
+    prefix="/mock", tags=["mock"], dependencies=[Depends(require_any("mock:manage"))]
+)
 
 EDITABLE = {
     "batch": Batch,
@@ -28,7 +30,8 @@ EDITABLE = {
 
 
 class ResetRequest(BaseModel):
-    dataset: str = "sku_a_v1"
+    # 默认装全部数据集：演示库有多形态 SKU，只重置 sku_a 会让首屏样本突然变少
+    dataset: str = "all"
     keep_faults: bool = True
     # 重置世界时默认把时钟拨回数据集起点；跑时间旅行对照实验时显式传 false
     reset_clock: bool = True
@@ -74,6 +77,14 @@ def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
         keep_faults=payload.keep_faults,
         reset_clock=payload.reset_clock,
     )
+    # 全量重置 = 演示基线，顺手把"待审批单"补回来（重置会清空 approval 表）。
+    # 单数据集重置（用例、脚本调试用）保持干净，不塞这个副作用。
+    if payload.dataset in ("all", ""):
+        result["demo_ops"] = {
+            **demo_ops.seed_pending_approvals(ctx.session, ctx.clock),
+            **demo_ops.seed_service_tickets(ctx.session, ctx.clock),
+            **demo_ops.seed_promotions(ctx.session, ctx.clock),
+        }
     return respond(ctx, result)
 
 

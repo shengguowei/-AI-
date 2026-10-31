@@ -334,19 +334,32 @@ def get_sync_logs(ctx: ToolContext, sku: str, window_days: int = 7) -> tuple[lis
     )
 
 
-def get_count_result(ctx: ToolContext, count_task_id: str) -> tuple[dict, SourceMeta]:
+def get_count_result(
+    ctx: ToolContext,
+    count_task_id: str = "",
+    sku: str | None = None,
+    warehouse_code: str | None = None,
+) -> tuple[dict, SourceMeta]:
+    """盘点结果事件。
+
+    **必须按 sku（及仓）过滤**：库里可能同时存在多个 SKU 的 count.completed，
+    只取"最新一条"会让 A2 拿着 SKU-A 的 120/108 去诊断 SKU-G，
+    对账口径与金额全错（金额还会用成别的 SKU 的单价）。
+    """
     from core.db.models import EventInbox
 
-    row = ctx.session.execute(
-        select(EventInbox).where(EventInbox.type == "count.completed").order_by(EventInbox.occurred_at.desc())
-    ).scalars().first()
+    stmt = select(EventInbox).where(EventInbox.type == "count.completed")
+    if sku:
+        stmt = stmt.where(EventInbox.sku == sku)
+    if warehouse_code:
+        stmt = stmt.where(EventInbox.warehouse_code == warehouse_code)
+    rows = ctx.session.execute(stmt.order_by(EventInbox.occurred_at.desc())).scalars().all()
+    if count_task_id:
+        rows = [row for row in rows if ((row.payload or {}).get("count_task_id") == count_task_id)]
+    row = rows[0] if rows else None
     if row is None:
         return {"found": False}, _src(ctx, "wms:mock", "missing")
     payload = row.payload or {}
-    if count_task_id and payload.get("count_task_id") and payload["count_task_id"] != count_task_id:
-        matches = [item for item in [row] if (item.payload or {}).get("count_task_id") == count_task_id]
-        if not matches:
-            return {"found": False}, _src(ctx, "wms:mock", "missing")
     return (
         {
             "found": True,

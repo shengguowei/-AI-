@@ -8,6 +8,12 @@ import { KpiCard } from "../components/ui";
 
 const { Text } = Typography;
 
+const GRADING_TEXT: Record<string, string> = {
+  sellable: "可售",
+  refurbish: "返修",
+  scrap: "报废",
+};
+
 const STATUS_TEXT: Record<string, string> = {
   done: "已完成",
   pending: "待处理",
@@ -133,6 +139,23 @@ export default function P5Returns() {
               render: (v: string) => <Tag color={v === "passed" ? "green" : "orange"}>{STATUS_TEXT[v] || v}</Tag>,
             },
             { title: "图像分", dataIndex: "image_score", width: 90, render: (v: number) => (v ?? "—") },
+            {
+              // 接口给的是 proposed_grading（A4 建议）与 final_grading（人工确认），
+              // 之前列绑在不存在的 grading 字段上，跑完 A4 也看不到分级结果。
+              title: "建议分级",
+              width: 130,
+              render: (_: unknown, row: any) =>
+                row.proposed_grading ? (
+                  <Space size={4}>
+                    <Tag color={row.proposed_grading === "sellable" ? "green" : row.proposed_grading === "scrap" ? "red" : "orange"}>
+                      {GRADING_TEXT[row.proposed_grading] || row.proposed_grading}
+                    </Tag>
+                    {row.final_grading ? <Tag color="blue">已确认</Tag> : null}
+                  </Space>
+                ) : (
+                  <Text type="secondary" style={{ fontSize: 12 }}>未分级</Text>
+                ),
+            },
           ]}
         />
       </Card>

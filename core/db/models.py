@@ -754,3 +754,118 @@ class SequenceCounter(Base):
     __tablename__ = "sequence_counter"
     name: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[int] = mapped_column(Integer, default=0)
+
+
+# ===========================================================================
+# 组织与身份（6 张表）
+#
+# 这组表的职责边界：
+#   dept_def / role_def / permission_def / role_permission  —— 「配置」，可管理、可审计
+#   app_user                                               —— 「主体」，有凭据、有状态
+#   login_audit                                            —— 「证据」，只追加不可改
+#
+# 为什么不复用已有的 `ROLE_CAPABILITIES`（core/gate/rules.py）：
+# 那张表约束的是「能否执行某类动作」（run_agent / decide / execute），是业务闸门；
+# 这里的权限点约束的是「能看到什么资源」（replenishment:read），是访问控制。
+# 两者作用不同却经常被混为一谈，混在一起的后果是：给客服开一个菜单，就顺手给了
+# 他审批权。分层之后，新增部门只需要动权限表，不用碰业务规则。
+# ===========================================================================
+
+
+class DeptDef(Base):
+    """部门。code 用大写短码，因为它会出现在用户名、令牌声明与审计日志里。"""
+
+    __tablename__ = "dept_def"
+    code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    name: Mapped[str] = mapped_column(String(32))
+    short_name: Mapped[str] = mapped_column(String(16))
+    description: Mapped[str] = mapped_column(Text, default="")
+    color: Mapped[str] = mapped_column(String(16), default="default")
+    sort: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class RoleDef(Base):
+    __tablename__ = "role_def"
+    code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(32))
+    dept_code: Mapped[str] = mapped_column(String(16), ForeignKey("dept_def.code"))
+    description: Mapped[str] = mapped_column(Text, default="")
+    # 系统内置角色不允许删除，也不允许改 code——它们是令牌里 `rol` 声明的取值来源，
+    # 改一个字母就会让所有历史令牌在下次校验时变成未知角色。
+    is_system: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class PermissionDef(Base):
+    __tablename__ = "permission_def"
+    code: Mapped[str] = mapped_column(String(48), primary_key=True)
+    name: Mapped[str] = mapped_column(String(32))
+    group_name: Mapped[str] = mapped_column(String(16), default="通用")
+    description: Mapped[str] = mapped_column(Text, default="")
+    sort: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class RolePermission(Base):
+    """角色 → 权限。复合主键天然去重，不需要额外唯一索引。"""
+
+    __tablename__ = "role_permission"
+    role_code: Mapped[str] = mapped_column(String(32), ForeignKey("role_def.code"), primary_key=True)
+    permission_code: Mapped[str] = mapped_column(String(48), ForeignKey("permission_def.code"), primary_key=True)
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AppUser(Base):
+    """账号。
+
+    几个字段是踩过坑才加的：
+    - `token_version`：改密/停用/登出时 +1，让已签发的 JWT 立即失效。没有它，
+      员工离职后旧令牌还能用到过期，这是无状态令牌最常被忽略的洞。
+    - `failed_attempts` + `locked_until`：连续失败锁定，把在线爆破从"无限次"压到
+      "5 次/15 分钟"。计数放在库里而不是内存，否则多进程部署下每人各算各的。
+    - `must_change_password`：管理员重置出来的初始口令必须首登即改，
+      否则"统一初始密码"会变成长期共用密码。
+    """
+
+    __tablename__ = "app_user"
+    id: Mapped[str] = _id()
+    username: Mapped[str] = mapped_column(String(64), unique=True)
+    display_name: Mapped[str] = mapped_column(String(64))
+    email: Mapped[str | None] = mapped_column(String(128))
+    phone: Mapped[str | None] = mapped_column(String(32))
+    # 只存哈希，永远不存明文。字段名带 `_hash` 是为了让 code review 一眼看出这里不能打印。
+    password_hash: Mapped[str] = mapped_column(String(200))
+    dept_code: Mapped[str] = mapped_column(String(16), ForeignKey("dept_def.code"))
+    role_code: Mapped[str] = mapped_column(String(32), ForeignKey("role_def.code"))
+    # active / disabled。锁定是临时态，由 locked_until 表达，不占状态位——
+    # 否则解锁时无法区分"原本就停用"和"因爆破被锁"。
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=0)
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_login_ip: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str | None] = mapped_column(String(64))
+
+
+class LoginAudit(Base):
+    """登录审计：**成功与失败都记**。
+
+    只记成功等于把最有价值的那一半丢了——谁在试别人的密码，只有失败记录能回答。
+    这张表只追加，不提供任何更新/删除接口。
+    """
+
+    __tablename__ = "login_audit"
+    __table_args__ = (Index("ix_login_audit_at", "at"), Index("ix_login_audit_username", "username"))
+    id: Mapped[str] = _id()
+    username: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[str | None] = mapped_column(String(32))
+    dept_code: Mapped[str | None] = mapped_column(String(16))
+    success: Mapped[bool] = mapped_column(Boolean)
+    # 失败原因取值：bad_password / no_such_user / disabled / locked / must_change_password
+    reason: Mapped[str] = mapped_column(String(32), default="")
+    ip: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(String(256))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

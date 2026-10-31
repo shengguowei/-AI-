@@ -32,7 +32,6 @@ export default function P4Aging() {
       .then(([matrixRes, batchRes]) => {
         setMatrix(matrixRes.data);
         setBatches(batchRes.data);
-        setSelectedBatches(batchRes.data.filter((item: any) => item.age_days > 90).map((item: any) => item.batch_id));
       })
       .catch((error) => message.error(error.message));
   };
@@ -42,13 +41,35 @@ export default function P4Aging() {
   const [runError, setRunError] = useState<unknown | null>(null);
   const [simError, setSimError] = useState<unknown | null>(null);
 
+  // A3 的分析对象不能写死：真正压仓的往往不是 SKU-A。
+  // 取「超龄件数最多」的 SKU，保证点开页面跑出来的是最该处置的那一批货。
+  const focusSku = useMemo(() => {
+    const tally: Record<string, number> = {};
+    for (const item of batches) {
+      if (item.age_days <= 90) continue;
+      const qty = item.available_qty + item.reserved_qty + item.unsellable_qty + item.frozen_qty;
+      tally[item.sku] = (tally[item.sku] || 0) + qty;
+    }
+    const ranked = Object.entries(tally).sort((a, b) => b[1] - a[1]);
+    return ranked[0]?.[0] || "SKU-A";
+  }, [batches]);
+
+  // 默认只勾选该 SKU 的超龄批次：试算与 A3 分析必须是同一批货，
+  // 否则「跑 SKU-D 的分析、算 4 个 SKU 的回收」两处口径对不上。
+  useEffect(() => {
+    if (!batches.length) return;
+    setSelectedBatches(
+      batches.filter((item) => item.sku === focusSku && item.age_days > 90).map((item) => item.batch_id),
+    );
+  }, [batches, focusSku]);
+
   const run = async () => {
     setLoading(true);
     setRunError(null);
     try {
-      const res = await runAgent("aging_disposition", { sku: "SKU-A", warehouse_code: "WH-A", age_threshold_days: 90 });
+      const res = await runAgent("aging_disposition", { sku: focusSku, warehouse_code: "WH-A", age_threshold_days: 90 });
       setResult(res);
-      message.success("库龄诊断完成");
+      message.success(`库龄诊断完成（分析对象 ${focusSku}）`);
     } catch (error: any) {
       setRunError(error);
       message.error(`${error.code || ""} ${error.message}`);
@@ -117,7 +138,7 @@ export default function P4Aging() {
           <KpiCard title="占用资金" value={matrix ? Number(matrix.totals.amount.amount).toLocaleString() : "—"} suffix="USD" />
         </Col>
         <Col xs={12} md={5}>
-          <KpiCard title="超 90 天" value={matrix?.buckets?.[3]?.qty ?? 0} suffix="件" tone="warn" />
+          <KpiCard title="超 90 天" value={matrix?.buckets?.[3]?.qty ?? 0} suffix="件" tone="warn" hint="全仓合计，跨 SKU" />
         </Col>
         <Col xs={12} md={5}>
           <KpiCard

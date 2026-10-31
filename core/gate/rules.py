@@ -6,22 +6,57 @@ from core.db.models import BatchSegment
 from core.errors import forbidden, rule_violation
 
 ROLE_CAPABILITIES: dict[str, set[str]] = {
+    # —— 旧四角色：保留给 dev / 静态令牌模式，语义不变 ——
     # 查看者只读：运行 Agent 会写入审计、动作草稿与审批单，属于写边界
     "viewer": {"read"},
     # 运营可修订结论措辞/备注；审批人可改动作与证据；告警确认对三线开放
     "operator": {"read", "run_agent", "draft", "mock", "revise_output", "ack_alert"},
     "approver": {"read", "run_agent", "draft", "decide", "execute", "audit", "revise_output", "ack_alert"},
     "admin": {"read", "run_agent", "draft", "decide", "execute", "audit", "mock", "revise_output", "ack_alert"},
+    # —— 部门角色（core/auth/rbac.py 定义的 7 部门）——
+    # 能力表与权限表是两层：权限决定"看得到哪些资源"，能力决定"能对资源做什么动作"。
+    # 一个角色可能看得到补货看板（replenishment:read）却不能跑 Agent（无 run_agent），
+    # 这正是采购专员与仓储主管的差别所在。
+    "exec": {"read", "decide", "audit", "revise_output", "ack_alert"},
+    "wh_manager": {"read", "run_agent", "draft", "decide", "execute", "audit", "revise_output", "ack_alert"},
+    "wh_operator": {"read", "run_agent", "draft", "revise_output", "ack_alert"},
+    "pur_buyer": {"read", "run_agent", "draft", "ack_alert"},
+    "ops_specialist": {"read", "run_agent", "draft", "ack_alert"},
+    "cs_agent": {"read", "run_agent", "draft", "ack_alert"},
+    # 财务只读：能看资金占用与成本口径，但"看"不等于"改"，不参与任何业务写操作
+    "fin_analyst": {"read", "ack_alert"},
+    "log_coordinator": {"read", "run_agent", "draft", "ack_alert"},
 }
 
+# 谁能批一类动作。
+#
+# 这张表的语义是"审批人"，**不含发起人**：采购专员发起补货采购，但他不能批自己的单；
+# 仓储作业员发起盘点/调拨，同样不能自批。原表把 pur_buyer / wh_operator / cs_agent
+# 也写进了允许列表，等于给"自己发起自己批"开了口子，属于职责分离没做。
+#
+# 管理层（exec）必须在这里：它的职责就是决策，不在列表里会让"待我审批"变成
+# 一个点下去必然 403 的按钮。
 ACTION_TYPE_ROLES = {
-    "purchase_request": {"operator", "approver", "admin"},
-    "transfer_request": {"operator", "approver", "admin"},
-    "disposition": {"operator", "approver", "admin"},
-    "count_task": {"operator", "approver", "admin"},
-    "review_ticket": {"operator", "approver", "admin"},
-    "write_back_sellable": {"approver", "admin"},
+    "purchase_request": {"approver", "admin", "wh_manager", "exec"},
+    "transfer_request": {"approver", "admin", "wh_manager", "exec"},
+    "disposition": {"approver", "admin", "wh_manager", "exec"},
+    "count_task": {"approver", "admin", "wh_manager", "exec"},
+    "review_ticket": {"approver", "admin", "wh_manager", "exec"},
+    # 回写可售是唯一会改变库存真实值的动作，只留主管以上
+    "write_back_sellable": {"approver", "admin", "wh_manager", "exec"},
 }
+
+
+def can_decide(role: str, action_type: str | None) -> bool:
+    """这个角色能不能批这类动作。
+
+    未知动作类型一律拒绝（默认关闭），而不是默认放行——新加一种动作时
+    忘了登记，后果应该是"批不了、有人来问"，而不是"所有人都能批"。
+    """
+    if "decide" not in ROLE_CAPABILITIES.get(role, set()):
+        return False
+    allowed = ACTION_TYPE_ROLES.get(action_type or "")
+    return role in allowed if allowed else False
 
 
 def require_capability(role: str, capability: str) -> None:

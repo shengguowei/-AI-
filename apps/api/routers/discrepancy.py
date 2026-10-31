@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from apps.api.deps import Ctx
+from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import DiscrepancyCase, EventInbox, InventoryLedger, TaskTicket
 from core.db.sequence import format_code, next_value
@@ -17,7 +17,9 @@ from core.ids import ulid
 from core.tools import query as query_tools
 from core.tools.spec import ToolContext
 
-router = APIRouter(prefix="/discrepancies", tags=["discrepancy"])
+router = APIRouter(
+    prefix="/discrepancies", tags=["discrepancy"], dependencies=[Depends(require_any("discrepancy:read"))]
+)
 
 
 class TicketRequest(BaseModel):

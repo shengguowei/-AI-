@@ -5,11 +5,11 @@ from __future__ import annotations
 from datetime import timedelta
 from decimal import Decimal
 
-from fastapi import APIRouter, Header, Query
+from fastapi import APIRouter, Depends, Header, Query
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
-from apps.api.deps import Ctx
+from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import QcTask, ReturnCase
 from core.errors import duplicate, invalid_argument, not_found
@@ -19,7 +19,9 @@ from core.ids import ulid
 from core.tools import query as query_tools
 from core.tools.spec import ToolContext
 
-router = APIRouter(prefix="/returns", tags=["returns"])
+router = APIRouter(
+    prefix="/returns", tags=["returns"], dependencies=[Depends(require_any("returns:read"))]
+)
 
 CLUSTER_THEMES = {
     "SIZE_MISMATCH": ("尺码表达偏差", "复核 Listing 尺码表与实物的对位，补充测量图"),

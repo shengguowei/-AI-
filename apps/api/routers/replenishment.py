@@ -7,10 +7,10 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from apps.api.deps import Ctx
+from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.calc import InboundEvent, simulate_daily_balance
 from core.domain import snapshot as snapshot_service
@@ -18,7 +18,9 @@ from core.tools import query as query_tools
 from core.tools.action import ActionService
 from core.tools.spec import ToolContext
 
-router = APIRouter(prefix="/replenishment", tags=["replenishment"])
+router = APIRouter(
+    prefix="/replenishment", tags=["replenishment"], dependencies=[Depends(require_any("replenishment:read"))]
+)
 
 
 class ScanRequest(BaseModel):

@@ -1,25 +1,50 @@
 """请求上下文与权限依赖。
 
-鉴权两种模式，宁可显式也不做隐式降级：
-- `AUTH_MODE=token`：必须带 `Authorization: Bearer <token>`，token 映射到角色；
-- `AUTH_MODE=dev`：信任 `X-Role` / `X-Actor-Id`，仅供本地演示与场景脚本。
+鉴权三种模式，宁可显式也不做隐式降级：
+- `AUTH_MODE=jwt`（默认）：必须带 `Authorization: Bearer <登录令牌>`，令牌里只有身份，
+  权限每次从库里查，改权限立即生效；
+- `AUTH_MODE=token`：必须带静态服务令牌，供脚本与场景回归使用；
+- `AUTH_MODE=dev`：信任 `X-Role` / `X-Actor-Id`，**仅供测试与本地调试**。
 
-生产部署必须用 token 模式——X-Role 头等于没有鉴权，任何人都能自封 admin。
+jwt / token 模式下 `X-Role` 头一律忽略。这一点必须写死：如果允许"带令牌时也能用
+头覆盖角色"，那么"部门专属权限"就退化成一个装饰品——任何人加一个
+`X-Role: admin` 就能绕过全部隔离。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hmac
+from dataclasses import dataclass, field
 from typing import Annotated
 
 from fastapi import Depends, Header, Request
 from sqlalchemy.orm import Session
 
+from core.auth import rbac
+from core.auth.service import identity_from_token
 from core.clock import DbClock
 from core.config import Settings, get_settings
 from core.db.session import get_session
+from core.errors import ApiError, forbidden
 from core.gate.rules import require_capability
 from core.ids import ulid
+
+
+@dataclass(frozen=True)
+class Identity:
+    """一次请求的完整身份。`permissions` 是冻结集合，避免下游顺手往里面加。"""
+
+    actor: str
+    role: str
+    dept: str = ""
+    user_id: str = ""
+    username: str = ""
+    display_name: str = ""
+    permissions: frozenset[str] = field(default_factory=frozenset)
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
 
 
 @dataclass
@@ -31,9 +56,39 @@ class RequestCtx:
     role: str
     trace_id: str
     span_id: str = ""
+    dept: str = ""
+    user_id: str = ""
+    username: str = ""
+    display_name: str = ""
+    permissions: frozenset[str] = field(default_factory=frozenset)
 
     def require(self, capability: str) -> None:
+        """业务闸门：能否执行某类动作（run_agent / decide / execute）。"""
         require_capability(self.role, capability)
+
+    def require_perm(self, permission: str) -> None:
+        """访问控制闸门：能否看到某个资源。
+
+        dev 模式下 admin 直接放行，是为了让既有的一百多个用例不必为了
+        「先登录拿令牌」而全部重写；其余角色在 dev 模式下按真实权限判定，
+        所以「用 operator 头访问用户管理会被拒」这件事仍然可测。
+        """
+        if self.settings.auth_mode == "dev" and self.is_admin:
+            return
+        if permission not in self.permissions:
+            raise forbidden(
+                f"当前账号（{self.role}）无 {permission} 权限",
+                role=self.role,
+                permission=permission,
+                dept=self.dept,
+            )
+
+    def has_perm(self, permission: str) -> bool:
+        return self.settings.auth_mode == "dev" and self.is_admin or permission in self.permissions
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
 
 
 def get_db(request: Request) -> Session:
@@ -132,19 +187,38 @@ def get_trace(request: Request, x_trace_id: Annotated[str | None, Header()] = No
     return x_trace_id or getattr(request.state, "trace_id", None) or ulid()
 
 
+def _split_bearer(authorization: str | None) -> str | None:
+    if not authorization:
+        return None
+    scheme, _, value = authorization.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return value.strip() or None
+
+
 def _resolve_identity(
     settings: Settings,
     authorization: str | None,
     x_role: str | None,
     x_actor_id: str | None,
 ) -> tuple[str, str]:
-    """返回 (actor, role)；无法认证直接 401，绝不回落到 viewer 掩盖问题。"""
-    from core.errors import ApiError
+    """返回 (actor, role)，只覆盖 dev / token 两种静态模式。
 
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
+    jwt 模式下**故意不支持**这个函数：它拿不到会话，也就无法校验 token_version 与
+    账号状态。留着它去近似实现 jwt，只会诱使后来者绕过真正的校验路径。
+    """
+    if settings.auth_mode == "jwt":
+        raise ApiError(
+            401,
+            "WH-401-UNAUTHENTICATED",
+            "当前为 jwt 鉴权模式，请使用登录接口获取令牌",
+            {"reason": "jwt_required"},
+        )
+
+    token = _split_bearer(authorization)
+    if token is not None:
         for value, role, actor in settings.api_tokens:
-            if value == token:
+            if hmac.compare_digest(value, token):
                 return actor, role
         raise ApiError(401, "WH-401-UNAUTHENTICATED", "凭据无效", {"reason": "token_mismatch"})
 
@@ -167,6 +241,48 @@ def _resolve_identity(
     return (x_actor_id or "web").strip(), role
 
 
+def _resolve_identity_full(
+    settings: Settings,
+    authorization: str | None,
+    x_role: str | None,
+    x_actor_id: str | None,
+    session: Session,
+) -> Identity:
+    """完整身份解析。jwt 走真实令牌，dev/token 沿用静态语义但补齐部门与权限。"""
+    token = _split_bearer(authorization)
+
+    if settings.auth_mode == "jwt":
+        if token is None:
+            raise ApiError(
+                401,
+                "WH-401-UNAUTHENTICATED",
+                "未登录或登录状态已失效",
+                {"hint": "请先调用 POST /api/v1/auth/login 获取令牌"},
+            )
+        user, perms = identity_from_token(session, token, secret=settings.auth_secret)
+        return Identity(
+            actor=user.username,
+            role=user.role_code,
+            dept=user.dept_code,
+            user_id=user.id,
+            username=user.username,
+            display_name=user.display_name,
+            permissions=frozenset(perms),
+        )
+
+    actor, role = _resolve_identity(settings, authorization, x_role, x_actor_id)
+    # dev / token 模式没有用户会话，权限按角色内建定义推导。
+    # admin 拿全集；部门角色拿 rbac 里为该角色声明的集合；旧四角色
+    # （viewer/operator/approver）不在部门体系里，取一组显式读权限，
+    # 它们在 dev 模式下靠 `require()` 的旧能力表工作。
+    return Identity(
+        actor=actor,
+        role=role,
+        dept=rbac.dept_of_role(role),
+        permissions=frozenset(rbac.perms_for_static_role(role)),
+    )
+
+
 def get_ctx(
     request: Request,
     session: Annotated[Session, Depends(get_db)],
@@ -177,19 +293,53 @@ def get_ctx(
     settings = get_settings()
     trace_id = getattr(request.state, "trace_id", None) or ulid()
     span_id = getattr(request.state, "span_id", None) or ""
-    actor, role = _resolve_identity(settings, authorization, x_role, x_actor_id)
+    identity = _resolve_identity_full(settings, authorization, x_role, x_actor_id, session)
     info = getattr(request.state, "span_info", None)
     if info is not None:
-        info["actor"] = actor
+        info["actor"] = identity.actor
+        info["dept"] = identity.dept
     return RequestCtx(
         session=session,
         clock=DbClock(session),
         settings=settings,
-        actor=actor,
-        role=role,
+        actor=identity.actor,
+        role=identity.role,
         trace_id=trace_id,
         span_id=span_id,
+        dept=identity.dept,
+        user_id=identity.user_id,
+        username=identity.username or identity.actor,
+        display_name=identity.display_name or identity.actor,
+        permissions=identity.permissions,
     )
 
 
 Ctx = Annotated[RequestCtx, Depends(get_ctx)]
+
+
+def require_any(*permissions: str):
+    """路由级权限依赖：命中任一权限点即放行。
+
+    这一层是补在 `Ctx.require_perm` 之上的网：两者职责不同，缺一不可——
+    `require()`（能力）回答"能对资源做什么动作"，`require_perm()`（资源）回答
+    "能看哪些资源"。但要求每个处理函数都记得写一行 `require_perm`，等于把
+    隔离强度押在"下次别忘了"上；一旦漏写，前端菜单藏了、接口却敞着，
+    而且这种退化不会有任何报错，只有真正越权的人知道。
+
+    挂到 `APIRouter(dependencies=[...])` 上，模块里新加的接口自动继承校验。
+    dev 模式的 admin 仍然放行——一百多个既有用例靠它跑，且 dev 模式本身
+    只在本机、由 `WH_ALLOW_DEV_AUTH` 显式开启。
+    """
+
+    def guard(ctx: Ctx) -> None:
+        if ctx.settings.auth_mode == "dev" and ctx.is_admin:
+            return
+        if not any(code in ctx.permissions for code in permissions):
+            raise forbidden(
+                f"当前账号（{ctx.role}）无 {' / '.join(permissions)} 权限",
+                role=ctx.role,
+                permission=list(permissions),
+                dept=ctx.dept,
+            )
+
+    return guard

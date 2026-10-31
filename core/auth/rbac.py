@@ -1,0 +1,395 @@
+"""组织与权限矩阵的**唯一定义源**。
+
+这里写的是「系统内置了什么」，数据库里存的是「实际授予了谁」。两者刻意分开：
+
+- 代码里的定义随版本走，升级后新权限点会自动补种子；
+- 数据库里的授予可被管理员修改，重启不会被代码覆盖回去。
+
+部门划分依据《跨境电商岗位协作与 Agent 需求完整手册》的角色接力链
+（选品 → 采购 → 库存计划 → 物流 → 仓储 → 运营 → 广告/内容/客服/财务）。
+本项目落地 7 个可独立登录的业务部门 + 1 个系统管理组，理由：
+
+1. 现有业务数据只覆盖仓储域（库存/批次/退货/差异），把 10 个岗位全建出来会有
+   4 个部门登录后没有内容可看，这种"完备"是假的；
+2. 但**权限边界**必须真实存在——采购看不到成本明细、客服看不到供应商交期、
+   财务看不到库位，这些差异即使在同一批数据上也能体现，而且正是评审最关心的部分；
+3. 管理层（EXEC）与系统管理员（SYS）不算业务部门，前者管治理、后者管账号。
+
+权限点命名一律 `资源:动作`。不用 `menu:xxx` 之类的界面词汇——权限应该描述
+"能对什么做什么"，而不是"能看见哪个按钮"，否则换个前端就得重画权限表。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+# ---------------------------------------------------------------------------
+# 部门
+# ---------------------------------------------------------------------------
+
+DEPARTMENTS: list[dict[str, Any]] = [
+    {
+        "code": "WH",
+        "name": "仓储部",
+        "short_name": "仓储",
+        "color": "blue",
+        "description": "负责收货、上架、拣货、盘点、退货入库与库内异常处置，是库存真实性的第一责任人。",
+        "sort": 10,
+    },
+    {
+        "code": "PUR",
+        "name": "采购部",
+        "short_name": "采购",
+        "color": "cyan",
+        "description": "根据覆盖天数与 MOQ、交期约束下达采购，管理供应商与在途，对断货负责。",
+        "sort": 20,
+    },
+    {
+        "code": "OPS",
+        "name": "运营部",
+        "short_name": "运营",
+        "color": "geekblue",
+        "description": "对商品经营结果负责，统筹促销节奏、Listing 表达与库存健康，是跨部门协作中枢。",
+        "sort": 30,
+    },
+    {
+        "code": "CS",
+        "name": "客服部",
+        "short_name": "客服",
+        "color": "purple",
+        "description": "承接退货与客户反馈，做退货初判与工单跟进，把客户声音回传给运营与产品。",
+        "sort": 40,
+    },
+    {
+        "code": "FIN",
+        "name": "财务部",
+        "short_name": "财务",
+        "color": "gold",
+        "description": "核算库存资金占用、持有成本与清货损益，对金额类动作做复核。",
+        "sort": 50,
+    },
+    {
+        "code": "LOG",
+        "name": "物流部",
+        "short_name": "物流",
+        "color": "orange",
+        "description": "管理头程与入仓时效，跟踪在途与到货异常，对入仓及时率负责。",
+        "sort": 60,
+    },
+    {
+        "code": "EXEC",
+        "name": "管理层",
+        "short_name": "管理层",
+        "color": "magenta",
+        "description": "查看全局经营指标、审批高风险动作，不直接操作业务数据。",
+        "sort": 70,
+    },
+    {
+        "code": "SYS",
+        "name": "系统管理",
+        "short_name": "系统",
+        "color": "default",
+        "description": "维护账号、角色与权限，负责仿真环境与运行监控，不参与业务决策。",
+        "sort": 90,
+    },
+]
+
+# ---------------------------------------------------------------------------
+# 权限点
+#
+# group 只用于前端分组展示，不参与判定。
+# ---------------------------------------------------------------------------
+
+PERMISSIONS: list[dict[str, Any]] = [
+    # —— 通用 ——
+    {"code": "workbench:view", "name": "部门工作台", "group": "通用", "description": "查看本部门首页指标与待办", "sort": 10},
+    {"code": "profile:view", "name": "我的账号", "group": "通用", "description": "查看自己的部门、角色与权限清单", "sort": 20},
+    # —— 仓储 ——
+    {"code": "inventory:read", "name": "库存与批次", "group": "仓储", "description": "查询批次、库位、在途与可售四量", "sort": 100},
+    {
+        "code": "replenishment:read",
+        "name": "补货与断货",
+        "group": "仓储",
+        "description": "查看覆盖天数、断货日与补货建议",
+        "sort": 110,
+    },
+    {"code": "replenishment:run", "name": "运行补货诊断", "group": "仓储", "description": "触发库存风险 Agent", "sort": 120},
+    {"code": "discrepancy:read", "name": "账实差异", "group": "仓储", "description": "查看差异工单与归因", "sort": 130},
+    {"code": "discrepancy:run", "name": "运行差异诊断", "group": "仓储", "description": "触发账实差异 Agent", "sort": 140},
+    {"code": "aging:read", "name": "库龄与处置", "group": "仓储", "description": "查看库龄分桶与处置建议", "sort": 150},
+    {"code": "aging:run", "name": "运行库龄诊断", "group": "仓储", "description": "触发库龄滞销 Agent", "sort": 160},
+    {"code": "returns:read", "name": "退货分级", "group": "仓储", "description": "查看退货单与质检结论", "sort": 170},
+    {"code": "returns:run", "name": "运行退货定级", "group": "仓储", "description": "触发退货分级 Agent", "sort": 180},
+    {"code": "returns:grade", "name": "确认退货状态", "group": "仓储", "description": "把分级结论写回可售/冻结/残次", "sort": 190},
+    # —— 审批与审计 ——
+    {"code": "approval:read", "name": "查看审批", "group": "审批", "description": "查看待办与历史审批单", "sort": 200},
+    {"code": "approval:decide", "name": "审批与驳回", "group": "审批", "description": "对审批单做出通过或驳回决定", "sort": 210},
+    {"code": "audit:read", "name": "审计与回放", "group": "审批", "description": "查看动作日志、证据链与运行回放", "sort": 220},
+    # —— 采购 ——
+    # 2026-10 起这五个部门域都有了真实页面与接口，`reserved` 标记全部摘掉。
+    # 保留这个字段本身：下次新增权限点但接口没跟上时，仍应标出来而不是假装完备。
+    {"code": "purchase:read", "name": "采购建议与采购单", "group": "采购", "description": "查看净需求、MOQ、供应商交期与采购单", "sort": 300},
+    {"code": "purchase:draft", "name": "生成采购单", "group": "采购", "description": "把净需求落成采购单草稿", "sort": 310},
+    {"code": "purchase:submit", "name": "提交采购审批", "group": "采购", "description": "把采购单草稿提交审批，进入闸门", "sort": 320},
+    # —— 运营 ——
+    {"code": "promotion:read", "name": "促销与清货", "group": "运营", "description": "查看促销方案、清货候选与让利测算", "sort": 400},
+    {"code": "promotion:draft", "name": "制定促销方案", "group": "运营", "description": "新建促销方案并推进状态", "sort": 410},
+    {"code": "listing:read", "name": "页面健康", "group": "运营", "description": "查看 Listing 可售状态与页面异常", "sort": 420},
+    # —— 客服 ——
+    {"code": "service:read", "name": "客户反馈", "group": "客服", "description": "查看退货原因与客户声音归纳", "sort": 500},
+    {"code": "service:case", "name": "客服工单", "group": "客服", "description": "承接、流转并关闭客服工单", "sort": 510},
+    # —— 财务 ——
+    {"code": "finance:read", "name": "资金与成本", "group": "财务", "description": "查看库存占用金额、持有成本与损益", "sort": 600},
+    # —— 物流 ——
+    {"code": "logistics:read", "name": "在途与入仓", "group": "物流", "description": "查看在途批次、ETA 与入仓异常", "sort": 700},
+    {"code": "logistics:track", "name": "更新运输跟踪", "group": "物流", "description": "登记 ETA 变更与到货异常", "sort": 710},
+    # —— 跨部门 ——
+    {"code": "workbench:cross", "name": "全公司总览", "group": "通用", "description": "跨部门查看八个部门的指标与待办", "sort": 30},
+    # —— 系统 ——
+    {"code": "observability:read", "name": "运行监控", "group": "系统", "description": "查看链路、指标与告警", "sort": 800},
+    {"code": "mock:manage", "name": "仿真控制台", "group": "系统", "description": "注入故障、调整业务时钟、切换数据集", "sort": 810},
+    {"code": "user:manage", "name": "用户管理", "group": "系统", "description": "新增、停用、重置账号", "sort": 820},
+    {"code": "role:manage", "name": "角色权限", "group": "系统", "description": "调整角色与权限授予", "sort": 830},
+]
+
+ALL_PERMISSION_CODES: tuple[str, ...] = tuple(item["code"] for item in PERMISSIONS)
+
+# ---------------------------------------------------------------------------
+# 角色
+#
+# 设计原则（写在这里是因为它决定了下面每一行）：
+# 1. **看得全 ≠ 动得了**。管理层能看所有部门的数据，但没有任何 `:run` 与 `:grade`——
+#    总经理不应该亲手跑 Agent，更不应该直接改库存状态。
+# 2. **主管与作业员的分界线是"批"和"写"**。仓储作业员能跑诊断、能看结论，
+#    但 `approval:decide` 与 `returns:grade` 只在主管手上。
+# 3. **每个部门都被刻意剥掉了两块**：采购看不到 `finance:read`（成本），
+#    客服看不到 `purchase:read`（供应商交期），财务看不到 `discrepancy:run`（作业细节）。
+#    这些缺口就是"部门专属权限"的实质内容，评审时可以逐条被追问。
+# ---------------------------------------------------------------------------
+
+_ROLE_DEFS: list[dict[str, Any]] = [
+    {
+        "code": "admin",
+        "name": "系统管理员",
+        "dept": "SYS",
+        "description": "系统内置的最高权限角色：维护账号、角色与权限矩阵，可访问仿真控制台与运行监控。业务数据对它不做隔离，因此不应作为日常业务账号使用。",
+        "perms": list(ALL_PERMISSION_CODES),
+    },
+    {
+        "code": "exec",
+        "name": "管理层",
+        "dept": "EXEC",
+        "description": "全局只读 + 审批决策，不执行任何写操作。",
+        "perms": [
+            "workbench:view",
+            "workbench:cross",
+            "profile:view",
+            "inventory:read",
+            "replenishment:read",
+            "discrepancy:read",
+            "aging:read",
+            "returns:read",
+            "approval:read",
+            "approval:decide",
+            "audit:read",
+            "purchase:read",
+            "promotion:read",
+            "listing:read",
+            "service:read",
+            "finance:read",
+            "logistics:read",
+            "observability:read",
+        ],
+    },
+    {
+        "code": "wh_manager",
+        "name": "仓储主管",
+        "dept": "WH",
+        "description": "仓储全流程的决策者：可跑全部仓储 Agent、可审批、可确认退货状态。",
+        "perms": [
+            "workbench:view",
+            "profile:view",
+            "inventory:read",
+            "replenishment:read",
+            "replenishment:run",
+            "discrepancy:read",
+            "discrepancy:run",
+            "aging:read",
+            "aging:run",
+            "returns:read",
+            "returns:run",
+            "returns:grade",
+            "approval:read",
+            "approval:decide",
+            "audit:read",
+            "logistics:read",
+        ],
+    },
+    {
+        "code": "wh_operator",
+        "name": "仓储作业员",
+        "dept": "WH",
+        "description": "执行盘点与退货初判，能跑诊断但不具备审批与写回权限。",
+        "perms": [
+            "workbench:view",
+            "profile:view",
+            "inventory:read",
+            "replenishment:read",
+            "discrepancy:read",
+            "discrepancy:run",
+            "aging:read",
+            "returns:read",
+            "returns:run",
+            "approval:read",
+        ],
+    },
+    {
+        "code": "pur_buyer",
+        "name": "采购专员",
+        "dept": "PUR",
+        "description": "依据净需求与交期下单，关注断货风险与在途，不接触成本与审批决策。",
+        "perms": [
+            "workbench:view",
+            "profile:view",
+            "inventory:read",
+            "replenishment:read",
+            "purchase:read",
+            "purchase:draft",
+            "purchase:submit",
+            "logistics:read",
+            "approval:read",
+        ],
+    },
+    {
+        "code": "ops_specialist",
+        "name": "运营专员",
+        "dept": "OPS",
+        "description": "关注库存健康与滞销处置，可跑库龄诊断，负责促销与页面表达。",
+        "perms": [
+            "workbench:view",
+            "profile:view",
+            "inventory:read",
+            "replenishment:read",
+            "aging:read",
+            "aging:run",
+            "returns:read",
+            "promotion:read",
+            "promotion:draft",
+            "listing:read",
+        ],
+    },
+    {
+        "code": "cs_agent",
+        "name": "客服专员",
+        "dept": "CS",
+        "description": "承接退货与客户反馈，可发起退货定级，但不参与库存与资金决策。",
+        "perms": [
+            "workbench:view",
+            "profile:view",
+            "inventory:read",
+            "returns:read",
+            "returns:run",
+            "service:read",
+            "service:case",
+        ],
+    },
+    {
+        "code": "fin_analyst",
+        "name": "财务分析",
+        "dept": "FIN",
+        "description": "核算库存资金占用与持有成本，可查看采购金额口径，不做业务操作。",
+        "perms": [
+            "workbench:view",
+            "profile:view",
+            "inventory:read",
+            "aging:read",
+            "purchase:read",
+            "finance:read",
+            "approval:read",
+        ],
+    },
+    {
+        "code": "log_coordinator",
+        "name": "物流协调",
+        "dept": "LOG",
+        "description": "跟踪在途与入仓时效，关注到货异常对断货日的影响。",
+        "perms": [
+            "workbench:view",
+            "profile:view",
+            "inventory:read",
+            "replenishment:read",
+            "discrepancy:read",
+            "purchase:read",
+            "logistics:read",
+            "logistics:track",
+        ],
+    },
+]
+
+ROLES: list[dict[str, Any]] = _ROLE_DEFS
+
+ROLE_CODES: tuple[str, ...] = tuple(item["code"] for item in ROLES)
+ROLE_BY_CODE: dict[str, dict[str, Any]] = {item["code"]: item for item in ROLES}
+DEPT_BY_CODE: dict[str, dict[str, Any]] = {item["code"]: item for item in DEPARTMENTS}
+PERMISSION_BY_CODE: dict[str, dict[str, Any]] = {item["code"]: item for item in PERMISSIONS}
+
+
+def role_exists(role: str) -> bool:
+    return role in ROLE_BY_CODE
+
+
+def perms_for_role(role: str) -> set[str]:
+    """角色的内建权限集合。运行时**不直接用这个**——实际授予以数据库为准，
+    这个函数只服务于种子与测试。"""
+    definition = ROLE_BY_CODE.get(role)
+    return set(definition["perms"]) if definition else set()
+
+
+def dept_of_role(role: str) -> str:
+    definition = ROLE_BY_CODE.get(role)
+    return str(definition["dept"]) if definition else ""
+
+
+# dev / 静态令牌模式下的旧四角色（viewer / operator / approver / admin）。
+#
+# 它们不属于任何部门，也不该出现在真实登录里。但场景脚本、验收脚本与一百多个
+# 既有用例仍然靠 `X-Role` 头跑，而路由级权限闸门是按权限点判定的——不给它们
+# 一组显式权限，这些用例会全部变成 403，而且失败原因看上去像业务问题。
+#
+# 刻意给"读全集"而不是"空集就放行"：后者等于在路由级闸门上开一个后门，
+# 任何人只要写个不存在的角色名就绕过全部部门隔离。
+_STATIC_READ_SCOPE: tuple[str, ...] = (
+    "workbench:view",
+    "profile:view",
+    "inventory:read",
+    "replenishment:read",
+    "discrepancy:read",
+    "aging:read",
+    "returns:read",
+    "approval:read",
+    "audit:read",
+    "observability:read",
+    # 五个部门域开放后补齐：静态角色同样要能"看"，否则 dev 模式下
+    # 这些页面会表现为"菜单有、接口 403"。
+    "purchase:read",
+    "promotion:read",
+    "listing:read",
+    "service:read",
+    "finance:read",
+    "logistics:read",
+)
+
+STATIC_ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
+    "viewer": _STATIC_READ_SCOPE,
+    # operator / approver 与 viewer 的差别在"能力层"（能否运行 Agent、能否审批），
+    # 不在"能看到哪些资源"——这一点和部门角色一致：能力与资源是两张表。
+    "operator": _STATIC_READ_SCOPE,
+    "approver": _STATIC_READ_SCOPE,
+}
+
+
+def perms_for_static_role(role: str) -> set[str]:
+    """dev / token 模式下的权限集合：部门角色走内建定义，旧四角色走读全集。"""
+    if role == "admin":
+        return set(ALL_PERMISSION_CODES)
+    return set(perms_for_role(role) or STATIC_ROLE_PERMISSIONS.get(role, ()))

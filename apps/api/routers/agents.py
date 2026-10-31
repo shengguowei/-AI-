@@ -17,6 +17,37 @@ from core.tools.spec import ToolContext
 
 router = APIRouter(tags=["agents"])
 
+# Agent → 运行它所需的权限点。
+# 这张表是「能力」与「权限」两层之间的桥：`require("run_agent")` 回答
+# "这个人能不能跑 Agent"，这里回答"能跑哪一个"。少了它，客服可以跑库龄诊断、
+# 财务可以跑退货定级——菜单藏起来了，接口却敞着，部门隔离就只是视觉设计。
+AGENT_PERMISSIONS: dict[str, str] = {
+    "inventory_risk": "replenishment:run",
+    "discrepancy": "discrepancy:run",
+    "aging_disposition": "aging:run",
+    "returns_grading": "returns:run",
+}
+
+
+def _visible_agents(ctx: Ctx) -> set[str]:
+    """当前账号能看到哪几个 Agent 的运行记录。
+
+    `/runs` 只校验了能力 `read`，而运行结论里存的就是各 Agent 的诊断原文——
+    客服可以绕开库龄菜单，直接从这个接口读到库龄结论。所以按"能看哪个资源"
+    收窄：跑它需要 `*:run`，读它的结论需要对应的 `*:read`。
+    """
+    allowed: set[str] = set()
+    for agent, run_perm in AGENT_PERMISSIONS.items():
+        read_perm = run_perm.replace(":run", ":read")
+        if ctx.has_perm(run_perm) or ctx.has_perm(read_perm):
+            allowed.add(agent)
+    return allowed
+
+
+def _ensure_visible(ctx: Ctx, agent: str) -> None:
+    if agent not in _visible_agents(ctx):
+        ctx.require_perm(AGENT_PERMISSIONS.get(agent, "read").replace(":run", ":read"))
+
 
 class RunRequest(BaseModel):
     input: dict[str, Any] = Field(default_factory=dict)
@@ -27,6 +58,10 @@ class RunRequest(BaseModel):
 @router.post("/agents/{agent}/run")
 def run_agent(ctx: Ctx, agent: str, payload: RunRequest) -> dict:
     ctx.require("run_agent")
+    # 能力层只回答"能不能跑 Agent"，具体能跑哪一个由下面这行决定。
+    required = AGENT_PERMISSIONS.get(agent)
+    if required:
+        ctx.require_perm(required)
     runner = AgentRunner(ctx.session, ctx.clock, ctx.settings)
     result = runner.run(
         agent,
@@ -60,7 +95,8 @@ def list_runs(
     limit: int = Query(20, ge=1, le=100),
 ) -> dict:
     ctx.require("read")
-    stmt = select(AgentRun)
+    visible = _visible_agents(ctx)
+    stmt = select(AgentRun).where(AgentRun.agent.in_(visible))
     if agent:
         stmt = stmt.where(AgentRun.agent == agent)
     if status:
@@ -92,12 +128,17 @@ def get_run(ctx: Ctx, run_id: str) -> dict:
     row = ctx.session.execute(select(AgentRun).where(AgentRun.run_id == run_id)).scalar_one_or_none()
     if row is None:
         raise not_found("运行记录", run_id)
+    _ensure_visible(ctx, row.agent)
     return respond(ctx, row.output or {}, degraded=row.degraded, extra={"run_status": row.status})
 
 
 @router.get("/runs/{run_id}/tools")
 def get_run_tools(ctx: Ctx, run_id: str) -> dict:
     ctx.require("read")
+    # 工具轨迹里带着参数与结果摘要，同样按 agent 可见范围收窄
+    run = ctx.session.execute(select(AgentRun).where(AgentRun.run_id == run_id)).scalar_one_or_none()
+    if run is not None:
+        _ensure_visible(ctx, run.agent)
     rows = ctx.session.execute(
         select(ToolCall).where(ToolCall.run_id == run_id).order_by(ToolCall.seq)
     ).scalars().all()

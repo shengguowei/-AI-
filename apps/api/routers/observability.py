@@ -11,11 +11,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 
-from apps.api.deps import Ctx
+from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import (
     ActionLog,
@@ -34,7 +34,9 @@ from core.obs.metrics import summary as metric_summary
 from core.obs.metrics import timeseries as metric_timeseries
 from core.obs.tracer import span_tree
 
-router = APIRouter(tags=["observability"])
+router = APIRouter(
+    tags=["observability"], dependencies=[Depends(require_any("observability:read"))]
+)
 
 
 class AckRequest(BaseModel):

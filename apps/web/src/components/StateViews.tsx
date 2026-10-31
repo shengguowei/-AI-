@@ -58,8 +58,8 @@ function explain(error: unknown): { title: string; hint: string; code: string; d
     const retryAfter = error.details?.retry_after;
     if (error.status === 401 || error.status === 403) {
       return {
-        title: "没有权限执行这个操作",
-        hint: `当前角色 ${localStorage.getItem("wh.role") || "admin"} 不够。用右上角角色切换器换成 operator / approver 再试。`,
+        title: "当前账号没有这个权限",
+        hint: "系统按部门授予权限：本部门之外的数据与操作不在你的范围内。需要临时授权请联系本部门主管或系统管理员。",
         code: error.code,
         detail: error.message,
       };
