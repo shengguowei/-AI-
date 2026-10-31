@@ -43,6 +43,13 @@ COLUMN_PATCHES: list[tuple[str, str, list[tuple[str, str, str]]]] = [
             ("output_revision", "recorded_at", "TIMESTAMP"),
         ],
     ),
+    (
+        "2026.10.31-ticket-priority",
+        "客服工单优先级提列：task_ticket 增加 priority（原先只存在 payload 里，无法在 SQL 侧过滤）",
+        [
+            ("task_ticket", "priority", "VARCHAR(8)"),
+        ],
+    ),
 ]
 
 
@@ -55,6 +62,7 @@ INDEX_PATCHES: list[tuple[str, str]] = [
     ("ix_tool_run", "CREATE INDEX IF NOT EXISTS ix_tool_run ON tool_call (run_id, seq)"),
     ("ix_run_created", "CREATE INDEX IF NOT EXISTS ix_run_created ON agent_run (created_at)"),
     ("ix_span_started", "CREATE INDEX IF NOT EXISTS ix_span_started ON trace_span (started_at)"),
+    ("ix_ticket_type_priority", "CREATE INDEX IF NOT EXISTS ix_ticket_type_priority ON task_ticket (type, priority)"),
 ]
 
 
@@ -123,10 +131,14 @@ def apply_migrations(engine: Engine, session: Session) -> dict[str, Any]:
     if backfilled:
         log.warning("回填墙钟时间 %s 行", backfilled)
 
+    backfilled_priority = _backfill_ticket_priority(session)
+    if backfilled_priority:
+        log.warning("回填工单优先级 %s 行", backfilled_priority)
+
     return {
         "applied": added,
         "skipped": skipped,
-        "backfilled": backfilled,
+        "backfilled": backfilled + backfilled_priority,
         "indexes": created_indexes,
     }
 
@@ -142,6 +154,29 @@ def _ensure_indexes(session: Session) -> list[str]:
         except Exception:  # noqa: BLE001 - 表还不存在/方言不支持时跳过
             session.rollback()
     return created
+
+
+def _backfill_ticket_priority(session: Session) -> int:
+    """老库加列后把 payload 里的优先级搬到列上。
+
+    用 ORM 逐行读而不是 `UPDATE ... json_extract(payload,'$.priority')`：
+    SQLite 的 JSON1 与 MySQL 的 JSON_EXTRACT 写法不同，一条 SQL 只能跑在一个库上，
+    而这个项目两种库都要能启动。行数级别是工单表（个位到千位），逐行可接受。
+
+    非法值（历史脏数据、手改过的 payload）一律落 `normal`，不把脏值搬进索引列——
+    索引列里出现 "高" 这种值之后，按优先级过滤会永远筛不到它。
+    """
+    from core.db.models import TaskTicket
+
+    allowed = {"urgent", "high", "normal", "low"}
+    rows = session.query(TaskTicket).filter(TaskTicket.priority.is_(None)).all()
+    if not rows:
+        return 0
+    for row in rows:
+        value = (row.payload or {}).get("priority")
+        row.priority = value if value in allowed else "normal"
+    session.commit()
+    return len(rows)
 
 
 def _backfill_null_wall_clock(session: Session) -> int:

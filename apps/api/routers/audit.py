@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
-from core.db.models import ActionLog, AgentRun, Approval, ToolCall
+from core.db.models import OPEN_APPROVAL_STATUSES, ActionLog, AgentRun, Approval, ToolCall
 from core.errors import not_found
 
 router = APIRouter(
@@ -135,7 +135,7 @@ def stats(ctx: Ctx) -> dict:
     degraded = ctx.session.execute(select(func.count(AgentRun.id)).where(AgentRun.degraded.is_(True))).scalar_one()
     approvals_total = ctx.session.execute(select(func.count(Approval.id))).scalar_one()
     approvals_pending = ctx.session.execute(
-        select(func.count(Approval.id)).where(Approval.status == "pending")
+        select(func.count(Approval.id)).where(Approval.status.in_(OPEN_APPROVAL_STATUSES))
     ).scalar_one()
     tokens = ctx.session.execute(select(func.coalesce(func.sum(AgentRun.tokens_in + AgentRun.tokens_out), 0))).scalar_one()
     return respond(

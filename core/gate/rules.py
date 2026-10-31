@@ -21,6 +21,11 @@ ROLE_CAPABILITIES: dict[str, set[str]] = {
     "wh_manager": {"read", "run_agent", "draft", "decide", "execute", "audit", "revise_output", "ack_alert"},
     "wh_operator": {"read", "run_agent", "draft", "revise_output", "ack_alert"},
     "pur_buyer": {"read", "run_agent", "draft", "ack_alert"},
+    # 采购主管 / 负责人：两级审批人。能批（decide）与能看审计（audit），
+    # 但不给 execute——执行是仓储落库的动作，采购批完就结束。
+    # 两者能力相同，区别只在审批规则表里的额度档位。
+    "pur_manager": {"read", "run_agent", "draft", "decide", "audit", "revise_output", "ack_alert"},
+    "pur_head": {"read", "run_agent", "draft", "decide", "audit", "revise_output", "ack_alert"},
     "ops_specialist": {"read", "run_agent", "draft", "ack_alert"},
     "cs_agent": {"read", "run_agent", "draft", "ack_alert"},
     # 财务只读：能看资金占用与成本口径，但"看"不等于"改"，不参与任何业务写操作
@@ -37,7 +42,10 @@ ROLE_CAPABILITIES: dict[str, set[str]] = {
 # 管理层（exec）必须在这里：它的职责就是决策，不在列表里会让"待我审批"变成
 # 一个点下去必然 403 的按钮。
 ACTION_TYPE_ROLES = {
-    "purchase_request": {"approver", "admin", "wh_manager", "exec"},
+    # 采购单的三级审批人都在这里：具体轮到谁由 `approval_step.level` 决定，
+    # 这张表只回答"这个角色有没有资格出现在采购审批链上"。
+    # 少写一个角色，那一级就永远没人能批——`sweep_expired` 的超时兜底就是为它准备的。
+    "purchase_request": {"approver", "admin", "wh_manager", "exec", "pur_manager", "pur_head"},
     "transfer_request": {"approver", "admin", "wh_manager", "exec"},
     "disposition": {"approver", "admin", "wh_manager", "exec"},
     "count_task": {"approver", "admin", "wh_manager", "exec"},

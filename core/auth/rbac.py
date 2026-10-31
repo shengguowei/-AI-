@@ -261,6 +261,47 @@ _ROLE_DEFS: list[dict[str, Any]] = [
         ],
     },
     {
+        "code": "pur_manager",
+        "name": "采购主管",
+        "dept": "PUR",
+        "description": "采购部一级审批人：管日常下单额度（5,000 以内终审），可审采购主管级步骤，不接触成本与资金占用。",
+        "perms": [
+            "workbench:view",
+            "profile:view",
+            "inventory:read",
+            "replenishment:read",
+            "purchase:read",
+            "purchase:draft",
+            "purchase:submit",
+            "logistics:read",
+            "approval:read",
+            "approval:decide",
+            "audit:read",
+        ],
+    },
+    {
+        "code": "pur_head",
+        "name": "采购负责人",
+        "dept": "PUR",
+        # 与采购主管的差别只有一个：能批 5,000–20,000 这一段（二级步骤）。
+        # 权限点完全相同，差别写在审批规则表里，不在权限矩阵里——
+        # "能批多大额度"是分级规则，不是资源可见性。
+        "description": "采购部负责人：二级审批（5,000–20,000 段），对部门采购预算负责，可看审批台账与审计。",
+        "perms": [
+            "workbench:view",
+            "profile:view",
+            "inventory:read",
+            "replenishment:read",
+            "purchase:read",
+            "purchase:draft",
+            "purchase:submit",
+            "logistics:read",
+            "approval:read",
+            "approval:decide",
+            "audit:read",
+        ],
+    },
+    {
         "code": "ops_specialist",
         "name": "运营专员",
         "dept": "OPS",

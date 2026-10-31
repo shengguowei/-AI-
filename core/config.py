@@ -21,6 +21,8 @@ BUILTIN_ROLES: tuple[str, ...] = (
     "wh_manager",
     "wh_operator",
     "pur_buyer",
+    "pur_manager",
+    "pur_head",
     "ops_specialist",
     "cs_agent",
     "fin_analyst",

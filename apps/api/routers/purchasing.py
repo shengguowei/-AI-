@@ -23,10 +23,10 @@ from fastapi import APIRouter, Depends, Header, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import (
-    ActionLog,
     Approval,
     Batch,
     InboundOrder,
@@ -36,6 +36,7 @@ from core.db.models import (
 from core.db.sequence import next_code
 from core.domain import snapshot as snapshot_service
 from core.errors import invalid_argument, not_found, rule_violation, state_conflict
+from core.gate import approval as approval_gate
 from core.gate import idempotency as idem
 from core.ids import ulid
 from core.tools import query as query_tools
@@ -94,20 +95,9 @@ def _audit(ctx: Ctx, *, decision: str, biz_no: str, payload: dict) -> None:
 
     采购下单不经过 Agent，也就没有 `action_request`；但它同样必须留痕，
     否则"这张单谁下的、依据是什么"只能靠人记。写 `action_log` 而不是另建表，
-    是为了让审计页只有一个数据源。
+    是为了让审计页只有一个数据源。具体落库在 `apps.api.audit`。
     """
-    ctx.session.add(
-        ActionLog(
-            id=ulid(),
-            log_no=next_code(ctx.session, "action_log", prefix="ALOG", width=6),
-            decision=decision,
-            decision_by=ctx.actor,
-            decision_at=ctx.clock.now(),
-            evidence={"biz_no": biz_no, "payload": payload},
-            trace_id=ctx.trace_id,
-            created_at=ctx.clock.now(),
-        )
-    )
+    audit.record(ctx, decision, {"biz_no": biz_no, "payload": payload})
 
 
 @router.get("/suggestions")
@@ -204,6 +194,25 @@ def orders(
         .all()
     )
     today = ctx.clock.today()
+    # 采购员最关心的不是"我的单存在"，而是"卡在谁那里"。列表一次把审批进度带回来，
+    # 省得为每张单再点一次详情——14 行表格背后的 14 次串行请求很慢，也很容易出错。
+    approval_by_biz: dict[str, Approval] = {}
+    approval_ids = [order.id for order in rows]
+    step_counts: dict[str, int] = {}
+    current_labels: dict[str, str] = {}
+    if approval_ids:
+        for appr in (
+            ctx.session.execute(
+                select(Approval).where(Approval.biz_id.in_(approval_ids)).order_by(Approval.requested_at)
+            )
+            .scalars()
+            .all()
+        ):
+            approval_by_biz[appr.biz_id] = appr
+        for step in approval_gate.steps_of_many(ctx.session, [a.id for a in approval_by_biz.values()]):
+            step_counts[step.approval_id] = step_counts.get(step.approval_id, 0) + 1
+            if step.status == "pending" and step.approval_id not in current_labels:
+                current_labels[step.approval_id] = f"{step.level}|{step.label}"
     items = []
     for order in rows:
         lines = ctx.session.execute(
@@ -213,6 +222,8 @@ def orders(
         amount = sum((Decimal(str(line.unit_cost or 0)) * line.qty_ordered for line in lines), Decimal("0"))
         eta = min((line.expected_arrival_date for line in lines if line.expected_arrival_date), default=None)
         delay_days = max(0, (today - eta).days) if eta and order.status not in ("received", "closed") and eta < today else 0
+        approval = approval_by_biz.get(order.id)
+        marker = current_labels.get(approval.id) if approval else None
         items.append(
             {
                 "po_no": order.po_no,
@@ -231,6 +242,19 @@ def orders(
                 "delay_days": delay_days,
                 "modes": sorted({line.mode for line in lines}),
                 "created_at": order.created_at.isoformat(),
+                "approval": (
+                    {
+                        "approval_no": approval.approval_no,
+                        "status": approval.status,
+                        "level_total": step_counts.get(approval.id, 0),
+                        "current_level": int(marker.split("|")[0]) if marker else None,
+                        "current_label": marker.split("|")[1] if marker else None,
+                        "expires_at": approval.expires_at.isoformat(),
+                    }
+                    if approval
+                    else None
+                ),
+                "approval_no": approval.approval_no if approval else None,
                 "lines": [
                     {
                         "line_id": line.id,
@@ -441,7 +465,22 @@ def submit(ctx: Ctx, po_no: str) -> dict:
     order.status = "pending_approval"
     order.updated_at = ctx.clock.now()
     ctx.session.flush()
-    _audit(ctx, decision="purchase_submitted", biz_no=po_no, payload={"approval_no": approval_no, "amount": f"{amount:.4f}"})
+    # 按金额展开审批级次。0 元以下的单不会有（金额为 0 时 1 级仍生效），
+    # 所以至少有一级——"提交成功但没人需要批"是不该存在的状态。
+    steps = approval_gate.expand_steps(ctx.session, approval, amount, now=ctx.clock.now())
+    current = approval_gate.current_step(steps)
+    _audit(
+        ctx,
+        decision="purchase_submitted",
+        biz_no=po_no,
+        payload={
+            "approval_no": approval_no,
+            "amount": f"{amount:.4f}",
+            "levels": len(steps),
+            "current_level": current.level if current else None,
+            "current_role": current.role if current else None,
+        },
+    )
     return respond(
         ctx,
         {
@@ -451,6 +490,20 @@ def submit(ctx: Ctx, po_no: str) -> dict:
             "approval_id": approval.id,
             "amount": {"amount": f"{amount:.4f}", "currency": order.currency},
             "expires_at": approval.expires_at.isoformat(),
-            "next": "等待有审批权的角色在 审批与审计 页处理",
+            "steps": [
+                {
+                    "level": step.level,
+                    "role": step.role,
+                    "label": step.label,
+                    "status": step.status,
+                }
+                for step in steps
+            ],
+            "current_level": current.level if current else None,
+            "next": (
+                f"等待第 {current.level} 级（{current.label}）审批"
+                if current
+                else "无需审批"
+            ),
         },
     )

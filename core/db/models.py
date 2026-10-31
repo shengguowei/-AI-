@@ -320,6 +320,17 @@ class QcTask(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+# 审批单「还在等人处理」的状态集合。
+#
+# `partially_approved`（部分通过）必须算进来：三级单批到第二级时，它既不是
+# pending 也不是终态。所有按 `status == "pending"` 统计待办的地方都会漏掉它，
+# 于是单据还在、审批链还在等人，却从每个人的待办列表里消失了——最典型的"卡单"。
+#
+# 放在模型这一层，是因为它描述的是 schema 里的状态语义，不是某个业务流程的局部约定；
+# 统计、告警、工作台、审计各用各的查询，但必须认同同一份状态集合。
+OPEN_APPROVAL_STATUSES: tuple[str, ...] = ("pending", "partially_approved")
+
+
 class Approval(Base):
     __tablename__ = "approval"
     __table_args__ = (
@@ -341,6 +352,57 @@ class Approval(Base):
     currency: Mapped[str | None] = mapped_column(String(3))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     snapshot_version: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ApprovalRule(Base):
+    """审批规则：某类单据「从多少金额起」需要哪一级、由谁来批。
+
+    `min_amount` 是**阈值**而不是区间上界：1 级永远生效（阈值 0），2 级从 5,000 起生效，
+    3 级从 20,000 起生效。所以 6,000 的单会依次落 2 级、25,000 的单落 3 级——
+    金额越大签字越多，这条链是"累加"而不是"分流"。
+
+    为什么不做成「区间 → 角色链」的 JSON 配置：区间配置在边界上必然出现
+    「5,000 落在哪一段」的歧义（闭区间还是开区间），而阈值只有一个比较方向，
+    不会出现"刚好 5,000 谁都管不着"的空档。
+    """
+
+    __tablename__ = "approval_rule"
+    __table_args__ = (UniqueConstraint("biz_type", "level", name="uk_rule_biz_level"),)
+    id: Mapped[str] = _id()
+    biz_type: Mapped[str] = mapped_column(String(32))
+    level: Mapped[int] = mapped_column(Integer)
+    role: Mapped[str] = mapped_column(String(32))
+    label: Mapped[str] = mapped_column(String(32))
+    min_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ApprovalStep(Base):
+    """审批单的一级。一张单有几级，取决于提交时的金额与规则表。
+
+    单独建表而不是把步骤塞进 `approval.payload`：每一级都要独立记录
+    「谁、什么时候、批还是驳、说了什么」，这些是审计要素，必须能按级查、
+    能加唯一键（同一张单同一级只能有一条）。塞进 JSON 之后，这些约束都做不了。
+    """
+
+    __tablename__ = "approval_step"
+    __table_args__ = (
+        UniqueConstraint("approval_id", "level", name="uk_step_approval_level"),
+        Index("ix_step_approval_status", "approval_id", "status"),
+    )
+    id: Mapped[str] = _id()
+    approval_id: Mapped[str] = mapped_column(String(32))
+    level: Mapped[int] = mapped_column(Integer)
+    role: Mapped[str] = mapped_column(String(32))
+    label: Mapped[str] = mapped_column(String(32))
+    # pending / approved / rejected / skipped（驳回后其余级置 skipped，不是删除：
+    # 删掉就看不出"这张单本来要三级"，事后无法复盘审批链是否配得过长）
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    decided_by: Mapped[str | None] = mapped_column(String(64))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -507,6 +569,10 @@ class PolicyChunk(Base):
 
 class TaskTicket(Base):
     __tablename__ = "task_ticket"
+    # 列表默认「按类型 + 优先级」筛、按创建时间倒序。优先级原先只存在 payload JSON 里，
+    # 只能取回内存再过滤——`limit=10` 会先截断再过滤，返回条数少于 10 却不报错，
+    # 这种"看着正常其实漏数据"的问题最难被发现。提列后过滤交给数据库。
+    __table_args__ = (Index("ix_ticket_type_priority", "type", "priority"),)
     id: Mapped[str] = _id()
     ticket_no: Mapped[str] = mapped_column(String(48), unique=True)
     type: Mapped[str] = mapped_column(String(24))
@@ -516,6 +582,10 @@ class TaskTicket(Base):
     discrepancy_id: Mapped[str | None] = mapped_column(String(32))
     payload: Mapped[Any] = mapped_column(JSONType, default=dict)
     status: Mapped[str] = mapped_column(String(16), default="open")
+    # 与 payload.priority 双写：payload 是历史口径（老数据、Agent 读取），
+    # 列是查询口径。允许 NULL 是为了让「老库 ALTER 加列」和「新库 create_all」
+    # 得到同样的可空性，否则 fresh 库是 NOT NULL、迁移库是 NULL，同一份代码两种行为。
+    priority: Mapped[str | None] = mapped_column(String(8), default="normal")
     assignee: Mapped[str | None] = mapped_column(String(64))
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

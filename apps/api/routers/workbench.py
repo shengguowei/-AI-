@@ -12,6 +12,7 @@ from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.auth import rbac
 from core.db.models import (
+    OPEN_APPROVAL_STATUSES,
     ActionLog,
     Approval,
     AppUser,
@@ -137,7 +138,7 @@ def overview(ctx: Ctx) -> dict:
         )
 
     pending_approvals = ctx.session.execute(
-        select(func.count(Approval.id)).where(Approval.status == "pending")
+        select(func.count(Approval.id)).where(Approval.status.in_(OPEN_APPROVAL_STATUSES))
     ).scalar_one()
     sku_count = ctx.session.execute(
         select(func.count(func.distinct(InventorySnapshotLine.sku + "|" + InventorySnapshotLine.warehouse_code)))
@@ -188,7 +189,7 @@ def _dept_metrics(ctx: Ctx) -> dict[str, dict]:
     red = [item for item in risks if item["level"] == "red"]
     yellow = [item for item in risks if item["level"] == "yellow"]
 
-    pending_approvals = _scalar(session, select(func.count(Approval.id)).where(Approval.status == "pending"))
+    pending_approvals = _scalar(session, select(func.count(Approval.id)).where(Approval.status.in_(OPEN_APPROVAL_STATUSES)))
     pending_returns = _scalar(
         session, select(func.count(ReturnCase.id)).where(ReturnCase.qc_status.in_(["pending", "in_progress"]))
     )
@@ -270,7 +271,7 @@ def _dept_metrics(ctx: Ctx) -> dict[str, dict]:
     pending_amount = sum(
         (
             Decimal(str(row.amount or 0))
-            for row in session.execute(select(Approval).where(Approval.status == "pending", Approval.amount.is_not(None)))
+            for row in session.execute(select(Approval).where(Approval.status.in_(OPEN_APPROVAL_STATUSES), Approval.amount.is_not(None)))
             .scalars()
             .all()
         ),
@@ -330,7 +331,7 @@ def _dept_metrics(ctx: Ctx) -> dict[str, dict]:
                 m("pending_amount", "待批金额", float(pending_amount), "USD", "warn" if pending_amount else "normal"),
             ],
             "todo": _scalar(
-                session, select(func.count(Approval.id)).where(Approval.status == "pending", Approval.amount.is_not(None))
+                session, select(func.count(Approval.id)).where(Approval.status.in_(OPEN_APPROVAL_STATUSES), Approval.amount.is_not(None))
             ),
             "target": "p15",
         },

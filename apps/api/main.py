@@ -96,6 +96,28 @@ def bootstrap() -> None:
         log.info("空库已自动装载演示数据集 sku_a_v1 + sku_b_v1")
 
     _seed_identity()
+    _seed_approval_rules()
+
+
+def _seed_approval_rules() -> None:
+    """补种审批链规则（金额档位 → 审批角色）。
+
+    与身份数据同一个理由：规则是**配置**，不是业务数据。业务数据只在空库装载，
+    配置必须每次启动核对——老库升级上来时 `approval_rule` 是空的，
+    此时提交采购单会走到代码里的兜底规则（也能跑），但页面上"审批链配置"
+    就是一片空白，管理员既看不见也改不了。
+
+    只补缺、不覆盖：管理员把 2 级阈值从 5,000 调到 8,000 之后，重启不能变回去。
+    """
+    from datetime import UTC, datetime
+
+    from core.gate import approval as approval_gate
+
+    with get_session() as session:
+        added = approval_gate.seed_rules(session, now=datetime.now(UTC))
+        session.commit()
+    if added:
+        log.info("审批链规则已补种：+%s 级", added)
 
 
 def _seed_identity() -> None:

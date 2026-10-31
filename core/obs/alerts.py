@@ -161,11 +161,11 @@ def to_dict(alert: AlertEvent) -> dict[str, Any]:
 
 def scan_overdue_approvals(session: Session, *, now: datetime | None = None) -> int:
     """审批超期巡检：由 /observability/alerts/scan 触发，也可挂定时任务。"""
-    from core.db.models import Approval
+    from core.db.models import OPEN_APPROVAL_STATUSES, Approval
 
     moment = now or datetime.now(UTC)
     rows = session.execute(
-        select(Approval).where(Approval.status == "pending", Approval.expires_at < moment)
+        select(Approval).where(Approval.status.in_(OPEN_APPROVAL_STATUSES), Approval.expires_at < moment)
     ).scalars().all()
     created = 0
     for row in rows:

@@ -154,7 +154,9 @@ class ActionService:
                 role=role,
                 biz_type=approval.biz_type,
             )
-        approval = approval_gate.decide(self.session, approval_id, decision, actor=actor, reason=reason, now=self.clock.now())
+        approval = approval_gate.decide(
+            self.session, approval_id, decision, actor=actor, reason=reason, now=self.clock.now(), role=role
+        )
         action = self.session.get(ActionRequest, approval.biz_id)
         if action is not None:
             action.status = "approved" if approval.status == "approved" else "rejected"
@@ -164,7 +166,14 @@ class ActionService:
             # 不在这里推进，采购单会永远停在 pending_approval——审批通过了，
             # 但采购、物流、财务三方都看不到"可以发货/可以结算"的信号。
             order = self.session.get(InboundOrder, approval.biz_id)
-            if order is not None and order.status == "pending_approval":
+            # 分级审批只批完一部分时**不能**推进：`partially_approved` 意味着
+            # 还有人在等上一级签字，此时把采购单置成 approved，采购就能发货了，
+            # 等于用一半的审批换整单的放行。所以只认终态。
+            if (
+                order is not None
+                and order.status == "pending_approval"
+                and approval.status in ("approved", "rejected")
+            ):
                 order.status = "approved" if approval.status == "approved" else "rejected"
                 order.updated_at = self.clock.now()
                 self.session.flush()
@@ -175,15 +184,26 @@ class ActionService:
             run_id=action.run_id if action else None,
             suggestion=action.payload if action else None,
             snapshot_version=approval.snapshot_version,
-            decision="approved" if approval.status == "approved" else "rejected",
+            # 部分通过不是"通过"，也不是"驳回"。落成 approved 会让审计看起来像
+            # 整单放行了；落成 rejected 又像是被否了。必须如实记 partially_approved。
+            decision=approval.status if approval.status in ("approved", "partially_approved") else "rejected",
             actor=actor,
         )
+        steps = approval_gate.steps_of(self.session, approval.id)
+        current = approval_gate.current_step(steps)
         return {
             "approval_id": approval.id,
             "approval_no": approval.approval_no,
             "status": approval.status,
             "action_id": approval.biz_id,
             "decided_by": approval.decided_by,
+            "current_level": current.level if current else None,
+            "current_role": current.role if current else None,
+            "current_label": current.label if current else None,
+            "steps": [
+                {"level": step.level, "role": step.role, "label": step.label, "status": step.status}
+                for step in steps
+            ],
         }
 
     # ------------------------------------------------------------------

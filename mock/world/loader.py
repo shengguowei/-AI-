@@ -22,6 +22,7 @@ from core.db.models import (
     AgentRun,
     AlertEvent,
     Approval,
+    ApprovalStep,
     Batch,
     BatchSegment,
     DiscrepancyCase,
@@ -72,6 +73,10 @@ WIPE_ORDER = [
     ActionLog,
     ActionRequest,
     Approval,
+    # 审批级次必须跟着审批单一起清：留着会变成指向已删除审批单的孤儿行，
+    # 而 `current_step()` 是按 approval_id 查的，孤儿行不影响判断，只脏数据。
+    # 但要注意**顺序**：先级次后主单（外键在 MySQL 下是真实的）。
+    ApprovalStep,
     IdempotencyKey,
     AgentRun,
     DiscrepancyHypothesis,

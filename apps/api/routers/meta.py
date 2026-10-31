@@ -22,7 +22,7 @@ DICTIONARIES = {
     "ledger_event_type": ["receipt", "issue", "transfer_in", "transfer_out", "return_in", "adj_increase", "adj_decrease", "freeze", "unfreeze"],
     "batch_quality_status": ["good", "damaged", "pending_qc", "scrapped"],
     "sellable_status": ["available", "reserved", "frozen", "unsellable"],
-    "approval_status": ["pending", "approved", "rejected", "expired"],
+    "approval_status": ["pending", "partially_approved", "approved", "rejected", "expired"],
     "action_status": ["draft", "pending", "approved", "executed", "rejected", "expired", "failed"],
     "action_type": ["purchase_request", "transfer_request", "disposition", "count_task", "review_ticket", "write_back_sellable"],
     "grading": ["sellable", "refurbish", "liquidate", "scrap"],

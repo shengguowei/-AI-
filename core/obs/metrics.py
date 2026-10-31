@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from core.db.models import (
+    OPEN_APPROVAL_STATUSES,
     ActionLog,
     AgentRun,
     AlertEvent,
@@ -136,10 +137,10 @@ def summary(session: Session, window_minutes: int = 60) -> dict[str, Any]:
     )[:5]
 
     pending = session.execute(
-        select(func.count(Approval.id)).where(Approval.status == "pending")
+        select(func.count(Approval.id)).where(Approval.status.in_(OPEN_APPROVAL_STATUSES))
     ).scalar_one()
     overdue = session.execute(
-        select(func.count(Approval.id)).where(Approval.status == "pending", Approval.expires_at < now)
+        select(func.count(Approval.id)).where(Approval.status.in_(OPEN_APPROVAL_STATUSES), Approval.expires_at < now)
     ).scalar_one()
     approved = session.execute(
         select(func.count(Approval.id)).where(Approval.status == "approved", Approval.decided_at >= since)
@@ -240,7 +241,7 @@ def _saturation(session: Session) -> dict[str, Any]:
         select(func.count(AlertEvent.id)).where(AlertEvent.status == "open")
     ).scalar_one()
     pending = session.execute(
-        select(func.count(Approval.id)).where(Approval.status == "pending")
+        select(func.count(Approval.id)).where(Approval.status.in_(OPEN_APPROVAL_STATUSES))
     ).scalar_one()
     queued = session.execute(
         select(func.count(AgentRun.id)).where(AgentRun.status.in_(("queued", "running")))

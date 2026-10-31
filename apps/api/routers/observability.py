@@ -18,6 +18,7 @@ from sqlalchemy import func, select, text
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import (
+    OPEN_APPROVAL_STATUSES,
     ActionLog,
     ActionRequest,
     AgentRun,
@@ -307,7 +308,7 @@ def health_ready(ctx: Ctx) -> dict:
         add("disk", False, f"{type(exc).__name__}: {exc}")
 
     pending = ctx.session.execute(
-        select(func.count(Approval.id)).where(Approval.status == "pending")
+        select(func.count(Approval.id)).where(Approval.status.in_(OPEN_APPROVAL_STATUSES))
     ).scalar_one()
     add(
         "approval_backlog",

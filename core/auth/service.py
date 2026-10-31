@@ -63,6 +63,10 @@ DEMO_USERS: list[dict[str, str]] = [
     {"username": "liuyang", "display_name": "刘洋", "dept": "WH", "role": "wh_manager", "email": "liuyang@demo.local"},
     {"username": "wangfang", "display_name": "王芳", "dept": "WH", "role": "wh_operator", "email": "wangfang@demo.local"},
     {"username": "chenhao", "display_name": "陈浩", "dept": "PUR", "role": "pur_buyer", "email": "chenhao@demo.local"},
+    # 采购三级审批链的两个中间签字人。没有这两个账号，分级审批在演示时
+    # 只能由 admin 代批——那正好绕过了这套机制想证明的东西。
+    {"username": "linna", "display_name": "李娜", "dept": "PUR", "role": "pur_manager", "email": "linna@demo.local"},
+    {"username": "zhengkai", "display_name": "郑凯", "dept": "PUR", "role": "pur_head", "email": "zhengkai@demo.local"},
     {"username": "zhaomin", "display_name": "赵敏", "dept": "OPS", "role": "ops_specialist", "email": "zhaomin@demo.local"},
     {"username": "sunli", "display_name": "孙丽", "dept": "CS", "role": "cs_agent", "email": "sunli@demo.local"},
     {"username": "zhouqiang", "display_name": "周强", "dept": "FIN", "role": "fin_analyst", "email": "zhouqiang@demo.local"},
