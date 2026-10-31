@@ -1,0 +1,280 @@
+{
+  "name": "sku_c_v1",
+  "version": "1.0",
+  "seed": 42,
+  "clock_start": "2026-10-04T08:00:00Z",
+  "description": "畅销断货：可售 160 / 日销 42，覆盖不到 4 天；在途 500 件但要 10 天后才可售",
+  "warehouses": [
+    {
+      "code": "WH-A",
+      "name": "美西主仓 A",
+      "region": "US-WEST",
+      "timezone": "America/Los_Angeles",
+      "is_primary": true
+    },
+    {
+      "code": "WH-B",
+      "name": "美东备仓 B",
+      "region": "US-EAST",
+      "timezone": "America/New_York",
+      "is_primary": false
+    }
+  ],
+  "products": [
+    {
+      "sku": "SKU-C",
+      "asin": "B0TEST0003",
+      "msku": "MSKU-C-01",
+      "marketplace": "US",
+      "warehouse_code": "WH-A",
+      "title_cn": "折叠露营桌 120cm（畅销断货型）",
+      "unit": "EA",
+      "pack_qty": 1,
+      "box_qty": 20,
+      "variant_group": "camping-table",
+      "status": "active"
+    }
+  ],
+  "suppliers": [
+    {
+      "code": "SUP-C",
+      "name": "宁波户外用品制造有限公司",
+      "country": "CN",
+      "currency": "USD",
+      "leadtime_days_mean": 28,
+      "leadtime_days_p90": 35,
+      "on_time_rate": 0.91,
+      "moq": 1000
+    }
+  ],
+  "supplier_leadtimes": [
+    {
+      "supplier_code": "SUP-C",
+      "sku": "SKU-C",
+      "mean_days": 28,
+      "p90_days": 35,
+      "source": "history",
+      "effective_from": "2026-02-01"
+    }
+  ],
+  "batches": [
+    {
+      "batch_no": "B-C0801",
+      "sku": "SKU-C",
+      "warehouse_code": "WH-A",
+      "first_received_at": "2026-08-12T02:00:00Z",
+      "qty_received": 90,
+      "unit_cost": 41.5,
+      "bin_code": "A-05-01",
+      "quality_status": "good",
+      "segments": [
+        {
+          "status": "available",
+          "qty": 90
+        }
+      ]
+    },
+    {
+      "batch_no": "B-C0902",
+      "sku": "SKU-C",
+      "warehouse_code": "WH-A",
+      "first_received_at": "2026-09-20T02:00:00Z",
+      "qty_received": 90,
+      "unit_cost": 41.5,
+      "bin_code": "A-05-02",
+      "quality_status": "good",
+      "segments": [
+        {
+          "status": "available",
+          "qty": 70
+        },
+        {
+          "status": "reserved",
+          "qty": 20,
+          "ref": "RSV-2007"
+        }
+      ]
+    }
+  ],
+  "inbound_orders": [
+    {
+      "po_no": "PO-2026-0908",
+      "supplier_code": "SUP-C",
+      "warehouse_code": "WH-A",
+      "status": "shipped",
+      "currency": "USD",
+      "lines": [
+        {
+          "sku": "SKU-C",
+          "qty_ordered": 500,
+          "qty_shipped": 500,
+          "unit_cost": 41.5,
+          "expected_arrival_date": "2026-10-12",
+          "expected_sellable_date": "2026-10-14",
+          "mode": "sea",
+          "status": "in_transit"
+        }
+      ]
+    }
+  ],
+  "sales": {
+    "sku": "SKU-C",
+    "warehouse_code": "WH-A",
+    "days": 30,
+    "qty_per_day": 42,
+    "trend": 0.008,
+    "noise": 0.15,
+    "weekend_dip": 0.2
+  },
+  "promotion_plans": [],
+  "return_cases": [
+    {
+      "rma_no": "RMA-2026-0201",
+      "order_no": "ORD-2026-5502",
+      "sku": "SKU-C",
+      "warehouse_code": "WH-A",
+      "batch_no": "B-C0902",
+      "returned_at": "2026-10-01T03:00:00Z",
+      "received_at": "2026-10-02T09:00:00Z",
+      "refund_status": "done",
+      "physical_status": "received",
+      "qc_status": "pending",
+      "qty": 3,
+      "reason_code": "SIZE_MISMATCH",
+      "reason_text_masked": "买家反馈桌面比详情页窄 5cm，包装完整（联系方式已脱敏）",
+      "image_score": 0.71
+    }
+  ],
+  "ledger": [
+    {
+      "days_ago": 12,
+      "batch_no": "B-C0902",
+      "event_type": "receipt",
+      "qty_delta": 90,
+      "ref_type": "po",
+      "ref_no": "PO-2026-0901"
+    },
+    {
+      "days_ago": 11,
+      "batch_no": "B-C0902",
+      "event_type": "issue",
+      "qty_delta": -18,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-5410"
+    },
+    {
+      "days_ago": 9,
+      "batch_no": "B-C0902",
+      "event_type": "issue",
+      "qty_delta": -22,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-5433"
+    },
+    {
+      "days_ago": 7,
+      "batch_no": "B-C0902",
+      "event_type": "issue",
+      "qty_delta": -19,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-5461"
+    },
+    {
+      "days_ago": 5,
+      "batch_no": "B-C0902",
+      "event_type": "reserve",
+      "qty_delta": 20,
+      "ref_type": "reservation",
+      "ref_no": "RSV-2007"
+    },
+    {
+      "days_ago": 3,
+      "batch_no": "B-C0801",
+      "event_type": "issue",
+      "qty_delta": -21,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-5488"
+    },
+    {
+      "days_ago": 1,
+      "batch_no": "B-C0801",
+      "event_type": "issue",
+      "qty_delta": -17,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-5501"
+    }
+  ],
+  "operation_logs": [
+    {
+      "days_ago": 9,
+      "batch_no": "B-C0902",
+      "bin_code": "A-05-02",
+      "action": "pick",
+      "qty": 22,
+      "operator": "op_311",
+      "scanned": true
+    },
+    {
+      "days_ago": 7,
+      "batch_no": "B-C0902",
+      "bin_code": "A-05-02",
+      "action": "pick",
+      "qty": 19,
+      "operator": "op_312",
+      "scanned": true
+    },
+    {
+      "days_ago": 5,
+      "batch_no": "B-C0902",
+      "bin_code": "A-05-02",
+      "action": "reserve",
+      "qty": 20,
+      "operator": "op_311",
+      "scanned": true
+    },
+    {
+      "days_ago": 3,
+      "batch_no": "B-C0801",
+      "bin_code": "A-05-01",
+      "action": "pick",
+      "qty": 21,
+      "operator": "op_313",
+      "scanned": false
+    },
+    {
+      "days_ago": 1,
+      "batch_no": "B-C0801",
+      "bin_code": "A-05-01",
+      "action": "pick",
+      "qty": 17,
+      "operator": "op_312",
+      "scanned": true
+    }
+  ],
+  "sync_logs": [
+    {
+      "days_ago": 12,
+      "system": "oms",
+      "ref_no": "PO-2026-0901",
+      "direction": "inbound",
+      "status": "acked",
+      "detail": "收货回执已同步"
+    },
+    {
+      "days_ago": 3,
+      "system": "oms",
+      "ref_no": "ORD-2026-5488",
+      "direction": "outbound",
+      "status": "acked",
+      "detail": "出库完成"
+    },
+    {
+      "days_ago": 1,
+      "system": "wms",
+      "ref_no": "ORD-2026-5501",
+      "direction": "outbound",
+      "status": "acked",
+      "detail": "出库完成"
+    }
+  ],
+  "count_event": null
+}

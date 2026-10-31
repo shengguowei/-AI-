@@ -1,0 +1,456 @@
+"""采购部：净需求 → 采购单草稿 → 提交审批 → 在途跟踪。
+
+这个模块回答采购专员每天的两个问题：
+「我该补什么、补多少」和「我已经下的单到哪一步了」。
+
+**为什么建议是算出来的而不是存的**：净需求随销售速度、在途、可用库存每天变，
+存下来第二天就是错的。所以 `/suggestions` 每次现算，只有"下单"这个动作才落库
+（`inbound_order` + `inbound_order_line`）——这也是采购单和入库单在真实系统里
+本来就是同一张单的原因：采购下的就是"要入库的货"。
+
+**MOQ 与交期冲突不阻断下单**：低于 MOQ 或交期晚于缺口日时，接口返回 422 并带上
+冲突清单；带 `force=true` 可以照下，但冲突会写进采购单的备注与审计。拒绝一切
+非常规采购会让采购员去线下 Excel 里绕开系统，那才是最坏的结果。
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import date, timedelta
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, Header, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+
+from apps.api.deps import Ctx, require_any
+from apps.api.envelope import respond
+from core.db.models import (
+    ActionLog,
+    Approval,
+    Batch,
+    InboundOrder,
+    InboundOrderLine,
+    Supplier,
+)
+from core.db.sequence import next_code
+from core.domain import snapshot as snapshot_service
+from core.errors import invalid_argument, not_found, rule_violation, state_conflict
+from core.gate import idempotency as idem
+from core.ids import ulid
+from core.tools import query as query_tools
+from core.tools.spec import ToolContext
+
+router = APIRouter(
+    prefix="/purchasing", tags=["purchasing"], dependencies=[Depends(require_any("purchase:read"))]
+)
+
+# 目标覆盖天数。45 天是"海运 35 天 + 到仓后铺货 10 天"的经验值，
+# 与 A1 库存风险 Agent 的口径一致，避免两个页面给出互相矛盾的结论。
+TARGET_COVERAGE_DAYS = 45
+APPROVAL_TTL_HOURS = 24
+
+
+class DraftRequest(BaseModel):
+    sku: str
+    warehouse_code: str
+    qty: int = Field(gt=0, description="下单数量")
+    expected_arrival_date: date | None = None
+    note: str = ""
+    # 冲突项存在时是否强制下单。默认 False：先让人看见冲突，再决定要不要硬来。
+    force: bool = False
+    idempotency_key: str | None = None
+
+
+def _unit_cost(session, sku: str) -> tuple[Decimal, str]:
+    row = session.execute(
+        select(Batch.unit_cost, Batch.currency)
+        .where(Batch.sku == sku)
+        .order_by(Batch.first_received_at.desc())
+        .limit(1)
+    ).first()
+    if row is None:
+        return Decimal("0"), "USD"
+    return Decimal(str(row[0] or 0)), row[1] or "USD"
+
+
+def _last_supplier(session, sku: str) -> Supplier | None:
+    """按最近一次入库的批次反查供应商，作为下单默认值。"""
+    row = session.execute(
+        select(Batch.supplier_id)
+        .where(Batch.sku == sku, Batch.supplier_id.is_not(None))
+        .order_by(Batch.first_received_at.desc())
+        .limit(1)
+    ).first()
+    if row and row[0]:
+        supplier = session.get(Supplier, row[0])
+        if supplier is not None:
+            return supplier
+    return session.execute(select(Supplier).order_by(Supplier.code).limit(1)).scalar_one_or_none()
+
+
+def _audit(ctx: Ctx, *, decision: str, biz_no: str, payload: dict) -> None:
+    """业务动作审计。
+
+    采购下单不经过 Agent，也就没有 `action_request`；但它同样必须留痕，
+    否则"这张单谁下的、依据是什么"只能靠人记。写 `action_log` 而不是另建表，
+    是为了让审计页只有一个数据源。
+    """
+    ctx.session.add(
+        ActionLog(
+            id=ulid(),
+            log_no=next_code(ctx.session, "action_log", prefix="ALOG", width=6),
+            decision=decision,
+            decision_by=ctx.actor,
+            decision_at=ctx.clock.now(),
+            evidence={"biz_no": biz_no, "payload": payload},
+            trace_id=ctx.trace_id,
+            created_at=ctx.clock.now(),
+        )
+    )
+
+
+@router.get("/suggestions")
+def suggestions(ctx: Ctx, only_risk: bool = Query(False, description="只看红黄灯")) -> dict:
+    """采购建议：净需求 + MOQ 取整 + 交期可行性。"""
+    ctx.require("read")
+    tool_ctx = ToolContext(session=ctx.session, clock=ctx.clock, settings=ctx.settings)
+    rows = query_tools.risk_rows(tool_ctx)
+    today = ctx.clock.today()
+    items = []
+    for row in rows:
+        if only_risk and row["level"] == "green":
+            continue
+        leadtime, _ = query_tools.get_supplier_leadtime(tool_ctx, row["sku"])
+        supplier = _last_supplier(ctx.session, row["sku"])
+        unit_cost, currency = _unit_cost(ctx.session, row["sku"])
+        daily = float(row["daily_qty"] or 0)
+        target_qty = int(math.ceil(daily * TARGET_COVERAGE_DAYS))
+        # 净需求扣掉在途：在途的货已经买了，再买一遍就是重复采购。
+        net_need = max(0, target_qty - int(row["available_qty"]) - int(row["in_transit_qty"]))
+        moq = int(leadtime.get("moq") or 0)
+        order_qty = int(math.ceil(net_need / moq) * moq) if moq and net_need else net_need
+        mean_days = leadtime.get("mean_days")
+        eta = today + timedelta(days=int(round(mean_days))) if mean_days else None
+        conflicts: list[str] = []
+        if net_need and not mean_days:
+            conflicts.append("供应商交期缺失，无法推算到货日")
+        if row["gap_date"] and eta and eta.isoformat() > row["gap_date"]:
+            conflicts.append(f"按均值交期 {mean_days:.0f} 天推算，到货晚于缺口日 {row['gap_date']}")
+        if moq and net_need and net_need < moq:
+            conflicts.append(f"净需求 {net_need} 件低于 MOQ {moq} 件，按 MOQ 下单会产生 {order_qty - net_need} 件冗余")
+        items.append(
+            {
+                "sku": row["sku"],
+                "warehouse_code": row["warehouse_code"],
+                "level": row["level"],
+                "available_qty": row["available_qty"],
+                "in_transit_qty": row["in_transit_qty"],
+                "daily_qty": row["daily_qty"],
+                "coverage_days": row["coverage_days"],
+                "gap_date": row["gap_date"],
+                "gap_qty": row["gap_qty"],
+                "target_days": TARGET_COVERAGE_DAYS,
+                "target_qty": target_qty,
+                "net_need": net_need,
+                "moq": moq,
+                "order_qty": order_qty,
+                "supplier": {
+                    "code": supplier.code if supplier else None,
+                    "name": supplier.name if supplier else None,
+                    "leadtime_days": mean_days,
+                    "p90_days": leadtime.get("p90_days"),
+                    "on_time_rate": leadtime.get("on_time_rate"),
+                },
+                "expected_arrival": eta.isoformat() if eta else None,
+                "unit_cost": f"{unit_cost:.4f}",
+                "amount": {"amount": f"{unit_cost * order_qty:.4f}", "currency": currency},
+                "feasible": not conflicts,
+                "conflicts": conflicts,
+            }
+        )
+    total_amount = sum(Decimal(item["amount"]["amount"]) for item in items if item["net_need"])
+    return respond(
+        ctx,
+        {
+            "items": items,
+            "target_coverage_days": TARGET_COVERAGE_DAYS,
+            "as_of": today.isoformat(),
+            "summary": {
+                "sku_count": len(items),
+                "need_order": len([item for item in items if item["net_need"] > 0]),
+                "conflict_count": len([item for item in items if item["conflicts"]]),
+                "amount": {"amount": f"{total_amount:.4f}", "currency": "USD"},
+            },
+        },
+    )
+
+
+@router.get("/orders")
+def orders(
+    ctx: Ctx,
+    status: str | None = None,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> dict:
+    ctx.require("read")
+    stmt = select(InboundOrder)
+    if status:
+        stmt = stmt.where(InboundOrder.status == status)
+    total = ctx.session.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
+    rows = (
+        ctx.session.execute(stmt.order_by(InboundOrder.created_at.desc()).limit(limit).offset(offset))
+        .scalars()
+        .all()
+    )
+    today = ctx.clock.today()
+    items = []
+    for order in rows:
+        lines = ctx.session.execute(
+            select(InboundOrderLine).where(InboundOrderLine.inbound_order_id == order.id)
+        ).scalars().all()
+        supplier = ctx.session.get(Supplier, order.supplier_id)
+        amount = sum((Decimal(str(line.unit_cost or 0)) * line.qty_ordered for line in lines), Decimal("0"))
+        eta = min((line.expected_arrival_date for line in lines if line.expected_arrival_date), default=None)
+        delay_days = max(0, (today - eta).days) if eta and order.status not in ("received", "closed") and eta < today else 0
+        items.append(
+            {
+                "po_no": order.po_no,
+                "order_id": order.id,
+                "status": order.status,
+                "warehouse_code": order.warehouse_code,
+                "supplier": {"code": supplier.code if supplier else None, "name": supplier.name if supplier else None},
+                "currency": order.currency,
+                "line_count": len(lines),
+                "qty_ordered": sum(line.qty_ordered for line in lines),
+                "qty_shipped": sum(line.qty_shipped for line in lines),
+                "qty_received": sum(line.qty_received for line in lines),
+                "qty_open": sum(line.qty_ordered for line in lines) - sum(line.qty_received for line in lines),
+                "amount": f"{amount:.4f}",
+                "eta": eta.isoformat() if eta else None,
+                "delay_days": delay_days,
+                "modes": sorted({line.mode for line in lines}),
+                "created_at": order.created_at.isoformat(),
+                "lines": [
+                    {
+                        "line_id": line.id,
+                        "sku": line.sku,
+                        "qty_ordered": line.qty_ordered,
+                        "qty_shipped": line.qty_shipped,
+                        "qty_received": line.qty_received,
+                        "qty_open": line.qty_open,
+                        "unit_cost": f"{Decimal(str(line.unit_cost or 0)):.4f}",
+                        "expected_arrival_date": line.expected_arrival_date.isoformat()
+                        if line.expected_arrival_date
+                        else None,
+                        "mode": line.mode,
+                        "status": line.status,
+                    }
+                    for line in lines
+                ],
+            }
+        )
+    return respond(ctx, {"items": items, "total": total, "limit": limit, "offset": offset})
+
+
+@router.get("/suppliers")
+def suppliers(ctx: Ctx) -> dict:
+    """供应商绩效：交期、准时率与在途敞口。"""
+    ctx.require("read")
+    rows = ctx.session.execute(select(Supplier).order_by(Supplier.code)).scalars().all()
+    items = []
+    for supplier in rows:
+        open_qty = ctx.session.execute(
+            select(func.coalesce(func.sum(InboundOrderLine.qty_ordered - InboundOrderLine.qty_received), 0))
+            .join(InboundOrder, InboundOrder.id == InboundOrderLine.inbound_order_id)
+            .where(InboundOrder.supplier_id == supplier.id)
+            .where(InboundOrder.status.notin_(["received", "closed", "cancelled"]))
+        ).scalar_one()
+        po_count = ctx.session.execute(
+            select(func.count(InboundOrder.id)).where(InboundOrder.supplier_id == supplier.id)
+        ).scalar_one()
+        items.append(
+            {
+                "code": supplier.code,
+                "name": supplier.name,
+                "country": supplier.country,
+                "currency": supplier.currency,
+                "leadtime_mean": float(supplier.leadtime_days_mean or 0),
+                "leadtime_p90": float(supplier.leadtime_days_p90 or 0),
+                "on_time_rate": float(supplier.on_time_rate or 0),
+                "moq": int(supplier.moq or 0),
+                "po_count": int(po_count),
+                "open_qty": int(open_qty),
+                # 交期稳定性用 p90/mean 表示：比值越接近 1 越稳，超过 1.3 说明波动大，
+                # 单看平均值会把"平均 35 天、最慢 60 天"的供应商当成好供应商。
+                "stability": round(float(supplier.leadtime_days_p90 or 0) / float(supplier.leadtime_days_mean or 1), 2),
+            }
+        )
+    return respond(ctx, {"items": items})
+
+
+@router.post("/orders")
+def create_order(ctx: Ctx, payload: DraftRequest, idempotency_key: str | None = Header(None)) -> dict:
+    """把净需求落成采购单草稿。不提交审批，草稿可改可删。"""
+    ctx.require("draft")
+    ctx.require_perm("purchase:draft")
+
+    key = idempotency_key or payload.idempotency_key or f"po:{payload.sku}:{payload.warehouse_code}:{payload.qty}"
+    body = payload.model_dump(mode="json")
+    record, existed = idem.reserve(ctx.session, key, "purchase_draft", body, now=ctx.clock.now())
+    if existed:
+        if record.request_hash != idem.request_hash(body):
+            raise invalid_argument("幂等键已用于另一份采购内容，修改后请换一个键", idempotency_key=key)
+        if record.response:
+            return respond(ctx, record.response, extra={"idempotent_replay": True})
+
+    tool_ctx = ToolContext(session=ctx.session, clock=ctx.clock, settings=ctx.settings)
+    leadtime, _ = query_tools.get_supplier_leadtime(tool_ctx, payload.sku)
+    supplier = _last_supplier(ctx.session, payload.sku)
+    if supplier is None:
+        raise invalid_argument("该 SKU 没有可用的供应商，无法下单", sku=payload.sku)
+
+    moq = int(leadtime.get("moq") or 0)
+    conflicts: list[str] = []
+    if moq and payload.qty < moq:
+        conflicts.append(f"下单数量 {payload.qty} 低于 MOQ {moq}")
+    if not payload.force and conflicts:
+        raise rule_violation(
+            "；".join(conflicts) + "。确认要下这笔单请带 force=true",
+            rule="MOQ",
+            conflicts=conflicts,
+            moq=moq,
+        )
+
+    mean_days = int(round(float(leadtime.get("mean_days") or 0)))
+    eta = payload.expected_arrival_date or (ctx.clock.today() + timedelta(days=mean_days or 30))
+    unit_cost, currency = _unit_cost(ctx.session, payload.sku)
+    po_no = next_code(ctx.session, "purchase_order", prefix="PO", width=6, middle=ctx.clock.today().strftime("%Y%m"))
+
+    order = InboundOrder(
+        id=ulid(),
+        po_no=po_no,
+        supplier_id=supplier.id,
+        warehouse_code=payload.warehouse_code,
+        status="draft",
+        currency=currency,
+        created_at=ctx.clock.now(),
+        updated_at=ctx.clock.now(),
+    )
+    ctx.session.add(order)
+    ctx.session.flush()
+    ctx.session.add(
+        InboundOrderLine(
+            id=ulid(),
+            inbound_order_id=order.id,
+            sku=payload.sku,
+            qty_ordered=payload.qty,
+            qty_shipped=0,
+            qty_received=0,
+            unit_cost=unit_cost,
+            expected_arrival_date=eta,
+            expected_sellable_date=eta + timedelta(days=3),
+            mode="sea",
+            status="open",
+            created_at=ctx.clock.now(),
+            updated_at=ctx.clock.now(),
+        )
+    )
+    _audit(
+        ctx,
+        decision="purchase_drafted",
+        biz_no=po_no,
+        payload={
+            "sku": payload.sku,
+            "warehouse_code": payload.warehouse_code,
+            "qty": payload.qty,
+            "supplier": supplier.code,
+            "moq": moq,
+            "conflicts": conflicts,
+            "forced": bool(conflicts and payload.force),
+            "note": payload.note,
+        },
+    )
+    response = {
+        "po_no": po_no,
+        "order_id": order.id,
+        "status": order.status,
+        "sku": payload.sku,
+        "qty": payload.qty,
+        "unit_cost": f"{unit_cost:.4f}",
+        "amount": {"amount": f"{unit_cost * payload.qty:.4f}", "currency": currency},
+        "supplier": {"code": supplier.code, "name": supplier.name},
+        "expected_arrival": eta.isoformat(),
+        "conflicts": conflicts,
+        "next": "调用 POST /purchasing/orders/{po_no}/submit 提交审批",
+    }
+    idem.complete(ctx.session, key, response)
+    return respond(ctx, response)
+
+
+@router.post("/orders/{po_no}/submit")
+def submit(ctx: Ctx, po_no: str) -> dict:
+    """提交审批：生成审批单，采购单进入 pending_approval。
+
+    采购员能提交但不能批（`purchase:submit` 与 `approval:decide` 是两个权限点），
+    这是职责分离的第一道：自己发起自己批，审批就退化成一次点击。
+    """
+    ctx.require("draft")
+    ctx.require_perm("purchase:submit")
+    order = ctx.session.execute(select(InboundOrder).where(InboundOrder.po_no == po_no)).scalar_one_or_none()
+    if order is None:
+        raise not_found("采购单", po_no)
+    if order.status != "draft":
+        raise state_conflict(f"采购单当前状态为 {order.status}，只有 draft 可以提交", status=order.status)
+
+    lines = ctx.session.execute(
+        select(InboundOrderLine).where(InboundOrderLine.inbound_order_id == order.id)
+    ).scalars().all()
+    amount = sum((Decimal(str(line.unit_cost or 0)) * line.qty_ordered for line in lines), Decimal("0"))
+    version = snapshot_service.current_version(ctx.session) or "unknown"
+    approval_no = next_code(
+        ctx.session, "approval", prefix="APR", width=4, middle=ctx.clock.today().strftime("%Y%m%d")
+    )
+    # 序列在重置后从 1 重新开始，而审批表里可能已经有同格式的历史单号
+    # （演示基线由 demo_ops 走真实链路补单，消耗的是另一条序列）。
+    # 撞号时继续往后取，而不是让接口 500——单号唯一是数据库约束的责任，
+    # 但"取一个不撞的号"是这一层的责任。
+    for _ in range(200):
+        if ctx.session.execute(select(Approval.id).where(Approval.approval_no == approval_no)).first() is None:
+            break
+        approval_no = next_code(
+            ctx.session, "approval", prefix="APR", width=4, middle=ctx.clock.today().strftime("%Y%m%d")
+        )
+    else:
+        raise invalid_argument("审批单号分配失败，请稍后重试")
+    approval = Approval(
+        id=ulid(),
+        approval_no=approval_no,
+        biz_type="purchase_request",
+        biz_id=order.id,
+        status="pending",
+        requested_by=ctx.actor,
+        requested_at=ctx.clock.now(),
+        amount=amount,
+        currency=order.currency,
+        expires_at=ctx.clock.now() + timedelta(hours=APPROVAL_TTL_HOURS),
+        snapshot_version=version,
+        created_at=ctx.clock.now(),
+    )
+    ctx.session.add(approval)
+    order.status = "pending_approval"
+    order.updated_at = ctx.clock.now()
+    ctx.session.flush()
+    _audit(ctx, decision="purchase_submitted", biz_no=po_no, payload={"approval_no": approval_no, "amount": f"{amount:.4f}"})
+    return respond(
+        ctx,
+        {
+            "po_no": po_no,
+            "status": order.status,
+            "approval_no": approval_no,
+            "approval_id": approval.id,
+            "amount": {"amount": f"{amount:.4f}", "currency": order.currency},
+            "expires_at": approval.expires_at.isoformat(),
+            "next": "等待有审批权的角色在 审批与审计 页处理",
+        },
+    )

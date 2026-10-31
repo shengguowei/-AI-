@@ -95,6 +95,734 @@ body {
   gap: 8px;
 }
 
+/* ---------------- 启动与登录 ---------------- */
+
+.app-boot {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: #f4f6fa;
+}
+
+/* 两栏：左边讲"这家公司有哪几个部门"，右边才是输入框。
+   登录页是权限体系的第一屏，先让人看懂组织，再谈登录。 */
+.login-shell {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 1.12fr 0.88fr;
+  background: #fff;
+}
+
+.login-hero {
+  background: linear-gradient(152deg, #0f1c2e 0%, #16345c 52%, #1f5fbf 100%);
+  color: #fff;
+  padding: 52px 46px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 30px;
+}
+
+.login-eyebrow {
+  font-size: 11.5px;
+  letter-spacing: 2.4px;
+  color: rgba(255, 255, 255, 0.5);
+  margin-bottom: 16px;
+}
+
+.login-title.ant-typography {
+  color: #fff !important;
+  font-size: 36px !important;
+  line-height: 1.24 !important;
+  margin: 0 0 16px !important;
+  font-weight: 600;
+  letter-spacing: 1px;
+}
+
+.login-lede.ant-typography {
+  color: rgba(255, 255, 255, 0.72) !important;
+  font-size: 13.5px;
+  line-height: 1.85;
+  max-width: 580px;
+}
+
+.login-hero-body {
+  /* 部门竖排成八行后总高度接近一屏，让说明区自己滚动，
+     而不是把页脚那行安全说明挤出视口。 */
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.login-dept-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 22px 0 9px;
+  font-size: 11.5px;
+  letter-spacing: 1.6px;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.login-dept-head-hint {
+  margin-left: auto;
+  letter-spacing: 0;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.36);
+}
+
+/* 竖着并列：一列八行。横向两列时每行只有半屏宽，部门职责被压成两行省略号；
+   竖排后描述能一行读完，也顺带把"从哪个门进来"变成一次明确的点击。 */
+.login-dept-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.login-dept {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.login-dept:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+/* 选中态用左侧实心条 + 提亮底色，不靠部门色区分——
+   否则深色底上的彩色小标签既看不清，也分不出"选中"和"这个部门是蓝的"。 */
+.login-dept.is-active {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.45);
+  box-shadow: inset 3px 0 0 #fff;
+}
+
+.login-dept-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.login-dept-code {
+  flex: 0 0 44px;
+  height: 22px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.14);
+  letter-spacing: 0.6px;
+}
+
+.login-dept-blue {
+  background: rgba(31, 95, 191, 0.55);
+}
+
+.login-dept-cyan {
+  background: rgba(19, 168, 168, 0.5);
+}
+
+.login-dept-geekblue {
+  background: rgba(47, 84, 235, 0.5);
+}
+
+.login-dept-purple {
+  background: rgba(114, 46, 209, 0.5);
+}
+
+.login-dept-gold {
+  background: rgba(212, 136, 6, 0.5);
+}
+
+.login-dept-orange {
+  background: rgba(212, 107, 8, 0.5);
+}
+
+.login-dept-magenta {
+  background: rgba(196, 29, 127, 0.5);
+}
+
+.login-dept-default {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.login-dept-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.login-dept-desc {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.48);
+  line-height: 1.55;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.login-dept-count {
+  flex: 0 0 auto;
+  text-align: right;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+}
+
+.login-dept-roles {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.login-dept-empty {
+  padding: 12px 0;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+/* 右侧当前登录部门：把"你在从哪个门进来"做成一块可读的实体，
+   而不是只靠左侧列表的高亮让人自己回忆。 */
+.login-scope {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid #e8ecf2;
+  border-left: 3px solid #1f5fbf;
+}
+
+.login-scope-code {
+  flex: 0 0 44px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  color: #fff;
+}
+
+.login-scope-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.login-scope-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2937;
+}
+
+.login-scope-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #8b95a5;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 两个数字（账号数 / 角色数）用一条细竖线跟部门描述隔开。
+   不加分隔时它们会贴在描述文字右边，读起来像句尾多了两个孤零零的数字。 */
+.login-scope-stats {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 14px;
+  padding-left: 14px;
+  border-left: 1px solid #e3e8f0;
+}
+
+.login-scope-stat {
+  text-align: center;
+}
+
+.login-scope-stat span {
+  display: block;
+  font-size: 17px;
+  font-weight: 600;
+  color: #1f5fbf;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.login-scope-stat small {
+  font-size: 10px;
+  color: #98a2b3;
+}
+
+.login-hero-foot {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.5);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  padding-top: 14px;
+  line-height: 1.8;
+}
+
+.login-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 28px;
+  background: #f7f9fc;
+  overflow-y: auto;
+}
+
+.login-form-wrap {
+  width: 100%;
+  max-width: 392px;
+}
+
+.login-error {
+  margin: -4px 0 14px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #fff1f0;
+  border: 1px solid #ffccc7;
+  color: #cf1322;
+  font-size: 12.5px;
+}
+
+.login-account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  max-height: 274px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+/* 账号与左侧选中部门不一致时不该发生——候选本来就是按部门取的；
+   这条高亮只用于"点过但正在登录"的那一个，给一次视觉确认。 */
+.login-account.is-active {
+  border-color: #1f5fbf;
+  background: #f0f5ff;
+}
+
+.login-account {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid #e8ecf2;
+  background: #fff;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.login-account:hover:not(:disabled) {
+  border-color: #1f5fbf;
+  background: #f0f5ff;
+}
+
+.login-account:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.login-account-name {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.login-account-role {
+  font-size: 11px;
+  color: #98a2b3;
+  flex: 1;
+}
+
+.login-account-perms {
+  font-size: 10px !important;
+  margin: 0 !important;
+  background: #f0f5ff !important;
+  color: #1f5fbf !important;
+}
+
+/* ---------------- 部门工作台 ---------------- */
+
+.dept-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+  background: #fff;
+  border: 1px solid #eceef3;
+  border-left: 4px solid #1f5fbf;
+  border-radius: 8px;
+  padding: 15px 18px;
+  margin-bottom: 12px;
+}
+
+.dept-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 9px;
+  border-radius: 4px;
+  background: #eef4ff;
+  color: #1f5fbf;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+}
+
+.dept-banner-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 220px;
+  white-space: nowrap;
+}
+
+/* 全公司总览：八张部门卡片的底部条 */
+.company-card {
+  height: 100%;
+  transition: box-shadow 0.16s ease;
+}
+
+.company-card:hover {
+  box-shadow: 0 4px 16px rgba(31, 95, 191, 0.12);
+}
+
+.company-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed #e6ebf2;
+  flex-wrap: wrap;
+}
+
+.dept-perm-count {
+  font-size: 22px;
+  font-weight: 600;
+  color: #1f5fbf;
+  line-height: 1;
+}
+
+.dept-card {
+  border-radius: 8px;
+}
+
+.todo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.todo-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid #e8ecf2;
+  background: #fafbfd;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.todo-item:hover {
+  border-color: #1f5fbf;
+  background: #f0f5ff;
+}
+
+.todo-count {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: #1f5fbf;
+}
+
+.todo-warn .todo-count {
+  color: #d46b08;
+}
+
+.todo-danger .todo-count {
+  color: #cf1322;
+}
+
+.todo-label {
+  font-size: 12px;
+  color: #5b6b7f;
+}
+
+.bucket-row {
+  margin-bottom: 6px;
+}
+
+.collab-line {
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: #4a5a6e;
+  padding: 5px 0;
+  border-bottom: 1px dashed #f0f2f5;
+}
+
+.collab-line:last-of-type {
+  border-bottom: none;
+  margin-bottom: 8px;
+}
+
+.bucket-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 12px;
+}
+
+/* ---------------- 权限展示 ---------------- */
+
+.perm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.perm-chip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #f0f5ff;
+  color: #1f5fbf;
+}
+
+.perm-group {
+  margin-bottom: 16px;
+}
+
+.perm-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #f0f2f5;
+}
+
+.perm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.perm-item {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid #eef0f4;
+  background: #fbfcfe;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.perm-item.ant-checkbox-wrapper,
+label.perm-item {
+  display: block;
+  margin: 0;
+}
+
+.perm-item-on {
+  border-color: #b7d0f7;
+  background: #f2f7ff;
+}
+
+.perm-item-off {
+  opacity: 0.45;
+}
+
+.perm-item-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  display: block;
+}
+
+.perm-item-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  color: #1f5fbf;
+  display: block;
+  margin-top: 1px;
+}
+
+.perm-item-desc {
+  font-size: 10.5px;
+  color: #8c98a8;
+  line-height: 1.5;
+  display: block;
+  margin-top: 2px;
+}
+
+/* ---------------- 角色权限页 ---------------- */
+
+.role-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: calc(100vh - 210px);
+  overflow-y: auto;
+}
+
+.role-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #eef0f4;
+  background: #fff;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.role-item:hover {
+  border-color: #b7d0f7;
+}
+
+.role-item-active {
+  border-color: #1f5fbf;
+  background: #f2f7ff;
+}
+
+.role-item-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.role-item-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.role-item-dept {
+  font-size: 10px !important;
+  margin: 0 !important;
+}
+
+.role-item-meta {
+  margin-top: 2px;
+}
+
+/* ---------------- 我的账号 ---------------- */
+
+.profile-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  font-weight: 600;
+  color: #fff;
+  background: #1f5fbf;
+  flex: 0 0 auto;
+}
+
+.sider-foot {
+  position: absolute;
+  bottom: 12px;
+  left: 0;
+  right: 0;
+  padding: 0 16px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.42);
+  line-height: 1.7;
+}
+
+.sider-foot-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sider-foot-muted {
+  color: rgba(255, 255, 255, 0.3);
+}
+
+.user-chip {
+  height: 32px;
+  padding: 0 8px !important;
+  border-radius: 16px;
+}
+
+.user-chip:hover {
+  background: #f0f5ff !important;
+}
+
+.user-chip-dept {
+  font-size: 10px !important;
+  margin: 0 !important;
+  background: #eef4ff !important;
+  color: #1f5fbf !important;
+}
+
+/* 登录页在窄屏下退化为单栏：品牌区只留标题，部门列表收成一段可滚动区域。
+   部门列表不能像以前那样直接藏起来——它现在是登录的必选前置，
+   藏了等于手机上只能登默认部门。 */
+@media (max-width: 980px) {
+  .login-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .login-hero {
+    padding: 26px 22px;
+  }
+
+  .login-title.ant-typography {
+    font-size: 26px !important;
+  }
+
+  .login-lede.ant-typography,
+  .login-hero-foot,
+  .login-dept-desc {
+    display: none;
+  }
+
+  .login-dept-list {
+    max-height: 244px;
+    overflow-y: auto;
+  }
+}
+
 /* ---------------- 可访问性 ---------------- */
 
 /* antd 默认去掉了 outline，只用 box-shadow 表达焦点；

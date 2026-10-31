@@ -1,0 +1,251 @@
+{
+  "name": "sku_d_v1",
+  "version": "1.0",
+  "seed": 42,
+  "clock_start": "2026-10-04T08:00:00Z",
+  "description": "滞销超龄：三批入库 106~177 天，可售 920 / 日销 6，全部进入清货区间",
+  "warehouses": [
+    {
+      "code": "WH-A",
+      "name": "美西主仓 A",
+      "region": "US-WEST",
+      "timezone": "America/Los_Angeles",
+      "is_primary": true
+    },
+    {
+      "code": "WH-B",
+      "name": "美东备仓 B",
+      "region": "US-EAST",
+      "timezone": "America/New_York",
+      "is_primary": false
+    }
+  ],
+  "products": [
+    {
+      "sku": "SKU-D",
+      "asin": "B0TEST0004",
+      "msku": "MSKU-D-01",
+      "marketplace": "US",
+      "warehouse_code": "WH-A",
+      "title_cn": "加厚防潮垫 200x200（滞销超龄型）",
+      "unit": "EA",
+      "pack_qty": 1,
+      "box_qty": 30,
+      "variant_group": "moisture-mat",
+      "status": "active"
+    }
+  ],
+  "suppliers": [
+    {
+      "code": "SUP-D",
+      "name": "台州塑胶制品有限公司",
+      "country": "CN",
+      "currency": "USD",
+      "leadtime_days_mean": 32,
+      "leadtime_days_p90": 40,
+      "on_time_rate": 0.83,
+      "moq": 1500
+    }
+  ],
+  "supplier_leadtimes": [
+    {
+      "supplier_code": "SUP-D",
+      "sku": "SKU-D",
+      "mean_days": 32,
+      "p90_days": 40,
+      "source": "history",
+      "effective_from": "2026-01-01"
+    }
+  ],
+  "batches": [
+    {
+      "batch_no": "B-D0401",
+      "sku": "SKU-D",
+      "warehouse_code": "WH-A",
+      "first_received_at": "2026-04-10T02:00:00Z",
+      "qty_received": 400,
+      "unit_cost": 18.2,
+      "bin_code": "C-01-01",
+      "quality_status": "good",
+      "segments": [
+        {
+          "status": "available",
+          "qty": 320
+        },
+        {
+          "status": "unsellable",
+          "qty": 80,
+          "ref": "DMG-0401"
+        }
+      ]
+    },
+    {
+      "batch_no": "B-D0502",
+      "sku": "SKU-D",
+      "warehouse_code": "WH-A",
+      "first_received_at": "2026-05-15T02:00:00Z",
+      "qty_received": 400,
+      "unit_cost": 18.2,
+      "bin_code": "C-01-02",
+      "quality_status": "good",
+      "segments": [
+        {
+          "status": "available",
+          "qty": 340
+        },
+        {
+          "status": "reserved",
+          "qty": 60,
+          "ref": "RSV-1188"
+        }
+      ]
+    },
+    {
+      "batch_no": "B-D0603",
+      "sku": "SKU-D",
+      "warehouse_code": "WH-A",
+      "first_received_at": "2026-06-20T02:00:00Z",
+      "qty_received": 300,
+      "unit_cost": 18.2,
+      "bin_code": "C-02-01",
+      "quality_status": "good",
+      "segments": [
+        {
+          "status": "available",
+          "qty": 260
+        },
+        {
+          "status": "unsellable",
+          "qty": 40,
+          "ref": "DMG-0603"
+        }
+      ]
+    }
+  ],
+  "inbound_orders": [],
+  "sales": {
+    "sku": "SKU-D",
+    "warehouse_code": "WH-A",
+    "days": 30,
+    "qty_per_day": 6,
+    "trend": -0.012,
+    "noise": 0.3
+  },
+  "promotion_plans": [],
+  "return_cases": [
+    {
+      "rma_no": "RMA-2026-0199",
+      "order_no": "ORD-2026-5108",
+      "sku": "SKU-D",
+      "warehouse_code": "WH-A",
+      "batch_no": "B-D0401",
+      "returned_at": "2026-09-26T04:00:00Z",
+      "received_at": "2026-09-28T10:00:00Z",
+      "refund_status": "done",
+      "physical_status": "received",
+      "qc_status": "done",
+      "qty": 4,
+      "reason_code": "QUALITY",
+      "reason_text_masked": "买家反馈表面有异味，开箱已放三天仍有味道（联系方式已脱敏）",
+      "image_score": 0.44
+    }
+  ],
+  "ledger": [
+    {
+      "days_ago": 20,
+      "batch_no": "B-D0603",
+      "event_type": "issue",
+      "qty_delta": -30,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-4977"
+    },
+    {
+      "days_ago": 17,
+      "batch_no": "B-D0603",
+      "event_type": "issue",
+      "qty_delta": -10,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-5021"
+    },
+    {
+      "days_ago": 14,
+      "batch_no": "B-D0502",
+      "event_type": "reserve",
+      "qty_delta": 60,
+      "ref_type": "reservation",
+      "ref_no": "RSV-1188"
+    },
+    {
+      "days_ago": 9,
+      "batch_no": "B-D0603",
+      "event_type": "transfer_out",
+      "qty_delta": -8,
+      "ref_type": "transfer",
+      "ref_no": "TR-2026-0090"
+    },
+    {
+      "days_ago": 6,
+      "batch_no": "B-D0401",
+      "event_type": "issue",
+      "qty_delta": -12,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-5288"
+    },
+    {
+      "days_ago": 3,
+      "batch_no": "B-D0401",
+      "event_type": "scrap",
+      "qty_delta": -20,
+      "ref_type": "scrap",
+      "ref_no": "SCR-2026-0031"
+    }
+  ],
+  "operation_logs": [
+    {
+      "days_ago": 9,
+      "batch_no": "B-D0603",
+      "bin_code": "C-02-01",
+      "action": "transfer",
+      "qty": 8,
+      "operator": "op_204",
+      "scanned": true
+    },
+    {
+      "days_ago": 6,
+      "batch_no": "B-D0401",
+      "bin_code": "C-01-01",
+      "action": "pick",
+      "qty": 12,
+      "operator": "op_205",
+      "scanned": true
+    },
+    {
+      "days_ago": 3,
+      "batch_no": "B-D0401",
+      "bin_code": "C-01-01",
+      "action": "scrap",
+      "qty": 20,
+      "operator": "op_206",
+      "scanned": true
+    }
+  ],
+  "sync_logs": [
+    {
+      "days_ago": 9,
+      "system": "oms",
+      "ref_no": "TR-2026-0090",
+      "direction": "outbound",
+      "status": "acked",
+      "detail": "调拨出库已同步"
+    },
+    {
+      "days_ago": 3,
+      "system": "finance",
+      "ref_no": "SCR-2026-0031",
+      "direction": "outbound",
+      "status": "acked",
+      "detail": "报废单已过账"
+    }
+  ],
+  "count_event": null
+}

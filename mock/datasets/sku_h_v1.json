@@ -1,0 +1,168 @@
+{
+  "name": "sku_h_v1",
+  "version": "1.0",
+  "seed": 42,
+  "clock_start": "2026-10-04T08:00:00Z",
+  "description": "新品尝鲜：只有 12 天销量史、日销从 8 爬到 14，无在途；样本少，日均销量置信度低",
+  "warehouses": [
+    {
+      "code": "WH-A",
+      "name": "美西主仓 A",
+      "region": "US-WEST",
+      "timezone": "America/Los_Angeles",
+      "is_primary": true
+    },
+    {
+      "code": "WH-B",
+      "name": "美东备仓 B",
+      "region": "US-EAST",
+      "timezone": "America/New_York",
+      "is_primary": false
+    }
+  ],
+  "products": [
+    {
+      "sku": "SKU-H",
+      "asin": "B0TEST0008",
+      "msku": "MSKU-H-01",
+      "marketplace": "US",
+      "warehouse_code": "WH-A",
+      "title_cn": "硅胶折叠水壶 750ml（新品尝鲜型）",
+      "unit": "EA",
+      "pack_qty": 1,
+      "box_qty": 60,
+      "variant_group": "silicone-bottle",
+      "status": "active"
+    }
+  ],
+  "suppliers": [
+    {
+      "code": "SUP-H",
+      "name": "东莞硅胶制品有限公司",
+      "country": "CN",
+      "currency": "USD",
+      "leadtime_days_mean": 21,
+      "leadtime_days_p90": 29,
+      "on_time_rate": 0.72,
+      "moq": 600
+    }
+  ],
+  "supplier_leadtimes": [
+    {
+      "supplier_code": "SUP-H",
+      "sku": "SKU-H",
+      "mean_days": 21,
+      "p90_days": 29,
+      "source": "quote",
+      "effective_from": "2026-09-01"
+    }
+  ],
+  "batches": [
+    {
+      "batch_no": "B-H0925",
+      "sku": "SKU-H",
+      "warehouse_code": "WH-A",
+      "first_received_at": "2026-09-25T02:00:00Z",
+      "qty_received": 120,
+      "unit_cost": 9.6,
+      "bin_code": "G-01-01",
+      "quality_status": "good",
+      "segments": [
+        {
+          "status": "available",
+          "qty": 100
+        },
+        {
+          "status": "unsellable",
+          "qty": 20,
+          "ref": "DMG-0925"
+        }
+      ]
+    }
+  ],
+  "inbound_orders": [],
+  "sales": {
+    "sku": "SKU-H",
+    "warehouse_code": "WH-A",
+    "days": 12,
+    "qty_per_day": 14,
+    "trend": 0.03,
+    "noise": 0.25
+  },
+  "promotion_plans": [],
+  "return_cases": [],
+  "ledger": [
+    {
+      "days_ago": 9,
+      "batch_no": "B-H0925",
+      "event_type": "receipt",
+      "qty_delta": 120,
+      "ref_type": "po",
+      "ref_no": "PO-2026-0899"
+    },
+    {
+      "days_ago": 7,
+      "batch_no": "B-H0925",
+      "event_type": "issue",
+      "qty_delta": -11,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-5301"
+    },
+    {
+      "days_ago": 4,
+      "batch_no": "B-H0925",
+      "event_type": "issue",
+      "qty_delta": -13,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-5366"
+    },
+    {
+      "days_ago": 1,
+      "batch_no": "B-H0925",
+      "event_type": "issue",
+      "qty_delta": -14,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-5412"
+    }
+  ],
+  "operation_logs": [
+    {
+      "days_ago": 7,
+      "batch_no": "B-H0925",
+      "bin_code": "G-01-01",
+      "action": "pick",
+      "qty": 11,
+      "operator": "op_701",
+      "scanned": true
+    },
+    {
+      "days_ago": 4,
+      "batch_no": "B-H0925",
+      "bin_code": "G-01-01",
+      "action": "pick",
+      "qty": 13,
+      "operator": "op_702",
+      "scanned": true
+    },
+    {
+      "days_ago": 1,
+      "batch_no": "B-H0925",
+      "bin_code": "G-01-01",
+      "action": "pick",
+      "qty": 14,
+      "operator": "op_701",
+      "scanned": true
+    }
+  ],
+  "sync_logs": [
+    {
+      "days_ago": 9,
+      "system": "oms",
+      "ref_no": "PO-2026-0899",
+      "direction": "inbound",
+      "status": "acked",
+      "detail": "收货回执已同步"
+    }
+  ],
+  "count_event": null
+}

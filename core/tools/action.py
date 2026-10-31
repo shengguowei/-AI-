@@ -31,7 +31,7 @@ from core.domain import snapshot as snapshot_service
 from core.errors import duplicate, forbidden, invalid_argument, not_approved, not_found, stale_snapshot
 from core.gate import approval as approval_gate
 from core.gate import idempotency as idem
-from core.gate.rules import assert_positive_qty, assert_qc_passed
+from core.gate.rules import assert_positive_qty, assert_qc_passed, can_decide, require_capability
 from core.ids import ulid
 from core.money import q4
 
@@ -134,12 +134,40 @@ class ActionService:
     # ------------------------------------------------------------------
     # 审批
     # ------------------------------------------------------------------
-    def decide(self, approval_id: str, decision: str, *, actor: str, reason: str = "") -> dict[str, Any]:
+    def decide(
+        self,
+        approval_id: str,
+        decision: str,
+        *,
+        actor: str,
+        role: str,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        approval = self.session.get(Approval, approval_id)
+        if approval is None:
+            raise not_found("审批单", approval_id)
+        # 谁能批这一类动作，由 ACTION_TYPE_ROLES 决定，不再只看"有没有 decide 能力"。
+        # 少了这一步，采购专员能批自己发起的采购单——职责分离等于没做。
+        if not can_decide(role, approval.biz_type):
+            raise forbidden(
+                f"角色 {role} 不能审批 {approval.biz_type} 类动作",
+                role=role,
+                biz_type=approval.biz_type,
+            )
         approval = approval_gate.decide(self.session, approval_id, decision, actor=actor, reason=reason, now=self.clock.now())
         action = self.session.get(ActionRequest, approval.biz_id)
         if action is not None:
             action.status = "approved" if approval.status == "approved" else "rejected"
             self.session.flush()
+        else:
+            # 人工发起的采购单：审批单的 biz_id 直接指向入库单，没有动作单可以改状态。
+            # 不在这里推进，采购单会永远停在 pending_approval——审批通过了，
+            # 但采购、物流、财务三方都看不到"可以发货/可以结算"的信号。
+            order = self.session.get(InboundOrder, approval.biz_id)
+            if order is not None and order.status == "pending_approval":
+                order.status = "approved" if approval.status == "approved" else "rejected"
+                order.updated_at = self.clock.now()
+                self.session.flush()
         self._log(
             action=action,
             approval=approval,
@@ -162,8 +190,10 @@ class ActionService:
     # 执行
     # ------------------------------------------------------------------
     def execute(self, action_id: str, *, idempotency_key: str, actor: str, role: str) -> dict[str, Any]:
-        if role not in ("approver", "admin"):
-            raise forbidden("执行动作需要 approver/admin 角色")
+        # 原来这里硬编码 `role in ("approver", "admin")`，把部门角色全挡住了：
+        # 仓储主管能批、也能点"执行"，但一执行就 403——审批通过的东西落不了地，
+        # 整条链路断在最后一公里。改成走能力表，"谁能执行"与"谁能审批"就一致了。
+        require_capability(role, "execute")
         action = self.session.get(ActionRequest, action_id)
         if action is None:
             raise not_found("动作", action_id)

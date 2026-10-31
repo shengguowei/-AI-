@@ -1,0 +1,274 @@
+{
+  "name": "sku_g_v1",
+  "version": "1.0",
+  "seed": 42,
+  "clock_start": "2026-10-04T08:00:00Z",
+  "description": "退货高发 + 账实差异：3 单已回仓待质检，10-04 盘点账面 360 / 实盘 328",
+  "warehouses": [
+    {
+      "code": "WH-A",
+      "name": "美西主仓 A",
+      "region": "US-WEST",
+      "timezone": "America/Los_Angeles",
+      "is_primary": true
+    },
+    {
+      "code": "WH-B",
+      "name": "美东备仓 B",
+      "region": "US-EAST",
+      "timezone": "America/New_York",
+      "is_primary": false
+    }
+  ],
+  "products": [
+    {
+      "sku": "SKU-G",
+      "asin": "B0TEST0007",
+      "msku": "MSKU-G-01",
+      "marketplace": "US",
+      "warehouse_code": "WH-A",
+      "title_cn": "厨房台面置物架 三层（退货高发型）",
+      "unit": "EA",
+      "pack_qty": 1,
+      "box_qty": 25,
+      "variant_group": "kitchen-rack",
+      "status": "active"
+    }
+  ],
+  "suppliers": [
+    {
+      "code": "SUP-G",
+      "name": "中山金属制品有限公司",
+      "country": "CN",
+      "currency": "USD",
+      "leadtime_days_mean": 26,
+      "leadtime_days_p90": 33,
+      "on_time_rate": 0.9,
+      "moq": 800
+    }
+  ],
+  "supplier_leadtimes": [
+    {
+      "supplier_code": "SUP-G",
+      "sku": "SKU-G",
+      "mean_days": 26,
+      "p90_days": 33,
+      "source": "history",
+      "effective_from": "2026-02-15"
+    }
+  ],
+  "batches": [
+    {
+      "batch_no": "B-G0701",
+      "sku": "SKU-G",
+      "warehouse_code": "WH-A",
+      "first_received_at": "2026-07-15T02:00:00Z",
+      "qty_received": 180,
+      "unit_cost": 22.6,
+      "bin_code": "F-01-01",
+      "quality_status": "good",
+      "segments": [
+        {
+          "status": "available",
+          "qty": 140
+        },
+        {
+          "status": "unsellable",
+          "qty": 40
+        }
+      ]
+    },
+    {
+      "batch_no": "B-G0802",
+      "sku": "SKU-G",
+      "warehouse_code": "WH-A",
+      "first_received_at": "2026-08-25T02:00:00Z",
+      "qty_received": 180,
+      "unit_cost": 22.6,
+      "bin_code": "F-01-02",
+      "quality_status": "good",
+      "segments": [
+        {
+          "status": "available",
+          "qty": 120
+        },
+        {
+          "status": "reserved",
+          "qty": 60
+        }
+      ]
+    }
+  ],
+  "inbound_orders": [],
+  "sales": {
+    "sku": "SKU-G",
+    "warehouse_code": "WH-A",
+    "days": 30,
+    "qty_per_day": 12,
+    "trend": 0.005,
+    "noise": 0.22
+  },
+  "promotion_plans": [],
+  "return_cases": [
+    {
+      "rma_no": "RMA-2026-0205",
+      "order_no": "ORD-2026-5320",
+      "sku": "SKU-G",
+      "warehouse_code": "WH-A",
+      "batch_no": "B-G0802",
+      "returned_at": "2026-10-01T06:00:00Z",
+      "received_at": "2026-10-02T08:00:00Z",
+      "refund_status": "done",
+      "physical_status": "received",
+      "qc_status": "pending",
+      "qty": 8,
+      "reason_code": "SIZE_MISMATCH",
+      "reason_text_masked": "买家反馈层间距比图示小，放不下 32cm 锅具（联系方式已脱敏）",
+      "image_score": 0.58
+    },
+    {
+      "rma_no": "RMA-2026-0206",
+      "order_no": "ORD-2026-5344",
+      "sku": "SKU-G",
+      "warehouse_code": "WH-A",
+      "batch_no": "B-G0802",
+      "returned_at": "2026-10-02T07:00:00Z",
+      "received_at": "2026-10-03T09:00:00Z",
+      "refund_status": "done",
+      "physical_status": "received",
+      "qc_status": "pending",
+      "qty": 15,
+      "reason_code": "DAMAGED",
+      "reason_text_masked": "运输中横杆变形，外箱有压痕（联系方式已脱敏）",
+      "image_score": 0.31
+    },
+    {
+      "rma_no": "RMA-2026-0207",
+      "order_no": "ORD-2026-5290",
+      "sku": "SKU-G",
+      "warehouse_code": "WH-A",
+      "batch_no": "B-G0701",
+      "returned_at": "2026-09-27T05:00:00Z",
+      "received_at": "2026-09-28T10:00:00Z",
+      "refund_status": "done",
+      "physical_status": "received",
+      "qc_status": "in_progress",
+      "qty": 6,
+      "reason_code": "WRONG_ITEM",
+      "reason_text_masked": "发成两层款，买家要求换三层（联系方式已脱敏）",
+      "image_score": 0.72
+    }
+  ],
+  "ledger": [
+    {
+      "days_ago": 22,
+      "batch_no": "B-G0802",
+      "event_type": "receipt",
+      "qty_delta": 180,
+      "ref_type": "po",
+      "ref_no": "PO-2026-0812"
+    },
+    {
+      "days_ago": 20,
+      "batch_no": "B-G0802",
+      "event_type": "issue",
+      "qty_delta": -18,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-4901"
+    },
+    {
+      "days_ago": 16,
+      "batch_no": "B-G0802",
+      "event_type": "reserve",
+      "qty_delta": 60,
+      "ref_type": "reservation",
+      "ref_no": "RSV-3311"
+    },
+    {
+      "days_ago": 10,
+      "batch_no": "B-G0701",
+      "event_type": "issue",
+      "qty_delta": -22,
+      "ref_type": "order",
+      "ref_no": "ORD-2026-5222"
+    },
+    {
+      "days_ago": 3,
+      "batch_no": "B-G0701",
+      "event_type": "scrap",
+      "qty_delta": -15,
+      "ref_type": "scrap",
+      "ref_no": "SCR-2026-0055"
+    }
+  ],
+  "operation_logs": [
+    {
+      "days_ago": 20,
+      "batch_no": "B-G0802",
+      "bin_code": "F-01-02",
+      "action": "pick",
+      "qty": 18,
+      "operator": "op_601",
+      "scanned": true
+    },
+    {
+      "days_ago": 10,
+      "batch_no": "B-G0701",
+      "bin_code": "F-01-01",
+      "action": "pick",
+      "qty": 22,
+      "operator": "op_602",
+      "scanned": true
+    },
+    {
+      "days_ago": 3,
+      "batch_no": "B-G0701",
+      "bin_code": "F-01-01",
+      "action": "scrap",
+      "qty": 15,
+      "operator": "op_603",
+      "scanned": true
+    }
+  ],
+  "sync_logs": [
+    {
+      "days_ago": 22,
+      "system": "oms",
+      "ref_no": "PO-2026-0812",
+      "direction": "inbound",
+      "status": "acked",
+      "detail": "收货回执已同步"
+    },
+    {
+      "days_ago": 10,
+      "system": "oms",
+      "ref_no": "ORD-2026-5222",
+      "direction": "outbound",
+      "status": "acked",
+      "detail": "出库完成"
+    },
+    {
+      "days_ago": 3,
+      "system": "finance",
+      "ref_no": "SCR-2026-0055",
+      "direction": "outbound",
+      "status": "acked",
+      "detail": "报废单已过账"
+    }
+  ],
+  "count_event": {
+    "event_id": "evt_count_20261004_g",
+    "type": "count.completed",
+    "sku": "SKU-G",
+    "warehouse_code": "WH-A",
+    "batch_no": "B-G0802",
+    "qty": 328,
+    "occurred_at": "2026-10-04T08:20:00Z",
+    "source_system": "wms:mock",
+    "payload": {
+      "count_task_id": "CT-118",
+      "book_qty": 360,
+      "scope_note": "全货架盘点，含暂存区；账面 360 与实盘 328 差 32 件，需按批次逐段核对"
+    }
+  }
+}
