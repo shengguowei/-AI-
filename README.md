@@ -1,25 +1,32 @@
-# 仓储模块 AI Agent（WH-CORE）
+# 智能电商管理平台（WH-CORE + 部门登录权限）
 
-跨境电商仓储模块的 AI 助手底座：**一个 core + 四个 Agent + 一套仿真世界 + 八屏前端**。
+跨境电商经营底座：**一个 core + 四个 Agent + 一套仿真世界 + 十二屏前端 + 8 部门登录体系**。
 按《02 需求文档 v2》《03 开发计划 v1》《04 接口文档 v1》《05 表设计 v1》《06 任务卡 v1》实现，
 每个数字都能点回一条来源行与一个快照版本。
 
-在生产级能力上做了三件事：**全链路可观测**（span / 黄金指标 / 告警）、
+在生产级能力上做了四件事：**部门级登录与权限**（8 部门 / 9 角色 / 26 权限点）、
+**全链路可观测**（span / 黄金指标 / 告警）、
 **人工增改**（HITL Edit，不只是审批通过/驳回）、**运行加固**（鉴权 / 限流 / 迁移 / 探针 / 结构化日志）。
+
+> 系统从"仓储模块"扩展而来：仓储仍是业务纵深最深的一个域（四个 Agent 都在这里），
+> 但登录、组织与权限已经按整家公司建模——采购、运营、客服、财务、物流、管理层
+> 各有独立账号，登录后只看到与自己职责相关的那一部分。
+> 权限体系的设计与账号清单见 **[AUTH.md](AUTH.md)**。
 
 ```
 wh-agent/
 ├─ core/                    # WH-CORE 底座：算、查、闸门、Agent 执行带（不依赖任何业务模块）
+│  ├─ auth/                 # 部门级登录：PBKDF2 口令 / HS256 令牌 / 权限矩阵 / 组织维度种子
 │  ├─ obs/                  # 可观测：tracer（span）/ metrics（黄金指标）/ alerts / ratelimit / 日志
 │  ├─ hitl/                 # 人工增改：12 种修订操作、乐观锁、修订后重校验
 │  └─ db/migrate.py         # 轻量迁移器：补列 + 回填 + schema_migration 台账
 ├─ modules/                 # 业务模块：inventory_risk / discrepancy / aging_disposition / returns_grading
 │  └─ _example_inbound_forecast/   # 扩展性验收用的占位模块（enabled=false）
 ├─ mock/                    # 仿真世界：数据集、事件重放、7 类故障、12 个业务场景
-├─ apps/api/                # FastAPI：76 个接口，统一 {data, meta, error} 封套
-├─ apps/web/                # React 18 + TS + AntD 5 + ECharts：八屏工作台
+├─ apps/api/                # FastAPI：79 个接口，统一 {data, meta, error} 封套
+├─ apps/web/                # React 18 + TS + AntD 5 + ECharts：登录页 + 十二屏
 ├─ scripts/                 # init_db / seed / reset / demo / verify / launcher（一键启动器）
-└─ tests/                   # 171 个用例（16 个文件）：计算契约 / 闸门 / 输出契约 / 接口 / 12 场景 / 扩展性 / 修订 / 可观测性
+└─ tests/                   # 214 个用例（17 个文件）：计算契约 / 闸门 / 输出契约 / 接口 / 场景 / 扩展性 / 修订 / 可观测性 / 认证与权限
 ```
 
 ## 快速开始
@@ -92,11 +99,41 @@ make obs       # 打印黄金指标（成功率 / P95 / 工具失败率）
 结果：PASS —— 12 个场景 + 全部不变量通过，可交付
 ```
 
-## 八个页面
+## 部门与登录权限
+
+打开系统先到登录页，用部门账号进入；登录后左侧菜单只显示该部门被授予的功能。
+默认口令统一为 `Demo@2026`，登录页可点击演示账号卡片直接进入。
+
+| 部门 | 角色 | 账号 | 登录后可见 |
+|---|---|---|---|
+| 仓储部 | 仓储主管 / 作业员 | `liuyang` / `wangfang` | 补货、差异、库龄、退货、审批（+ 在途只读） |
+| 采购部 | 采购专员 | `chenhao` | **采购管理**（算净需求、下单、提交审批）、补货只读、在途跟踪、审批只读 |
+| 运营部 | 运营专员 | `zhaomin` | **促销与页面健康**、补货、库龄、退货 |
+| 客服部 | 客服专员 | `sunli` | **客服工单与客户声音**、退货分级 |
+| 财务部 | 财务分析 | `zhouqiang` | **资金与成本**（估值/持有成本/敞口/台账）、采购只读、库龄、审批只读 |
+| 物流部 | 物流协调 | `wujun` | **在途与入仓**（逐批判断能否接上缺口、改 ETA）、采购只读、补货、差异 |
+| 管理层 | 管理层 | `zhangwei` | **全公司总览** + 全局概览 + 八部门只读 + 审批决策 + 运行监控 |
+| 系统管理 | 系统管理员 | `admin` | 全部，含账号、角色权限、仿真与监控 |
+
+完整清单、权限点表、令牌设计与扩展步骤见 **[AUTH.md](AUTH.md)**。
+
+三个要点：
+
+1. **权限与能力是两层。** 权限（`replenishment:read`）决定"看得到什么资源"，
+   能力（`run_agent` / `decide`）决定"能对资源做什么动作"。合并会导致
+   "给客服开一个菜单，顺手给了她审批权"。
+2. **令牌里不带权限。** 权限每次请求现查，管理员改完立即生效；
+   改密、调岗、停用会把 `token_version` +1，历史令牌全部作废。
+3. **账号、角色这类管理接口强制后端校验。** 其余业务接口按"菜单级隔离"处理，
+   但运行 Agent 这一动作额外做了「Agent → 权限点」映射，避免菜单藏起来而接口敞着。
+
+## 十八个页面
 
 | 页面 | 内容 | 对应 Agent |
 |---|---|---|
-| P1 工作台 | 在库 SKU / 库存金额 / 超 90 天占比 / 可信度、风险清单、待办 | — |
+| 部门工作台 | 按部门渲染的 KPI、待办聚合、风险清单、库龄分布、权限边界、上下游接口；管理员可切换部门视角 | — |
+| **P0 全公司总览** | 八个部门各三个指标 + 待办，点进去落到该部门工作台 | — |
+| P1 全局概览 | 在库 SKU / 库存金额 / 超 90 天占比 / 可信度、风险清单、待办（`workbench:cross`） | — |
 | P2 补货与断货 | 覆盖天数、逐日余额 B(t)、净需求、方案对比与冲突、采购草稿 | A1 `inventory_risk` |
 | P3 账实差异 | 差异矩阵、口径说明、归因假设排序（含反证条件）、复核工单 | A2 `discrepancy` |
 | P4 库龄与处置 | 库龄分桶、批次明细、处置方案净回收对比、不可售禁促销拦截 | A3 `aging_disposition` |
@@ -104,6 +141,14 @@ make obs       # 打印黄金指标（成功率 / P95 / 工具失败率）
 | P6 审批与审计 | 审批通过/驳回（理由 ≥5 字）、执行（幂等键）、动作日志、运行回放 | — |
 | P7 Mock 控制台 | 数据集重置、时间旅行、7 类故障注入、12 场景一键跑、不变量检查 | — |
 | **P8 运行监控** | 6 个黄金 KPI、耗时趋势、依赖健康检查、告警 ack/close、运行链路 waterfall + 事件时间线 | — |
+| **P9 账号管理** | 账号增删改、部门/角色绑定、停用、重置口令（令牌即时失效）、登录审计 | — |
+| **P10 角色权限** | 角色 × 权限点勾选矩阵，保存后该角色全部账号强制重新登录 | — |
+| **P11 我的账号** | 身份卡、全系统权限清单（自有高亮 / 其他部门置灰）、改密 | — |
+| **P12 采购管理** | 净需求（覆盖 45 天 − 可用 − 在途，按 MOQ 取整）、采购单草稿→提交审批、供应商绩效 | — |
+| **P13 促销与页面** | 促销方案（建→启动→结束）、页面健康分（四项扣分可追问）、清货候选 | — |
+| **P14 客服工单** | 工单建单→接手→解决（必须写说明）→关闭、SLA 按业务时钟判定逾期、客户声音 | — |
+| **P15 资金与成本** | 库存估值（按 SKU/仓/SKU×仓）、持有成本（按实际库龄摊）、采购敞口、金额审批台账 | — |
+| **P16 在途与入仓** | 在途批次逐批判断"能否接上缺口"、ETA 变更留痕、入仓及时率 | — |
 
 P2–P5 四个业务页的结论卡片右上角都有「人工修订」入口，改完立即重跑七段式校验。
 
@@ -167,10 +212,32 @@ P2–P5 四个业务页的结论卡片右上角都有「人工修订」入口，
 | 15 | agent span 的时间轴改用**墙钟**（与 tool span、请求 span 一致） | 混用业务时钟会让父节点和它自己的子节点在瀑布图里排到不同年份 |
 | 16 | 重置（`wipe`）连带清 `trace_span`/`metric_point`/`alert_event`/`output_revision`，并给 `/stats` 加 `orphan_spans` | 不清就会攒出指向已删运行的孤儿 span，看板上表现为「点进去啥也没有」，比没数据更误导 |
 
+## 演示数据集（mock/datasets）
+
+8 个数据集 = 8 个 SKU，每个代表一类真实库存处境，重置后一起装载（`--dataset all`，也是默认值）。
+数字都经过校准，能直接算出覆盖天数、缺口日与净需求；`scripts/gen_demo_datasets.py` 可重新生成，
+生成时按不变量 I1（分段之和 = 剩余量）与 I4（调拨批次继承计龄）自检。
+
+| 数据集 | SKU | 形态 | 关键事实（10-04 基线） |
+|---|---|---|---|
+| `sku_a_v1` | SKU-A 折叠收纳盒 | 基线样本 | 可售 300 / 日销 25 → 覆盖 12 天，在途 500 于第 42 天可售 |
+| `sku_b_v1` | SKU-B 浴室置物架 | 文档案例 | 可售 320 / 日销 80 → 覆盖 4 天，净需求 1520（对应业务文档算例） |
+| `sku_c_v1` | SKU-C 折叠露营桌 | 畅销断货 | 可售 160 / 日销 38.9 → 覆盖 4.1 天；在途 500 但要 10 天后才可售 |
+| `sku_d_v1` | SKU-D 加厚防潮垫 | 滞销超龄 | 三批入库 106~177 天，可售 920 / 日销 6.4 → 覆盖 143 天、占用资金 20,020 USD |
+| `sku_e_v1` | SKU-E 真空压缩袋 | 促销拉升 | 平时日销 30，促销 uplift 2.4 → 7 日均 51，覆盖被拉到 10.2 天 |
+| `sku_f_v1` | SKU-F 折叠收纳凳 | 跨仓失衡 | WH-A 可售 620（够 56 天）/ WH-B 卖空（覆盖 0 天、次日缺口） |
+| `sku_g_v1` | SKU-G 厨房置物架 | 退货高发 + 账实差异 | 3 单待质检；盘点账面 360 / 实盘 328（差 32 件、723.20 USD） |
+| `sku_h_v1` | SKU-H 硅胶水壶 | 新品尝鲜 | 只有 12 天销量史、无在途，覆盖 8.6 天（样本少，日均置信度低） |
+
+数据量：8 SKU × 9 个 SKU×仓、18 个批次 / 31 个分段、252 条销售日报、3 张采购单、7 单退货、2 条促销计划。
+
+**故障注入默认全关**：7 类缺陷的 `params` 已钉在 SKU-A 的批次上，答辩时在 P7 打开任意一项，
+只会影响 SKU-A，不会污染其他 SKU 已校准好的形态。
+
 ## 常用命令
 
 ```bash
-make reset          # 清库 + 重新导入 sku_a_v1
+make reset          # 清库 + 重新导入全部演示数据集（8 个 SKU）
 make invariants     # 只跑 I1–I6
 make scan           # 告警巡检：超期审批 + 不变量，写库并 5 分钟内去重
 make alerts         # 列出未确认告警
@@ -181,24 +248,33 @@ make help           # 全部入口
 `scripts/scan_alerts.py` 直接读库、不走 HTTP —— 服务挂了也能用它查现场。
 
 ```bash
+# 先登录换令牌（默认 jwt 模式；dev 模式可直接用 X-Role 头，仅限本机调试）
+TOKEN=$(curl -s -X POST http://127.0.0.1:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"Demo@2026"}' | python -c "import json,sys;print(json.load(sys.stdin)['data']['token'])")
+AUTH="Authorization: Bearer $TOKEN"
+
 # 跑单个场景（也可在 P7 页面点「运行」）
-curl -X POST -H "X-Role: admin" http://127.0.0.1:8000/api/v1/mock/scenarios/S01_baseline_gap/run
+curl -X POST -H "$AUTH" http://127.0.0.1:8000/api/v1/mock/scenarios/S01_baseline_gap/run
 
 # 看一次运行的链路与黄金指标
-curl -H "X-Role: viewer" http://127.0.0.1:8000/api/v1/observability/trace/<trace_id>
-curl -H "X-Role: viewer" "http://127.0.0.1:8000/api/v1/observability/summary?window_minutes=60"
+curl -H "$AUTH" http://127.0.0.1:8000/api/v1/observability/trace/<trace_id>
+curl -H "$AUTH" "http://127.0.0.1:8000/api/v1/observability/summary?window_minutes=60"
 
 # 人工改结论（乐观锁，expected_revision 不匹配返回 409）
-curl -X POST -H "X-Role: approver" -H "Content-Type: application/json" \
+curl -X POST -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"expected_revision":0,"reason":"现场盘点确认数量无误，补充人工核实情况",
        "ops":[{"op":"set_conclusion","value":{"conclusion":"经现场复核，可售 300 件属实，风险降级为观察。"}}]}' \
   http://127.0.0.1:8000/api/v1/runs/<run_id>/revisions
 
 # 确认并关闭告警
-curl -X POST -H "X-Role: operator" -H "Content-Type: application/json" \
+curl -X POST -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"note":"已扩容磁盘并复核，指标恢复"}' \
   http://127.0.0.1:8000/api/v1/observability/alerts/<alert_no>/ack
 ```
+
+> 用某个部门账号登录，能调通的接口就是这个部门权限范围内的那一部分。
+> 例如 `chenhao`（采购专员）登录后调 `/org/users` 会得到 403 —— 这不是配置错误，是设计。
 
 一次完整的自检（需要服务已启动）：
 

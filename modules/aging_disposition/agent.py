@@ -130,6 +130,24 @@ class AgingDispositionAgent(BaseAgent):
             + (f"首选「{recommended['label']}」，净回收 {recommended['net_recovery']} USD（{recommended['days']} 天完成）。" if recommended else "暂无可行方案。")
             + "调拨不重置计龄，仍按首次入库日起算，因此不改善库龄指标，只降低持有成本。"
         )
+        # 提示词要求"说清推荐方案与次优方案的差额"，但差额本身不在输入事实里，
+        # 模型自己减出来的数会被数字落地校验判成编造（实测稳定产出 1398.4 被拦）。
+        # 差额是计算，不是措辞：在这里算好再交给模型，它只负责组织语言。
+        ranked = sorted(
+            [item for item in compare["options"] if item.get("feasible")],
+            key=lambda item: item.get("rank") or 99,
+        )
+        opportunity_cost = None
+        if len(ranked) >= 2:
+            gap = Decimal(str(ranked[0]["net_recovery"])) - Decimal(str(ranked[1]["net_recovery"]))
+            opportunity_cost = {
+                "best_label": ranked[0]["label"],
+                "best_net_recovery": ranked[0]["net_recovery"],
+                "runner_up_label": ranked[1]["label"],
+                "runner_up_net_recovery": ranked[1]["net_recovery"],
+                "gap": f"{gap:.2f}",
+            }
+
         text, llm_result = self.explain(
             PROMPT_PATH.read_text(encoding="utf-8"),
             {
@@ -153,6 +171,7 @@ class AgingDispositionAgent(BaseAgent):
                 "holding_cost_30d": holding["value"],
                 "options": compare["options"],
                 "recommendation": compare["recommendation"],
+                "opportunity_cost": opportunity_cost,
                 "excluded": excluded,
                 "draft_conclusion": fallback,
             },
@@ -271,6 +290,7 @@ class AgingDispositionAgent(BaseAgent):
                 },
                 "options": compare["options"],
                 "recommendation": compare["recommendation"],
+                "opportunity_cost": opportunity_cost,
                 "excluded": excluded,
                 "sellable_status": status,
                 "demand_signal": demand,

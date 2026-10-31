@@ -94,7 +94,8 @@ python scripts/backup.py --restore <file> --yes
 | 审批点不动 | 审批单 `expires_at` | 24h 过期属设计行为，重新提一次申请；不要改库强推 |
 | 场景 S05/S07/S08 报错 | 断言 vs 状态码 | 这三条是**反例场景**，用 4xx 证明闸门生效；4xx 不是失败 |
 | `snapshot_version` 对不上 | `make invariants` | 有未闭环写入。先备份，再 `make reset` 回到演示基线 |
-| LLM 全超时 | `LLM_BASE_URL` / 密钥 | 会自动降级为模板输出，业务可用；修好配置后无需重启即可恢复 |
+| LLM 全超时 | `LLM_BASE_URL` / 密钥 | 会自动降级为模板输出，业务可用；**改完 `.env` 必须 `launcher.py restart`**——`get_settings()` 是进程级单例（`core/config.py:154`），不重启配置不会生效 |
+| 告警列表满屏「Agent 降级运行（无 LLM）」 | `curl /api/v1/health` 看 `llm_mode` | `llm_mode=null` 说明 `.env` 里 `LLM_BASE_URL`/`LLM_MODEL` 为空，`get_llm()` 返回 `NullLLM`，每次运行都会记一条 `RUN_DEGRADED`（`core/obs/alerts.py:24`）。这是设计行为不是故障：数值与方案不受影响，只有措辞回落模板。配好 `.env` 并重启后新运行为 `live`；已积压的 open 告警用 `POST /api/v1/observability/alerts/{alert_no}/ack` 逐条确认 |
 | 数字看着不对 | P2/P4 的公式说明与证据 | 数值全部来自确定性计算工具，可点证据看 `source_table#source_pk` |
 
 ---
@@ -120,11 +121,19 @@ schema 版本记录在 `schema_migration` 表，启动时会比对；出现「�
 
 ## 6. 安全基线（对外暴露前逐条确认）
 
-- [ ] `AUTH_MODE=token` 且 `API_TOKENS` 已配置（`dev` 模式信任 `X-Role` 请求头，等于没有鉴权）
+- [ ] `AUTH_MODE=jwt`（默认值）且 `AUTH_SECRET` 已显式配置（长度 ≥ 16）。
+      **不要用 `dev`**——它信任 `X-Role` 请求头，等于任何人都能自封管理员；
+      即便误配了，启动时也会因缺少 `WH_ALLOW_DEV_AUTH=1` 而拒绝起服务
+- [ ] 首次部署后立刻登录 `admin` 修改初始口令（`Demo@2026` 是公开的），
+      并按实际组织在「账号管理」里建号、在「角色权限」里核对授权
+- [ ] 令牌密钥决定所有登录态：轮换 `AUTH_SECRET` 会让所有人立即掉线，安排在低峰期
 - [ ] `CORS_ORIGINS` 只列真实域名，**不允许 `*`**（启动时会直接校验报错）
-- [ ] 反向代理上启用 HTTPS，并让 uvicorn 带 `--proxy-headers`
+- [ ] 反向代理上启用 HTTPS，并让 uvicorn 带 `--proxy-headers`；
+      `X-Forwarded-For` 未透传时登录审计里的 IP 会全部是 127.0.0.1
 - [ ] 安全响应头已生效：`X-Content-Type-Options` / `X-Frame-Options` / `Content-Security-Policy` / `Referrer-Policy`
 - [ ] `/api/v1/docs` 是否需要对外（默认开启，正式环境建议关掉或加网关鉴权）
+- [ ] `/api/v1/auth/demo-accounts` 必须关闭（`WH_DEMO_HINTS=0`），
+      否则登录页会把全部演示账号和口令列出来
 - [ ] `data/` 目录权限收敛到服务账号，备份文件不要放在 Web 可访问目录
 - [ ] 日志里不出现 token（`API_TOKENS` 的 actor 用前 8 位代替全量凭据）
 

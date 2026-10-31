@@ -9,10 +9,32 @@
 """
 
 import json
+import os
 import urllib.error
 import urllib.request
 
 B = "http://127.0.0.1:8000/api/v1"
+_TOKEN: str | None = None
+
+
+def _token() -> str:
+    """对运行中的服务要先登录。冒烟脚本用 admin 账号，口令可用环境变量覆盖。"""
+    global _TOKEN
+    if _TOKEN:
+        return _TOKEN
+    password = os.getenv("SMOKE_PASSWORD", "Demo@2026")
+    request = urllib.request.Request(
+        B + "/auth/login",
+        method="POST",
+        data=json.dumps({"username": "admin", "password": password}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request) as response:
+            _TOKEN = json.load(response)["data"]["token"]
+    except urllib.error.HTTPError as exc:
+        raise SystemExit(f"登录失败（{exc.code}）：请确认 admin 口令，或设置 SMOKE_PASSWORD") from exc
+    return _TOKEN
 
 
 def call(method, path, body=None, role="admin"):
@@ -20,7 +42,7 @@ def call(method, path, body=None, role="admin"):
         B + path,
         method=method,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"X-Role": role, "Content-Type": "application/json"},
+        headers={"Authorization": f"Bearer {_token()}", "Content-Type": "application/json"},
     )
     try:
         with urllib.request.urlopen(req) as resp:

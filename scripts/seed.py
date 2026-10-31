@@ -17,7 +17,7 @@ from scripts._bootstrap import boot  # noqa: E402
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", default="sku_a_v1,sku_b_v1", help="逗号分隔，all 表示全部")
+    parser.add_argument("--dataset", default="all", help="逗号分隔，all 表示 mock/datasets 下全部")
     parser.add_argument("--keep-faults", action="store_true", default=True)
     args = parser.parse_args()
     boot()

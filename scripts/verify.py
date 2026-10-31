@@ -19,6 +19,11 @@ sys.path.insert(0, str(ROOT))
 # 必须在 import core.config 之前设置，否则 get_settings() 已按默认库地址缓存
 VERIFY_DB = ROOT / "data" / "verify.db"
 os.environ["DATABASE_URL"] = "sqlite:///" + VERIFY_DB.as_posix()
+# 验收脚本走 dev 鉴权：它验的是业务不变量，不是登录流程（登录在 test_auth.py 里单独验）。
+# 不设这两个变量的话，默认的 jwt 模式会让每个 HTTP 调用都 401，12 个场景全红——
+# 而失败原因看上去像业务问题，实际只是"没带令牌"。
+os.environ["AUTH_MODE"] = "dev"
+os.environ["WH_ALLOW_DEV_AUTH"] = "1"
 
 from core.db.session import get_session  # noqa: E402
 from mock.scenarios import runner  # noqa: E402

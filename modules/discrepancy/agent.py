@@ -46,7 +46,13 @@ class DiscrepancyAgent(BaseAgent):
         window_days = max(1, min(int(payload.get("window_days", 7) or 7), 30))
         count_task_id = (payload.get("count_event_id") or "").strip()
 
-        count = self._require(tools, "get_count_result", count_task_id=count_task_id)
+        count = self._require(
+            tools,
+            "get_count_result",
+            count_task_id=count_task_id,
+            sku=sku,
+            warehouse_code=(payload.get("warehouse_code") or None),
+        )
         if not count or not count.get("found"):
             raise invalid_argument(
                 "未找到盘点结果事件，无法启动差异诊断（需先由 WMS 推送 count.completed）",

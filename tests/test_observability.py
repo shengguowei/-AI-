@@ -97,8 +97,21 @@ def test_token_mode_rejects_wrong_token_even_with_role_header():
 def test_settings_validate_catches_misconfiguration():
     with pytest.raises(ValueError):
         _settings(auth_mode="token", api_tokens=()).validate()
-    with pytest.raises(ValueError):
-        _settings(auth_mode="jwt").validate()
+    # jwt 模式密钥过短：HS256 的签名可被离线枚举，等同于没有签名
+    with pytest.raises(ValueError) as short_secret:
+        _settings(auth_mode="jwt", auth_secret="short").validate()
+    assert "AUTH_SECRET" in str(short_secret.value)
+
+
+def test_dev_mode_requires_explicit_optin(monkeypatch):
+    """dev 模式等于"谁都能自封管理员"，必须显式开开关才能启动。
+
+    这个用例守的是一条部署纪律：把"用 dev 模式上线"从一次疏忽变成两次主动操作。
+    """
+    monkeypatch.delenv("WH_ALLOW_DEV_AUTH", raising=False)
+    with pytest.raises(ValueError) as exc:
+        _settings(auth_mode="dev").validate()
+    assert "WH_ALLOW_DEV_AUTH" in str(exc.value)
 
 
 # ---------------------------------------------------------------- 接口

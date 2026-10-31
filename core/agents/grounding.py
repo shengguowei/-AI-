@@ -25,6 +25,10 @@ from typing import Any
 
 # 带小数或整数的数字；前后不允许紧邻字母/数字，避免把 SKU-A1 里的 1 抓出来
 _NUMBER = re.compile(r"(?<![\w.\-])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?![\w\-])")
+# 收集「出处」时允许带负号：payload 常把净损益存成 "-292.8000"，
+# 上面的 _NUMBER 故意不认前导减号（否则会从日期里撕出碎片），
+# 但这样一来负数事实就整个进不了允许集合。
+_SIGNED_NUMBER = re.compile(r"(?<![\w.])(-?\d{1,3}(?:,\d{3})+|-?\d+(?:\.\d+)?)(?![\w\-])")
 # 日期、时间、单号：这些不是"结论里的业务数字"，不该参与核对
 _SKIP_TOKENS = [
     re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?"),
@@ -64,16 +68,21 @@ def _walk_numbers(node: Any, out: set[Decimal]) -> None:
         except InvalidOperation:  # pragma: no cover - 理论不可达
             return
         out.add(value.normalize())
+        # 负数的绝对值也算有出处。净回收/净损益为负时 payload 存 -292.8000，
+        # 模型叙述常写成「成本 292.8」或用 Unicode 减号（−292.8）分隔，导致
+        # 符号对不上而被判成编造。符号是方向不是新数值，不该整段回落。
+        out.add(abs(value).normalize())
         # 百分比写法：payload 里是 0.25，文字里可能写 25%
         out.add((value * 100).normalize())
         out.add((value / 100).normalize())
         return
     if isinstance(node, str):
         # 字符串里嵌的数字也算有出处（比如 "13 天" 这类预先拼好的文案）
-        for raw in _NUMBER.findall(_scrub(node)):
+        for raw in _SIGNED_NUMBER.findall(_scrub(node)):
             value = _to_decimal(raw)
             if value is not None:
                 out.add(value.normalize())
+                out.add(abs(value).normalize())
         return
     if isinstance(node, dict):
         for item in node.values():

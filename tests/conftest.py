@@ -19,6 +19,19 @@ os.environ.setdefault("MOCK_LATENCY_MS", "0")
 os.environ["RATE_LIMIT_PER_MINUTE"] = "1000000"
 os.environ["WRITE_RATE_LIMIT_PER_MINUTE"] = "1000000"
 os.environ["LOG_LEVEL"] = "WARNING"
+# 测试必须与本机是否配了 .env 无关：显式置空 LLM 三项，强制回落到 NullLLM。
+# 置成空串而不是 pop，是因为 config._load_env_file 只在 "key not in os.environ"
+# 时才从 .env 读——pop 掉等于让 .env 重新灌进来。空串既挡住 .env，又让
+# llm_enabled=False（= bool("") 为假），偏「降级」行为的用例才有确定性。
+# 需要验证真实模型的用例应在自己体内用 override_settings 显式打开。
+os.environ["LLM_BASE_URL"] = ""
+os.environ["LLM_MODEL"] = ""
+os.environ["LLM_API_KEY"] = ""
+# 功能测试沿用 dev 鉴权（X-Role 头），这样一百多个既有用例不必为了"先登录拿令牌"
+# 而全部重写；登录与权限本身在 test_auth.py 里用 jwt 模式单独验证。
+# WH_ALLOW_DEV_AUTH 是启动门禁：dev 模式等价于"谁都能自封管理员"，必须显式开启。
+os.environ["AUTH_MODE"] = "dev"
+os.environ["WH_ALLOW_DEV_AUTH"] = "1"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

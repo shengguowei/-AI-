@@ -57,6 +57,21 @@ def test_thousand_separator_is_normalised():
     assert audit_text("涉及金额 1,200 USD。", payload).ok
 
 
+def test_negative_fact_can_be_quoted_without_sign():
+    """净回收为负时 payload 存 -292.8000，文字里写「成本 292.8」不该判成编造。
+
+    符号是方向不是新数值：模型说「移除净回收 -292.8」和「移除成本 292.8」
+    引的是同一个已经算出来的数，回落模板只会让读者以为模型算错了。
+    """
+    payload = {"net_recovery": "-292.8000", "cost": "620.4000"}
+    assert audit_text("移除至海外仓净回收 -292.8 USD，成本 620.4 USD。", payload).ok
+    assert audit_text("移除方案成本 292.8 USD。", payload).ok
+    # Unicode 减号（U+2212）也常见于模型输出，同样要放行
+    assert audit_text("移除方案净回收 −292.8 USD。", payload).ok
+    # 但真正没出现过的数字仍然要拦
+    assert audit_text("移除方案净回收 888.8 USD。", payload).unsupported == ["888.8"]
+
+
 def test_allowed_numbers_collects_nested_values():
     allowed = allowed_numbers({"a": [1, {"b": "13 天"}], "c": 2.5})
     assert {str(v) for v in allowed} >= {"1", "13", "2.5"}

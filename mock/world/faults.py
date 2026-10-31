@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from core.db.models import (
     Batch,
     BatchSegment,
+    InboundOrder,
     InboundOrderLine,
     InventoryLedger,
     MockFault,
@@ -109,11 +110,16 @@ def _short_receipt(session: Session, clock, params: dict) -> dict:
 
 def _late_arrival(session: Session, clock, params: dict) -> dict:
     days = int(params.get("days", 6))
-    line = session.execute(
-        select(InboundOrderLine).where(InboundOrderLine.status.in_(["open", "in_transit"])).order_by(
-            InboundOrderLine.expected_sellable_date
+    stmt = select(InboundOrderLine).where(InboundOrderLine.status.in_(["open", "in_transit"]))
+    # 多 SKU 演示库下，"最早可售日的在途行"会随机落到别的 SKU 上，
+    # 破坏那个 SKU 已校准好的覆盖天数；给 params.sku 即可钉住作用对象。
+    if params.get("sku"):
+        stmt = stmt.where(InboundOrderLine.sku == params["sku"])
+    if params.get("po_no"):
+        stmt = stmt.join(InboundOrder, InboundOrder.id == InboundOrderLine.inbound_order_id).where(
+            InboundOrder.po_no == params["po_no"]
         )
-    ).scalars().first()
+    line = session.execute(stmt.order_by(InboundOrderLine.expected_sellable_date)).scalars().first()
     if line is None:
         return {"applied": False}
     if line.expected_sellable_date:

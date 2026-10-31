@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import random
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -121,6 +122,48 @@ def _parse_dt(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _as_list(value: Any) -> list[dict[str, Any]]:
+    """数据集里同一个字段既可写成对象也可写成数组，统一成数组处理。"""
+    if not value:
+        return []
+    return [value] if isinstance(value, dict) else list(value)
+
+
+def _sales_series(spec: dict[str, Any], start: datetime, seed: Any) -> list[tuple[date, int]]:
+    """把一条销售规格展开成逐日序列。
+
+    四个形态字段都可省略；全省略时结果与旧数据集完全一致（恒定 `qty_per_day`），
+    因此既有数据集与场景断言不受影响。给出时：
+      trend        近端相对远端的日均增幅（0.01 = 今天比 30 天前高约 30%）
+      noise        逐日相对抖动（0.15 = ±15%），用固定种子，可复现
+      weekend_dip  周末下滑比例（0.25 = 周六日销量打七五折）
+      promo        促销期倍数，形如 [{"start": "...", "end": "...", "uplift": 2.4}]
+    """
+    days = int(spec.get("days", 30))
+    base = float(spec.get("qty_per_day", 0))
+    trend = float(spec.get("trend", 0))
+    noise = float(spec.get("noise", 0))
+    weekend_dip = float(spec.get("weekend_dip", 0))
+    promos = [
+        (date.fromisoformat(item["start"]), date.fromisoformat(item["end"]), float(item.get("uplift", 1)))
+        for item in _as_list(spec.get("promo"))
+    ]
+    rng = random.Random(f"{seed}:{spec['sku']}:{spec['warehouse_code']}")
+    series: list[tuple[date, int]] = []
+    for offset in range(days):
+        stat_date = start.date() - timedelta(days=offset)
+        factor = 1 - trend * offset
+        if weekend_dip and stat_date.weekday() >= 5:
+            factor *= 1 - weekend_dip
+        for begin, end, uplift in promos:
+            if begin <= stat_date <= end:
+                factor *= uplift
+        if noise:
+            factor *= 1 + rng.uniform(-noise, noise)
+        series.append((stat_date, max(int(round(base * factor)), 0)))
+    return series
+
+
 def load(session: Session, name: str, clock) -> dict[str, Any]:
     data = read_dataset(name)
     now = clock.now()
@@ -201,17 +244,15 @@ def load(session: Session, name: str, clock) -> dict[str, Any]:
             )
         )
 
-    sales = data.get("sales")
-    if sales:
-        for offset in range(int(sales.get("days", 30))):
-            stat_date = start.date() - timedelta(days=offset)
+    for spec in _as_list(data.get("sales")):
+        for stat_date, qty in _sales_series(spec, start, data.get("seed", 42)):
             session.add(
                 SalesDaily(
                     id=ulid(),
-                    sku=sales["sku"],
-                    warehouse_code=sales["warehouse_code"],
+                    sku=spec["sku"],
+                    warehouse_code=spec["warehouse_code"],
                     stat_date=stat_date,
-                    qty=int(sales.get("qty_per_day", 0)),
+                    qty=qty,
                     source_system="bi:mock",
                     snapshot_version=None,
                     created_at=start,
@@ -431,7 +472,7 @@ def reset(
     """
     from core.domain import snapshot as snapshot_service
 
-    datasets = datasets or ["sku_a_v1"]
+    datasets = datasets or available_datasets() or ["sku_a_v1"]
     fault_state = [(row.code, row.enabled, dict(row.params or {})) for row in session.execute(select(MockFault)).scalars()]
     wipe(session)
     if not keep_faults:
@@ -461,8 +502,11 @@ def reset(
                 row.params = params
         session.flush()
     apply_faults(session, clock)
-    for item in loaded:
-        snapshot_service.create_snapshot(session, clock.now(), generated_by=f"seed:{item['dataset']}")
+    # 一次装载多个数据集时，中途版本只是"装了一半"的中间态（P8 会看到一串残缺快照）。
+    # 只对最终状态落一版：单数据集仍按原命名，多数据集标 seed:all。
+    if loaded:
+        label = f"seed:{loaded[0]['dataset']}" if len(loaded) == 1 else f"seed:all({len(loaded)})"
+        snapshot_service.create_snapshot(session, clock.now(), generated_by=label)
     session.flush()
     return {"datasets": loaded, "snapshot_version": snapshot_service.current_version(session)}
 
@@ -477,8 +521,12 @@ def load_policies(session: Session, clock) -> int:
 
 
 def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str, Any]:
-    """首次初始化：数据集 + 制度 + 故障字典 + 快照。"""
-    return reset(session, clock, datasets=datasets or ["sku_a_v1", "sku_b_v1"], keep_faults=True)
+    """首次初始化：数据集 + 制度 + 故障字典 + 快照。
+
+    不指定数据集时装 `mock/datasets/` 下全部 `sku_*.json` —— 演示库里有多形态 SKU，
+    默认只装 sku_a 会让首屏只剩一个样本。
+    """
+    return reset(session, clock, datasets=datasets or available_datasets() or ["sku_a_v1"], keep_faults=True)
 
 
 def active_datasets(session: Session) -> list[dict[str, Any]]:

@@ -49,7 +49,7 @@ seed:
 	$(PY) scripts/seed.py --dataset sku_a_v1
 
 reset:
-	$(PY) scripts/reset.py --dataset sku_a_v1
+	$(PY) scripts/reset.py --dataset all
 
 dev:
 	$(API)
