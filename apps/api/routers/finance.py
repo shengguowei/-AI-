@@ -21,6 +21,7 @@ from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import (
     Approval,
+    Batch,
     InboundOrder,
     InboundOrderLine,
     InventorySnapshot,
@@ -168,6 +169,162 @@ def holding_cost(ctx: Ctx, days: int = Query(30, ge=1, le=365)) -> dict:
             "items": items,
             "total": {"amount": f"{total:.4f}", "currency": "USD"},
             "note": "按「占用金额 × 年化 28% × 实际库龄 ÷ 365」计算，库龄超过窗口天数按窗口上限计",
+        },
+    )
+
+
+@router.get("/cost-basis")
+def cost_basis(ctx: Ctx) -> dict:
+    """成本口径对照：批次实价 vs 全公司现存加权。
+
+    **为什么不是"移动加权平均"。** 移动加权需要每次出库时的加权单价，也就是
+    成本流水的历史：`inventory_ledger` 只记 `qty_delta`，没有成本字段，也没法补
+    （历史事件已经过去，无法用今天的成本倒推出库单价）。所以这里做的是
+    **现存加权**：按当前在库批次的数量给 SKU 加权出一个统一单价。它能回答
+    "如果全公司统一按加权价记账，哪个仓的账面会升、哪个会降、升降多少"，
+    但不能回答"上个月出库成本是多少"——后者需要账套，不是一张对比表能补的。
+
+    **为什么合计差额恒为 0。** 加权单价 = Σ金额 ÷ Σ数量，用它乘回同一批数量，
+    和必然回到 Σ金额。这不是巧合，是恒等式。逐仓差额非零（因为各仓批次实价不同），
+    但同一 SKU 各仓差额相加必然为 0——**这个 0 就是自检**：如果不是 0，
+    说明有行被重复计入或漏计，比任何"看起来合理"的金额都值得相信。
+    """
+    ctx.require("read")
+    rows = _lines(ctx)
+    if not rows:
+        return respond(
+            ctx,
+            {
+                "items": [],
+                "by_sku": [],
+                "totals": {"qty": 0, "batch_amount": "0.0000", "weighted_amount": "0.0000", "diff_amount": "0.0000"},
+                "note": "当前快照没有库存行",
+            },
+        )
+
+    # 第一步：按 SKU 汇总数量与金额，得到全公司现存加权单价
+    sku_qty: dict[str, int] = defaultdict(int)
+    sku_amount: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    for row in rows:
+        qty = row.available_qty + row.reserved_qty + row.unsellable_qty + row.frozen_qty
+        if qty <= 0:
+            # 数量为 0 的行不参与加权：它既不该贡献成本，也不该出现在对照表里
+            continue
+        sku_qty[row.sku] += qty
+        sku_amount[row.sku] += Decimal(str(row.amount or 0))
+
+    weighted_unit: dict[str, Decimal] = {
+        sku: (sku_amount[sku] / Decimal(sku_qty[sku])) for sku in sku_qty if sku_qty[sku] > 0
+    }
+
+    # 第二步：按**批次**汇总，逐批比两种口径。
+    #
+    # 按仓库聚合会把"同一个仓里有 20 块的和 30 块的货"抹成"均价 25"，
+    # 而批次口径的整个价值就在于把那两个 20 和 30 留在纸面上——
+    # 按仓聚合等于用加权口径去解释加权口径，什么都没解释。
+    buckets: dict[str, dict] = {}
+    for row in rows:
+        qty = row.available_qty + row.reserved_qty + row.unsellable_qty + row.frozen_qty
+        if qty <= 0:
+            continue
+        bucket = buckets.setdefault(
+            row.batch_id,
+            {
+                "batch_id": row.batch_id,
+                "sku": row.sku,
+                "warehouse_code": row.warehouse_code,
+                "qty": 0,
+                "batch_amount": Decimal("0"),
+                "currency": row.currency,
+            },
+        )
+        bucket["qty"] += qty
+        bucket["batch_amount"] += Decimal(str(row.amount or 0))
+
+    batch_nos: dict[str, str] = {}
+    if buckets:
+        batch_nos = {
+            batch.id: batch.batch_no
+            for batch in ctx.session.execute(
+                select(Batch).where(Batch.id.in_(list(buckets.keys())))
+            ).scalars()
+        }
+
+    items = []
+    for batch_id, bucket in sorted(buckets.items(), key=lambda pair: (pair[1]["sku"], pair[1]["warehouse_code"], pair[0])):
+        qty = bucket["qty"]
+        batch_amount = bucket["batch_amount"]
+        unit = weighted_unit[bucket["sku"]]
+        weighted_amount = (unit * Decimal(qty)).quantize(Decimal("0.0001"))
+        diff = (weighted_amount - batch_amount).quantize(Decimal("0.0001"))
+        items.append(
+            {
+                "batch_id": batch_id,
+                "batch_no": batch_nos.get(batch_id),
+                "sku": bucket["sku"],
+                "warehouse_code": bucket["warehouse_code"],
+                "qty": qty,
+                "batch": {
+                    "unit_cost": f"{(batch_amount / Decimal(qty)):.4f}",
+                    "amount": f"{batch_amount:.4f}",
+                },
+                "weighted": {"unit_cost": f"{unit:.4f}", "amount": f"{weighted_amount:.4f}"},
+                "diff_amount": f"{diff:.4f}",
+                # 差异不是"算错了"，是"这一批的实价比全公司均价高还是低"。
+                # 直接写清楚原因，比在页面上留一行看不懂的数字有用。
+                "diff_reason": (
+                    "本批实价高于加权均价，按加权口径记账会减值"
+                    if diff < 0
+                    else "本批实价低于加权均价，按加权口径记账会增值"
+                    if diff > 0
+                    else "与加权均价一致"
+                ),
+                "currency": bucket["currency"],
+            }
+        )
+
+    by_sku = []
+    for sku in sorted(sku_qty):
+        amount = sku_amount[sku]
+        weighted_amount = (weighted_unit[sku] * Decimal(sku_qty[sku])).quantize(Decimal("0.0001"))
+        by_sku.append(
+            {
+                "sku": sku,
+                "qty": sku_qty[sku],
+                "weighted_unit_cost": f"{weighted_unit[sku]:.4f}",
+                "batch_amount": f"{amount:.4f}",
+                "weighted_amount": f"{weighted_amount:.4f}",
+                # 恒等式：同一 SKU 各仓差额相加为 0（允许 4 位小数舍入残差）
+                "diff_amount": f"{(weighted_amount - amount).quantize(Decimal('0.0001')):.4f}",
+            }
+        )
+
+    total_qty = sum(sku_qty.values())
+    batch_total = sum(sku_amount.values(), Decimal("0"))
+    weighted_total = (
+        sum((Decimal(item["weighted"]["amount"]) for item in items), Decimal("0"))
+    ).quantize(Decimal("0.0001"))
+    return respond(
+        ctx,
+        {
+            "items": items,
+            "by_sku": by_sku,
+            "totals": {
+                "qty": total_qty,
+                "batch_amount": f"{batch_total:.4f}",
+                "weighted_amount": f"{weighted_total:.4f}",
+                "diff_amount": f"{(weighted_total - batch_total).quantize(Decimal('0.0001')):.4f}",
+                # 两个口径的数量必须完全一致：口径只影响单价，不影响数量。
+                # 这里比对的是"逐仓汇总"与"按 SKU 汇总"两个视角的总数量，
+                # 不相等就说明分组逻辑写错了（漏了某个仓或多算了一次）。
+                "qty_matches": sum(item["qty"] for item in items) == sum(item["qty"] for item in by_sku),
+            },
+            "note": (
+                "批次口径 = 每条快照行按自身批次实价计价（当前估值与持有成本的默认口径）；"
+                "加权口径 = 按 SKU 全公司现存数量加权出的统一单价重估。"
+                "两者数量完全一致，合计差额恒为 0（重加权不改变总额），逐个仓库的差额可正可负。"
+                "移动加权历史成本需要成本流水，当前流水表没有成本字段，故不提供。"
+            ),
         },
     )
 

@@ -23,6 +23,20 @@ import { JsonBlock } from "../components/ui";
 
 const { Text } = Typography;
 
+// 审批状态的中文与配色。`partially_approved` 必须有独立文案：
+// 显示成"部分通过"用户才知道还差签字，显示成"待审批"会以为一级都没过。
+const APPROVAL_STATUS: Record<string, { label: string; color: string }> = {
+  pending: { label: "待审批", color: "orange" },
+  partially_approved: { label: "部分通过", color: "blue" },
+  approved: { label: "已通过", color: "green" },
+  rejected: { label: "已驳回", color: "red" },
+  expired: { label: "已超时", color: "default" },
+};
+
+// 还在等人处理的状态：与后端 `OPEN_APPROVAL_STATUSES` 一份语义。
+// 少算 partially_approved，二级单批完一级之后就从待办里消失了。
+const OPEN_APPROVAL_STATUSES = new Set(["pending", "partially_approved"]);
+
 export default function P6Audit() {
   const { has } = useAuth();
   const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
@@ -114,7 +128,7 @@ export default function P6Audit() {
       });
   };
 
-  const pending = approvals.filter((item) => item.status === "pending");
+  const pending = approvals.filter((item) => OPEN_APPROVAL_STATUSES.has(item.status));
 
   return (
     <div>
@@ -138,7 +152,7 @@ export default function P6Audit() {
                   loading={loading}
                   dataSource={approvals}
                   pagination={{ pageSize: 8 }}
-                  scroll={{ x: 1100 }}
+                  scroll={{ x: 1260 }}
                   columns={[
                     { title: "审批单", dataIndex: "approval_no", width: 170 },
                     {
@@ -160,15 +174,22 @@ export default function P6Audit() {
                       title: "内容",
                       width: 240,
                       render: (_: unknown, row: ApprovalRow) => {
-                        // 调拨单 payload 里没有 sku（按 batch_ids 走），
-                        // 用同一套模板拼会渲染成「× 920 @」这种残句，必须按类型分开。
+                        // 内容列必须按单据类型分别拼：调拨 payload 里没有 sku（按 batch_ids 走），
+                        // 采购审批压根不是 Agent 单（biz_id 指向采购单，没有 action.payload），
+                        // 用同一套模板拼就会渲染成「undefined × undefined @undefined」。
                         const payload = (row.action?.payload || {}) as Record<string, any>;
+                        const biz = row.biz as
+                          | { biz_no?: string; supplier?: string; warehouse_code?: string; sku_count?: number; qty?: number; first_sku?: string }
+                          | null
+                          | undefined;
                         const text =
-                          row.biz_type === "transfer_request"
-                            ? `${payload.from_warehouse} → ${payload.to_warehouse} · ${payload.qty} 件 · ${(payload.batch_ids || []).length} 个批次`
-                            : row.biz_type === "count_task"
-                              ? `${payload.sku} · 盘点复核 · ${payload.assignee || "待指派"}`
-                              : `${payload.sku} × ${payload.qty} @${payload.warehouse_code}`;
+                          row.biz_type === "purchase_request" && biz
+                            ? `${biz.biz_no} · ${biz.supplier} · ${biz.sku_count ?? 0} 个 SKU 共 ${biz.qty ?? 0} 件 @${biz.warehouse_code}`
+                            : row.biz_type === "transfer_request"
+                              ? `${payload.from_warehouse} → ${payload.to_warehouse} · ${payload.qty} 件 · ${(payload.batch_ids || []).length} 个批次`
+                              : row.biz_type === "count_task"
+                                ? `${payload.sku} · 盘点复核 · ${payload.assignee || "待指派"}`
+                                : `${payload.sku} × ${payload.qty} @${payload.warehouse_code}`;
                         return <Text style={{ fontSize: 12 }}>{text}</Text>;
                       },
                     },
@@ -186,13 +207,38 @@ export default function P6Audit() {
                         ),
                     },
                     {
+                      // 级次进度：这张卡（PO-08）的全部意义就是让人一眼看出
+                      // "这单还没批完、现在卡在第几级、等谁"。只有审批单号和一个
+                      // pending 标签是不够的——用户无法判断到底还差几道签字。
+                      title: "级次",
+                      width: 150,
+                      render: (_: unknown, row: ApprovalRow) => {
+                        if (!row.steps?.length) {
+                          return (
+                            <Text type="secondary" style={{ fontSize: 12 }}>
+                              单级
+                            </Text>
+                          );
+                        }
+                        const done = row.steps.filter((step) => step.status === "approved").length;
+                        return (
+                          <Space size={4}>
+                            <Tag bordered={false} color={row.current_level ? "processing" : "default"} style={{ fontSize: 11 }}>
+                              {done}/{row.level_total}
+                            </Tag>
+                            <Text style={{ fontSize: 12 }}>
+                              {row.current_level ? `第 ${row.current_level} 级 · ${row.current_label}` : "已终结"}
+                            </Text>
+                          </Space>
+                        );
+                      },
+                    },
+                    {
                       title: "状态",
                       dataIndex: "status",
                       width: 100,
                       render: (value: string) => (
-                        <Tag color={value === "approved" ? "green" : value === "rejected" ? "red" : value === "expired" ? "default" : "orange"}>
-                          {value}
-                        </Tag>
+                        <Tag color={APPROVAL_STATUS[value]?.color || "default"}>{APPROVAL_STATUS[value]?.label || value}</Tag>
                       ),
                     },
                     { title: "快照", dataIndex: "snapshot_version", width: 180, render: (v: string) => <Text type="secondary" style={{ fontSize: 11 }}>{v}</Text> },
@@ -200,35 +246,46 @@ export default function P6Audit() {
                     {
                       title: "操作",
                       width: 300,
-                      render: (_: unknown, row: ApprovalRow) =>
-                        row.status === "pending" && row.can_decide === false ? (
-                          // 有 approval:read 但没这类单的审批权（采购员、仓储作业员）：
+                      render: (_: unknown, row: ApprovalRow) => {
+                        // 判定顺序按"这张单此刻能不能被我批"来，而不是先看 status：
+                        // 分级单批到第二级时状态是 partially_approved，既不是 pending
+                        // 也不是终态，用 status === "pending" 判断会让第二个审批人
+                        // 看不到按钮，单子当场卡死。
+                        if (row.can_decide) {
+                          return (
+                            <Space>
+                              <Input
+                                size="small"
+                                placeholder="驳回原因（≥5 字）"
+                                style={{ width: 130 }}
+                                value={reasons[row.approval_id] || ""}
+                                onChange={(event) => setReasons({ ...reasons, [row.approval_id]: event.target.value })}
+                              />
+                              <Button size="small" type="primary" onClick={() => decide(row, "approve")}>
+                                通过
+                              </Button>
+                              <Button size="small" danger onClick={() => decide(row, "reject")}>
+                                驳回
+                              </Button>
+                            </Space>
+                          );
+                        }
+                        if (row.status === "pending" || row.status === "partially_approved") {
+                          // 有 approval:read 但这一级不归我批（采购员、或还没轮到我的上级）：
                           // 给他看，不给他按钮。写成 disabled 按钮更糟——用户会反复点、
-                          // 以为是系统卡了，而实际上是"这单不该由你批"。
-                          <Tag bordered={false} color="default">
-                            非本岗审批
-                          </Tag>
-                        ) : row.status === "pending" ? (
-                          <Space>
-                            <Input
-                              size="small"
-                              placeholder="驳回原因（≥5 字）"
-                              style={{ width: 130 }}
-                              value={reasons[row.approval_id] || ""}
-                              onChange={(event) => setReasons({ ...reasons, [row.approval_id]: event.target.value })}
-                            />
-                            <Button size="small" type="primary" onClick={() => decide(row, "approve")}>
-                              通过
-                            </Button>
-                            <Button size="small" danger onClick={() => decide(row, "reject")}>
-                              驳回
-                            </Button>
-                          </Space>
-                        ) : row.can_execute === false && row.status === "approved" ? (
+                          // 以为是系统卡了，而实际上是"这单轮不到你批"。
+                          return (
+                            <Tag bordered={false} color="default">
+                              {row.decide_blocked_by || "非本岗审批"}
+                            </Tag>
+                          );
+                        }
+                        if (row.can_execute === false && row.status === "approved") {
                           // 管理层能批但不能执行（没有 execute 能力）：批完由仓储落地。
                           // 这是职责分离的正常结果，不是故障，所以给一句解释而不是灰按钮。
-                          <Tag bordered={false}>已批 · 待执行方落地</Tag>
-                        ) : (
+                          return <Tag bordered={false}>已批 · 待执行方落地</Tag>;
+                        }
+                        return (
                           <Button
                             size="small"
                             disabled={row.status !== "approved"}
@@ -237,7 +294,8 @@ export default function P6Audit() {
                           >
                             执行
                           </Button>
-                        ),
+                        );
+                      },
                     },
                   ]}
                 />

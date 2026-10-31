@@ -11,8 +11,9 @@ const { Text } = Typography;
 /**
  * 财务部工作台。
  *
- * 四个页签回答四个问题：钱压在哪些货上（估值）、压着的代价是多少（持有成本）、
- * 还有多少钱在外面（采购敞口）、多少钱在等批（审批台账）。
+ * 五个页签回答五个问题：钱压在哪些货上（估值）、压着的代价是多少（持有成本）、
+ * 还有多少钱在外面（采购敞口）、多少钱在等批（审批台账）、
+ * 换个成本口径账面会怎么变（成本口径对照）。
  *
  * 全是 GET —— `fin_analyst` 在能力表里没有 draft / decide。财务在系统里做的是
  * 核对与记账，改库存、批采购属于业务侧；财务一旦能直接改，账实差异就再也
@@ -64,6 +65,38 @@ type LedgerPayload = {
   totals: { count: number; pending_amount: { amount: string; currency: string } };
 };
 
+type CostBasisItem = {
+  batch_id: string;
+  batch_no: string | null;
+  sku: string;
+  warehouse_code: string;
+  qty: number;
+  batch: { unit_cost: string; amount: string };
+  weighted: { unit_cost: string; amount: string };
+  diff_amount: string;
+  diff_reason: string;
+};
+
+type CostBasisPayload = {
+  items: CostBasisItem[];
+  by_sku: {
+    sku: string;
+    qty: number;
+    weighted_unit_cost: string;
+    batch_amount: string;
+    weighted_amount: string;
+    diff_amount: string;
+  }[];
+  totals: {
+    qty: number;
+    batch_amount: string;
+    weighted_amount: string;
+    diff_amount: string;
+    qty_matches: boolean;
+  };
+  note: string;
+};
+
 const STATUS_LABELS: Record<string, { label: string; color: string }> = {
   draft: { label: "草稿", color: "default" },
   pending_approval: { label: "待审批", color: "orange" },
@@ -78,7 +111,7 @@ const STATUS_LABELS: Record<string, { label: string; color: string }> = {
 export default function P15Finance() {
   const [groupBy, setGroupBy] = useState<"sku" | "warehouse" | "warehouse_sku">("sku");
   const { data, error, loading, reload } = useAsync(async () => {
-    const [valuation, holding, exposure, ledger] = await Promise.all([
+    const [valuation, holding, exposure, ledger, costBasis] = await Promise.all([
       api.get<{ groups: ValuationGroup[]; totals: { amount: { amount: string; currency: string }; qty: number; sku_count: number } }>(
         `/finance/valuation?group_by=${groupBy}`,
       ),
@@ -87,15 +120,22 @@ export default function P15Finance() {
       ),
       api.get<ExposurePayload>("/finance/purchase-exposure"),
       api.get<LedgerPayload>("/finance/approval-ledger"),
+      api.get<CostBasisPayload>("/finance/cost-basis"),
     ]);
-    return { valuation: valuation.data, holding: holding.data, exposure: exposure.data, ledger: ledger.data };
+    return {
+      valuation: valuation.data,
+      holding: holding.data,
+      exposure: exposure.data,
+      ledger: ledger.data,
+      costBasis: costBasis.data,
+    };
   }, [groupBy]);
 
   if (loading) return <LoadingState tip="正在按快照口径估值…" />;
   if (error) return <ErrorState error={error} onRetry={reload} />;
   if (!data) return null;
 
-  const { valuation, holding, exposure, ledger } = data;
+  const { valuation, holding, exposure, ledger, costBasis } = data;
 
   return (
     <div>
@@ -336,6 +376,102 @@ export default function P15Finance() {
                     </Card>
                   </Col>
                 </Row>
+              ),
+            },
+            {
+              key: "cost-basis",
+              label: "成本口径",
+              children: (
+                <div>
+                  <Row gutter={[12, 12]} style={{ marginBottom: 10 }}>
+                    <Col xs={12} md={6}>
+                      <KpiCard
+                        title="批次口径合计"
+                        value={Number(costBasis.totals.batch_amount).toLocaleString("en-US", { maximumFractionDigits: 0 })}
+                        suffix="USD"
+                        hint="按每批实价计价（估值口径）"
+                      />
+                    </Col>
+                    <Col xs={12} md={6}>
+                      <KpiCard
+                        title="加权口径合计"
+                        value={Number(costBasis.totals.weighted_amount).toLocaleString("en-US", { maximumFractionDigits: 0 })}
+                        suffix="USD"
+                        hint="按 SKU 现存数量加权后重估"
+                      />
+                    </Col>
+                    <Col xs={12} md={6}>
+                      <KpiCard
+                        title="合计差额"
+                        value={Number(costBasis.totals.diff_amount).toFixed(2)}
+                        suffix="USD"
+                        tone="warn"
+                        hint="恒为 0：重加权不改变总额"
+                      />
+                    </Col>
+                    <Col xs={12} md={6}>
+                      <KpiCard
+                        title="数量一致性"
+                        value={costBasis.totals.qty_matches ? "一致" : "不一致"}
+                        hint={`两口径合计 ${costBasis.totals.qty} 件`}
+                      />
+                    </Col>
+                  </Row>
+                  <Table<CostBasisItem>
+                    size="small"
+                    rowKey="batch_id"
+                    dataSource={costBasis.items}
+                    pagination={{ pageSize: 10, size: "small" }}
+                    scroll={{ x: 920 }}
+                    locale={{ emptyText: "当前快照没有可计价批次" }}
+                    columns={[
+                      { title: "批次", dataIndex: "batch_no", width: 120, className: "mono" },
+                      { title: "SKU", dataIndex: "sku", width: 100, className: "mono" },
+                      { title: "仓", dataIndex: "warehouse_code", width: 80, className: "mono" },
+                      { title: "件数", dataIndex: "qty", width: 80, align: "right" },
+                      {
+                        title: "批次单价",
+                        dataIndex: "batch",
+                        width: 110,
+                        align: "right",
+                        render: (value: { unit_cost: string }) => <MoneyText value={value.unit_cost} />,
+                      },
+                      {
+                        title: "加权单价",
+                        dataIndex: "weighted",
+                        width: 110,
+                        align: "right",
+                        render: (value: { unit_cost: string }) => <Text type="secondary">{Number(value.unit_cost).toFixed(2)}</Text>,
+                      },
+                      {
+                        title: "批次金额",
+                        dataIndex: "batch",
+                        width: 120,
+                        align: "right",
+                        render: (value: { amount: string }) => <MoneyText value={value.amount} />,
+                      },
+                      {
+                        title: "重估差额",
+                        dataIndex: "diff_amount",
+                        width: 120,
+                        align: "right",
+                        render: (value: string) => (
+                          <Text type={Number(value) < 0 ? "danger" : Number(value) > 0 ? "success" : "secondary"}>
+                            {Number(value) > 0 ? "+" : ""}
+                            {Number(value).toFixed(2)}
+                          </Text>
+                        ),
+                      },
+                      {
+                        title: "差异原因",
+                        dataIndex: "diff_reason",
+                        ellipsis: true,
+                        render: (value: string) => <Text type="secondary" style={{ fontSize: 12 }}>{value}</Text>,
+                      },
+                    ]}
+                  />
+                  <Alert type="info" showIcon style={{ marginTop: 10 }} message="两个口径怎么读" description={costBasis.note} />
+                </div>
               ),
             },
             {

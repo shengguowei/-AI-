@@ -6,11 +6,22 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy import select
 
+from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.auth import rbac
-from core.db.models import ActionLog, ActionRequest, Approval, AppUser
+from core.db.models import (
+    OPEN_APPROVAL_STATUSES,
+    ActionLog,
+    ActionRequest,
+    Approval,
+    AppUser,
+    InboundOrder,
+    InboundOrderLine,
+    Supplier,
+)
 from core.errors import not_found
+from core.gate import approval as approval_gate
 from core.gate.rules import ROLE_CAPABILITIES, can_decide
 from core.tools.action import ActionService
 
@@ -35,6 +46,36 @@ def _dept_of(code: str | None) -> dict | None:
         return None
     dept = rbac.DEPT_BY_CODE.get(code, {})
     return {"code": code, "name": dept.get("name", code), "color": dept.get("color", "default")}
+
+
+def _biz_view(session, biz_type: str, biz_id: str | None) -> dict | None:
+    """非 Agent 单据的业务摘要。
+
+    Agent 发起的单据 `biz_id` 指向 `action_request`，列表里已经有 `action.payload`
+    可以拼出"内容"列；但采购审批的 `biz_id` 指向 `inbound_order`，走同一套读取
+    就会得到 None，前端渲染成 `undefined × undefined @undefined`。这里把采购单的
+    关键信息按单据类型单独取出来，前端不必再为一个类型去猜 payload 的键。
+    """
+    if biz_type != "purchase_request" or not biz_id:
+        return None
+    order = session.get(InboundOrder, biz_id)
+    if order is None:
+        return None
+    lines = session.execute(
+        select(InboundOrderLine.sku, InboundOrderLine.qty_ordered).where(
+            InboundOrderLine.inbound_order_id == order.id
+        )
+    ).all()
+    supplier = session.get(Supplier, order.supplier_id)
+    return {
+        "biz_no": order.po_no,
+        "supplier": supplier.name if supplier else order.supplier_id,
+        "warehouse_code": order.warehouse_code,
+        "status": order.status,
+        "sku_count": len(lines),
+        "qty": sum(int(line.qty_ordered) for line in lines),
+        "first_sku": lines[0].sku if lines else None,
+    }
 
 
 def _requester_view(session, actor: str) -> dict:
@@ -68,18 +109,127 @@ class DecideRequest(BaseModel):
     amount_approved: dict | None = None
 
 
+def _step_view(step) -> dict:
+    return {
+        "level": step.level,
+        "role": step.role,
+        "label": step.label,
+        "status": step.status,
+        "decided_by": step.decided_by,
+        "decided_at": step.decided_at.isoformat() if step.decided_at else None,
+        "note": step.note,
+    }
+
+
+def _steps_by_approval(session, approval_ids: list[str]) -> dict[str, list]:
+    """一次把这一页所有审批单的级次取回来，避免逐行 N+1 查询。"""
+    from core.db.models import ApprovalStep
+
+    grouped: dict[str, list] = {}
+    if not approval_ids:
+        return grouped
+    rows = (
+        session.execute(
+            select(ApprovalStep)
+            .where(ApprovalStep.approval_id.in_(approval_ids))
+            .order_by(ApprovalStep.level)
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        grouped.setdefault(row.approval_id, []).append(row)
+    return grouped
+
+
+# 审批状态的中文。前端也有一份同样的映射，但后端要让"为什么按钮不可点"
+# 这句话本身能读，不能返回 approved 这种英文给用户看。
+STATUS_LABELS = {
+    "pending": "待审批",
+    "partially_approved": "部分通过",
+    "approved": "已通过",
+    "rejected": "已驳回",
+    "expired": "已超时",
+}
+
+
+def _blocked_reason(role: str, status: str, biz_type: str, steps: list, current) -> str | None:
+    """按钮不可点时给出人话原因。可点返回 None。"""
+    if status not in OPEN_APPROVAL_STATUSES:
+        # 终态就说终态：显示"已终态"等于什么都没说，用户仍需自己去猜是被驳了还是过了
+        return STATUS_LABELS.get(status, status)
+    if not can_decide(role, biz_type):
+        return "本岗无此类单据的审批权"
+    if current is not None:
+        return f"等待第 {current.level} 级（{current.label}）"
+    return "还在处理中"
+
+
+def _can_decide_now(role: str, status: str, biz_type: str, steps: list) -> bool:
+    """这张单现在能不能被当前角色批。
+
+    单级单（无级次）沿用原逻辑；分级单还要求"轮到这一级"，否则管理层会在
+    第 1 级就点通过——按钮可点但接口 403，是最让人怀疑"权限乱了"的体验。
+    """
+    if status not in OPEN_APPROVAL_STATUSES:
+        return False
+    if not can_decide(role, biz_type):
+        return False
+    if not steps:
+        return status == "pending"
+    current = approval_gate.current_step(steps)
+    if current is None:
+        return False
+    return role in (current.role, "admin")
+
+
+def _sweep(ctx: Ctx) -> None:
+    """把超时未批完的分级单据退回，并留痕。
+
+    放在读列表与做决定之前执行，而不是起后台定时任务：演示环境没有调度器，
+    而且"打开审批页就能看到单据已超时退回"比"等一个定时器"更容易验证。
+    代价是 GET 带了写副作用——这里可以接受，因为它是一次**按时间确定**的
+    状态推进（同一时刻重复调用只有第一次生效），不是随机的数据修改。
+    """
+    expired = approval_gate.sweep_expired(ctx.session, ctx.clock.now())
+    for approval in expired:
+        audit.record(
+            ctx,
+            "approval_expired",
+            {
+                "approval_id": approval.id,
+                "approval_no": approval.approval_no,
+                "biz_id": approval.biz_id,
+                "amount": str(approval.amount) if approval.amount is not None else None,
+                "expires_at": approval.expires_at.isoformat(),
+            },
+            # 不是当前打开页面的人做的决定
+            actor="system:timeout",
+        )
+
+
 @router.get("")
 def list_approvals(ctx: Ctx, status: str | None = "pending", biz_type: str | None = None) -> dict:
     ctx.require("read")
+    _sweep(ctx)
     stmt = select(Approval)
     if status and status != "all":
-        stmt = stmt.where(Approval.status == status)
+        # 默认的「待处理」必须把 partially_approved 也算上：那类单还在等人签，
+        # 却既不是 pending 也不是终态，漏掉就从所有人的待办里消失了。
+        if status == "pending":
+            stmt = stmt.where(Approval.status.in_(OPEN_APPROVAL_STATUSES))
+        else:
+            stmt = stmt.where(Approval.status == status)
     if biz_type:
         stmt = stmt.where(Approval.biz_type == biz_type)
     rows = ctx.session.execute(stmt.order_by(Approval.requested_at.desc())).scalars().all()
+    steps_map = _steps_by_approval(ctx.session, [row.id for row in rows])
     items = []
     for row in rows:
         action = ctx.session.get(ActionRequest, row.biz_id)
+        steps = steps_map.get(row.id, [])
+        current = approval_gate.current_step(steps)
+        can_now = _can_decide_now(ctx.role, row.status, row.biz_type, steps)
         items.append(
             {
                 "approval_id": row.id,
@@ -92,13 +242,22 @@ def list_approvals(ctx: Ctx, status: str | None = "pending", biz_type: str | Non
                 # "这张单从哪个部门来、现在压在谁这里"，所以读取时补一次关联。
                 "requester": _requester_view(ctx.session, row.requested_by),
                 # 前端据此决定"通过/驳回"按钮是否可点，而不是靠菜单猜测。
-                "can_decide": row.status == "pending" and can_decide(ctx.role, row.biz_type),
+                "can_decide": can_now,
+                # 按钮不可点时给出原因，前端直接显示，避免用户以为界面坏了。
+                # 可点时必须为 None：填一句"等待第 1 级"，前端会当成阻断信息显示出来。
+                "decide_blocked_by": None if can_now else _blocked_reason(ctx.role, row.status, row.biz_type, steps, current),
                 # 审批权与执行权是两条线：管理层只批不执行，仓储主管批完自己落地。
                 "can_execute": "execute" in ROLE_CAPABILITIES.get(ctx.role, set()),
                 "requested_at": row.requested_at.isoformat(),
                 "expires_at": row.expires_at.isoformat(),
                 "amount": {"amount": f"{row.amount:.4f}", "currency": row.currency} if row.amount is not None else None,
                 "snapshot_version": row.snapshot_version,
+                # 分级进度：空列表 = 单级审批（无金额单据 / 历史单据）
+                "steps": [_step_view(step) for step in steps],
+                "current_level": current.level if current else None,
+                "current_label": current.label if current else None,
+                "level_total": len(steps),
+                "biz": _biz_view(ctx.session, row.biz_type, row.biz_id),
                 "action": {
                     "action_id": action.id,
                     "action_no": action.action_no,
@@ -139,7 +298,10 @@ def get_approval(ctx: Ctx, approval_id: str) -> dict:
             "expires_at": row.expires_at.isoformat(),
             "amount": {"amount": f"{row.amount:.4f}", "currency": row.currency} if row.amount is not None else None,
             "snapshot_version": row.snapshot_version,
+            "biz": _biz_view(ctx.session, row.biz_type, row.biz_id),
             "action": {"action_id": action.id, "action_no": action.action_no, "status": action.status, "payload": action.payload, "idempotency_key": action.idempotency_key} if action else None,
+            # 明细页要能回答"这张单走到第几级、前几级谁签的字、各自说了什么"
+            "steps": [_step_view(step) for step in approval_gate.steps_of(ctx.session, approval_id)],
             "evidence": (log.evidence if log else None),
             "suggestion": (log.suggestion if log else None),
         },
@@ -152,6 +314,9 @@ def decide(ctx: Ctx, approval_id: str, payload: DecideRequest) -> dict:
     # 能力层只回答"这个人有没有审批权"，不回答"能不能批这一类"——
     # 后者在服务层按 ACTION_TYPE_ROLES 判，职责分离不在路由里做。
     ctx.require_perm("approval:decide")
+    # 先扫一遍超时单：否则批一张"其实已经过了 24 小时"的单，会出现
+    # "同意"点下去却被告知已过期（甚至把已退回的采购单又批成通过）。
+    _sweep(ctx)
     service = ActionService(ctx.session, ctx.clock)
     result = service.decide(
         approval_id, payload.decision, actor=ctx.actor, role=ctx.role, reason=payload.reason

@@ -548,14 +548,39 @@ export type ApprovalRow = {
     display_name: string;
     dept: { code: string; name: string; color: string } | null;
   };
-  /** 当前账号能不能批这张单。后端按 ACTION_TYPE_ROLES 判定，前端只照着渲染按钮 */
+  /** 当前账号能不能批这张单。后端按 ACTION_TYPE_ROLES + 当前级次角色判定，前端只照着渲染按钮 */
   can_decide?: boolean;
+  /** 按钮不可点的原因（"等待第 2 级（采购负责人）"等），直接显示给用户，避免以为界面坏了 */
+  decide_blocked_by?: string | null;
   /** 能不能执行已批动作（审批权与执行权是两回事：管理层只批不执行） */
   can_execute?: boolean;
+  /** 分级审批的级次进度。空数组 = 单级审批（无金额单据 / 历史单据） */
+  steps?: {
+    level: number;
+    role: string;
+    label: string;
+    status: "pending" | "approved" | "rejected" | "skipped";
+    decided_by?: string | null;
+    decided_at?: string | null;
+    note?: string | null;
+  }[];
+  current_level?: number | null;
+  current_label?: string | null;
+  level_total?: number;
   requested_at: string;
   expires_at: string;
   amount?: { amount: string; currency: string } | null;
   snapshot_version: string;
+  /** 非 Agent 单据的业务摘要（采购单走这条，它没有 action.payload 可拼） */
+  biz?: {
+    biz_no?: string;
+    supplier?: string;
+    warehouse_code?: string;
+    status?: string;
+    sku_count?: number;
+    qty?: number;
+    first_sku?: string;
+  } | null;
   action?: { action_id: string; action_no: string; status: string; payload: Record<string, any>; risk_level: string } | null;
 };
 

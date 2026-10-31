@@ -94,6 +94,16 @@ type OrderRow = {
   delay_days: number;
   modes: string[];
   lines: OrderLine[];
+  /** 审批进度：分级审批后采购员最关心"卡在谁那里"，而不是"待审批"三个字 */
+  approval?: {
+    approval_no: string;
+    status: string;
+    level_total: number;
+    current_level: number | null;
+    current_label: string | null;
+    expires_at: string;
+  } | null;
+  approval_no?: string | null;
 };
 
 type SupplierRow = {
@@ -175,8 +185,12 @@ export default function P12Purchasing() {
   const submitApproval = async (poNo: string) => {
     setBusy(true);
     try {
-      const res = await api.post<{ approval_no: string }>(`/purchasing/orders/${poNo}/submit`);
-      message.success(`已提交审批：${res.data.approval_no}`);
+      const res = await api.post<{ approval_no: string; next: string; steps: { label: string }[] }>(
+        `/purchasing/orders/${poNo}/submit`,
+      );
+      // 提交后必须告诉采购员"要几级、现在等谁"：分级审批下，"已提交"三个字
+      // 不足以让人判断这单多久能批下来。
+      message.success(`已提交 ${res.data.steps.length} 级审批：${res.data.approval_no} · ${res.data.next}`);
       reload();
     } catch (caught: any) {
       message.error(caught.message || "提交失败");
@@ -302,7 +316,7 @@ export default function P12Purchasing() {
       rowKey="po_no"
       dataSource={orders}
       pagination={{ pageSize: 10, size: "small" }}
-      scroll={{ x: 1080 }}
+      scroll={{ x: 1230 }}
       locale={{ emptyText: "还没有采购单" }}
       expandable={{
         expandedRowRender: (row) => (
@@ -361,6 +375,38 @@ export default function P12Purchasing() {
             ) : (
               "—"
             ),
+        },
+        {
+          title: "审批进度",
+          width: 150,
+          render: (_: unknown, row) => {
+            const approval = row.approval;
+            // 没有审批单 = 还没提交；提交了但停在半路 = 卡在某级。两种都写清楚，
+            // 只写"待审批"会让人以为单子还在等人，其实可能是没人有权批。
+            if (!approval) {
+              return (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  未发起
+                </Text>
+              );
+            }
+            if (approval.current_level) {
+              const done = approval.current_level - 1;
+              return (
+                <Space size={4}>
+                  <Tag bordered={false} color="processing" style={{ fontSize: 11 }}>
+                    {done}/{approval.level_total}
+                  </Tag>
+                  <Text style={{ fontSize: 12 }}>{approval.current_label}</Text>
+                </Space>
+              );
+            }
+            return (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {approval.level_total ? `已终结 · ${approval.level_total} 级` : "单级审批"}
+              </Text>
+            );
+          },
         },
         {
           title: "操作",

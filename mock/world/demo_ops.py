@@ -119,6 +119,7 @@ def seed_service_tickets(session, clock) -> dict[str, int]:
                     "sla_hours": sla_hours,
                 },
                 status=status,
+                priority=priority,
                 assignee=assignee,
                 due_at=created_at + timedelta(hours=sla_hours),
                 created_at=created_at,

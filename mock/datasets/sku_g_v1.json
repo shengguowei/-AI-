@@ -3,7 +3,7 @@
   "version": "1.0",
   "seed": 42,
   "clock_start": "2026-10-04T08:00:00Z",
-  "description": "退货高发 + 账实差异：3 单已回仓待质检，10-04 盘点账面 360 / 实盘 328",
+  "description": "退货高发 + 账实差异：3 单已回仓待质检，10-04 盘点账面 360 / 实盘 328；第二批赶上涨价（22.6 → 25.8），用于成本口径对照",
   "warehouses": [
     {
       "code": "WH-A",
@@ -84,7 +84,7 @@
       "warehouse_code": "WH-A",
       "first_received_at": "2026-08-25T02:00:00Z",
       "qty_received": 180,
-      "unit_cost": 22.6,
+      "unit_cost": 25.8,
       "bin_code": "F-01-02",
       "quality_status": "good",
       "segments": [
