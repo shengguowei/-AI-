@@ -1,0 +1,74 @@
+"""业务动作审计的单一写入口。
+
+**为什么要有这个文件。** 系统里留痕有两条路径：
+
+1. Agent 走的动作（`action_request` → `approval` → `execute`），
+   由 `core/tools/action.py` 统一写 `action_log`，天然带 `run_id` / `tool_trace` / 模型版本；
+2. 人直接在页面上点出来的动作（下采购单、改 ETA、流转工单、启停促销），
+   不经过 Agent，也就没有 `action_request`。
+
+第 2 类此前是**没有痕迹**的：采购和物流各自在 router 里手抄了一份 `ActionLog(...)`，
+客服和运营干脆只把说明塞进 `payload.notes` 和响应里回显一下就丢了。后果不是"少几条日志"，
+而是审计页（P6）只看得见机器干的活、看不见人干的活——而恰恰是人的这些动作在改变库存金额、
+改变促销状态、改变客户承诺时间。
+
+所以把第 2 类收敛到一个函数：所有人工动作都从这里落库，`decision` 取固定枚举，
+`evidence` 里放"改前 / 改后 / 依据"。审计页只需要按 `decision` 过滤，就能拼出
+"人做过什么"，不必再去翻四张业务表的 payload 差分。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from apps.api.deps import Ctx
+from core.db.models import ActionLog
+from core.db.sequence import next_code
+from core.ids import ulid
+
+# 人工动作的 decision 枚举。集中在这里而不是散在 router 里，是为了：
+# ① 审计页的筛选项能自动对齐；② 新加的 decision 一眼看得出有没有重名；
+# ③ 写错一个字符串不会静默产生一类查不到的日志。
+DECISIONS: dict[str, str] = {
+    # 采购：`purchase_drafted` / `purchase_submitted` 是已在库里的历史取值，
+    # 不改名——改名等于让旧日志变成查不到的孤儿，而审计最忌讳"历史突然断了"。
+    # 是否强制下单不单开 decision，记在 evidence.forced 里：它是同一动作的修饰，
+    # 而不是另一类动作。
+    "purchase_drafted": "采购单下单",
+    "purchase_submitted": "采购单提交审批",
+    "eta_updated": "在途批次改期",
+    "service_ticket_transitioned": "客服工单流转",
+    "promotion_status_changed": "促销状态变更",
+    # 超时退回不是人点的，但必须留痕：采购单从"待审批"回到"草稿"这件事，
+    # 事后一定会有人问"谁撤的单"。decision_by 记为 system:timeout。
+    "approval_expired": "审批超时退回",
+}
+
+
+def record(ctx: Ctx, decision: str, evidence: dict[str, Any], *, actor: str | None = None) -> None:
+    """记一条人工动作审计。
+
+    调用方负责"成功才写"：先做完校验、再改数据、最后调这里。放在校验之前写，
+    就会出现"日志有、事实无"——审计页说某人改过 ETA，而 ETA 其实没动。
+    这比不留痕更难解释，因为它看起来像有据可查。
+
+    `actor` 默认为当前登录人；系统定时判定（审批超时退回）用显式的
+    `system:timeout`，不能记在当前打开页面的人头上——那是别人的动作。
+
+    `evidence` 里的值必须是 JSON 可序列化的：日期用 `isoformat()`，
+    Decimal 用 `str()`。SQLite / MySQL 的 JSON 列不会替你转换，
+    塞进去一个 `date` 会在 flush 时抛 `TypeError`，而且只在真的有数据时才炸。
+    """
+    now = ctx.clock.now()
+    ctx.session.add(
+        ActionLog(
+            id=ulid(),
+            log_no=next_code(ctx.session, "action_log", prefix="ALOG", width=6),
+            decision=decision,
+            decision_by=actor or ctx.actor,
+            decision_at=now,
+            evidence=evidence,
+            trace_id=ctx.trace_id,
+            created_at=now,
+        )
+    )

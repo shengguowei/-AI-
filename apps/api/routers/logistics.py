@@ -18,12 +18,11 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
-from core.db.models import ActionLog, InboundOrder, InboundOrderLine, Supplier
-from core.db.sequence import next_code
+from core.db.models import InboundOrder, InboundOrderLine, Supplier
 from core.errors import invalid_argument, not_found
-from core.ids import ulid
 from core.tools import query as query_tools
 from core.tools.spec import ToolContext
 
@@ -203,23 +202,16 @@ def update_eta(ctx: Ctx, line_id: str, payload: EtaRequest) -> dict:
     line.expected_sellable_date = payload.expected_arrival_date + timedelta(days=3)
     line.updated_at = ctx.clock.now()
     ctx.session.flush()
-    ctx.session.add(
-        ActionLog(
-            id=ulid(),
-            log_no=next_code(ctx.session, "action_log", prefix="ALOG", width=6),
-            decision="eta_updated",
-            decision_by=ctx.actor,
-            decision_at=ctx.clock.now(),
-            evidence={
-                "line_id": line_id,
-                "sku": line.sku,
-                "before": before.isoformat() if before else None,
-                "after": payload.expected_arrival_date.isoformat(),
-                "reason": payload.reason,
-            },
-            trace_id=ctx.trace_id,
-            created_at=ctx.clock.now(),
-        )
+    audit.record(
+        ctx,
+        "eta_updated",
+        {
+            "line_id": line_id,
+            "sku": line.sku,
+            "before": before.isoformat() if before else None,
+            "after": payload.expected_arrival_date.isoformat(),
+            "reason": payload.reason,
+        },
     )
     return respond(
         ctx,

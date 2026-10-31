@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import Batch, ProductMapping, PromotionPlan, ReturnCase
@@ -226,6 +227,23 @@ def set_status(ctx: Ctx, plan_id: str, payload: StatusRequest) -> dict:
     before = plan.status
     plan.status = payload.status
     ctx.session.flush()
+    # 促销启停不是"改个字段"：`promotion_plan` 是 A3 库龄 Agent 判断"这批货有没有
+    # 促销承接"的输入。启动方案会让 Agent 下次诊断的结论从"建议做促销"变成
+    # "按方案推进"，这个因果链必须在审计里留下起点，否则结论变了却查不出为什么。
+    audit.record(
+        ctx,
+        "promotion_status_changed",
+        {
+            "plan_id": plan.id,
+            "sku": plan.sku,
+            "marketplace": plan.marketplace,
+            "start_date": plan.start_date.isoformat(),
+            "end_date": plan.end_date.isoformat(),
+            "before": before,
+            "after": payload.status,
+            "reason": payload.reason,
+        },
+    )
     return respond(ctx, {"plan_id": plan.id, "before": before, "status": plan.status, "reason": payload.reason})
 
 
