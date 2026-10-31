@@ -266,6 +266,17 @@ export default function DeptWorkbench({
 
   const { data, error, loading, reload } = useAsync<Loaded>(load, [profile?.user_id]);
 
+  // 注意：这个 useMemo 必须在所有提前 return 之前。之前它写在 loading 分支
+  // 后面，首帧 loading=true 少调一个 hook、数据到位后多调一个，直接触发
+  // React error #310（渲染过程中 hook 数量变化）把整个工作台崩掉。
+  const dept = useMemo<DeptInfo>(() => {
+    if (canCross && deptCode) {
+      const found = depts.find((item) => item.code === deptCode);
+      if (found) return found;
+    }
+    return profile?.dept as DeptInfo;
+  }, [canCross, deptCode, depts, profile?.dept]);
+
   const todos = useMemo(() => {
     if (!data) return [];
     const overview = data.overview;
@@ -311,13 +322,6 @@ export default function DeptWorkbench({
   if (error) return <ErrorState error={error} onRetry={reload} />;
   if (!data || !profile) return <Empty description="暂无数据" />;
 
-  const dept = useMemo<DeptInfo>(() => {
-    if (canCross && deptCode) {
-      const found = depts.find((item) => item.code === deptCode);
-      if (found) return found;
-    }
-    return profile?.dept as DeptInfo;
-  }, [canCross, deptCode, depts, profile?.dept]);
   const cards = kpiCards(DEPT_KPI[dept.code] || DEPT_KPI.EXEC, data.overview);
   const maxBucket = Math.max(1, ...(data.aging?.buckets || []).map((item) => item.qty));
   const viewingOther = canCross && dept.code !== profile.dept.code;

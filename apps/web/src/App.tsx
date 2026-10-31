@@ -272,6 +272,24 @@ const PAGES: PageDef[] = [
 const PAGE_BY_KEY = new Map(PAGES.map((item) => [item.key, item]));
 const KEYS = PAGES.map((item) => item.key);
 
+/** 一级分组的图标。分组是导航结构不是页面，图标只起视觉锚点作用。 */
+const GROUP_ICONS: Record<string, React.ReactNode> = {
+  我的工作台: <HomeOutlined />,
+  仓储作业: <InboxOutlined />,
+  决策与审计: <AuditOutlined />,
+  采购与物流: <ShoppingOutlined />,
+  运营与客服: <TeamOutlined />,
+  财务与成本: <ReconciliationOutlined />,
+  组织与系统: <SafetyOutlined />,
+};
+
+const groupKeyOf = (group: string) => `group:${group}`;
+
+function groupOfPage(key: PageKey): string {
+  const group = PAGE_BY_KEY.get(key)?.group;
+  return group ? groupKeyOf(group) : "";
+}
+
 function isPageKey(value: string): value is PageKey {
   return (KEYS as string[]).includes(value);
 }
@@ -306,6 +324,28 @@ function AppShell() {
 
   /** 当前账号能看到的页面。菜单、路由、标题全部从这一个列表推导。 */
   const visiblePages = useMemo(() => PAGES.filter((item) => has(item.permission)), [has]);
+
+  // 分级菜单：一级 = 模块分组（可折叠），二级 = 组内页面。
+  // 组本身不配权限点——组内页面全部被权限过滤掉时组自然消失，
+  // "财务角色看不到仓储组"就是这句话的直接结果，不需要为组再写一份权限。
+  const menuItems = useMemo(() => {
+    const groups = Array.from(new Set(visiblePages.map((item) => item.group)));
+    return groups.map((group) => ({
+      key: `group:${group}`,
+      icon: GROUP_ICONS[group],
+      label: group,
+      children: visiblePages
+        .filter((item) => item.group === group)
+        .map((item) => ({ key: item.key, icon: item.icon, label: item.label })),
+    }));
+  }, [visiblePages]);
+
+  // 当前页所在分组自动展开；手动收起的分组保持收起，不跟页面切换抢状态。
+  const [openGroups, setOpenGroups] = useState<string[]>(() => [groupOfPage(route.page)]);
+  useEffect(() => {
+    const target = groupOfPage(page);
+    setOpenGroups((prev) => (prev.includes(target) ? prev : [...prev, target]));
+  }, [page]);
 
   const canAccess = useCallback((key: PageKey) => visiblePages.some((item) => item.key === key), [visiblePages]);
 
@@ -388,15 +428,6 @@ function AppShell() {
   const current = PAGE_BY_KEY.get(page) || visiblePages[0];
   const dept = profile.dept;
 
-  // 按 group 拼 Menu items，保持 PAGES 里的书写顺序
-  const menuItems = Array.from(new Set(visiblePages.map((item) => item.group))).map((group) => ({
-    type: "group" as const,
-    label: group,
-    children: visiblePages
-      .filter((item) => item.group === group)
-      .map((item) => ({ key: item.key, icon: item.icon, label: item.label })),
-  }));
-
   return (
     <Layout style={{ minHeight: "100vh" }}>
       <Sider width={216} theme="dark" breakpoint="lg" collapsedWidth={0}>
@@ -411,6 +442,8 @@ function AppShell() {
           mode="inline"
           aria-label="页面导航"
           selectedKeys={[page]}
+          openKeys={openGroups}
+          onOpenChange={(keys) => setOpenGroups(keys as string[])}
           onClick={(info) => setPage(info.key)}
           items={menuItems}
         />
@@ -419,7 +452,7 @@ function AppShell() {
             <ClusterOutlined /> {dept.name}
           </div>
           <div className="sider-foot-line sider-foot-muted">
-            {profile.permissions.length} 项权限 · 菜单按权限点生成
+            {profile.permissions.length} 项权限 · 菜单按权限分级展示
           </div>
         </div>
       </Sider>
