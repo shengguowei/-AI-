@@ -33,10 +33,36 @@
       "leadtime_days_p90": 42,
       "on_time_rate": 0.86,
       "moq": 2000
+    },
+    {
+      "code": "SUP-01B",
+      "name": "东莞捷迅制造有限公司",
+      "country": "CN",
+      "currency": "USD",
+      "leadtime_days_mean": 14,
+      "leadtime_days_p90": 18,
+      "on_time_rate": 0.95,
+      "moq": 500
+    },
+    {
+      "code": "SUP-01C",
+      "name": "越南北宁家居有限责任公司",
+      "country": "VN",
+      "currency": "USD",
+      "leadtime_days_mean": 48,
+      "leadtime_days_p90": 62,
+      "on_time_rate": 0.78,
+      "moq": 2000
     }
   ],
   "supplier_leadtimes": [
     {"supplier_code": "SUP-01", "sku": "SKU-A", "mean_days": 35, "p90_days": 42, "source": "history", "effective_from": "2026-01-01"}
+  ],
+  "supplier_quotes": [
+    {"quote_no": "Q-2026-0146", "supplier_code": "SUP-01", "sku": "SKU-A", "currency": "USD", "min_qty": 0, "unit_price": 26.8, "leadtime_days": 35, "valid_from": "2026-01-01", "valid_to": "2026-12-31", "source": "quote:contract"},
+    {"quote_no": "Q-2026-0147", "supplier_code": "SUP-01", "sku": "SKU-A", "currency": "USD", "min_qty": 3000, "unit_price": 25.4, "leadtime_days": 35, "valid_from": "2026-01-01", "valid_to": "2026-12-31", "source": "quote:contract"},
+    {"quote_no": "Q-2026-0211", "supplier_code": "SUP-01B", "sku": "SKU-A", "currency": "USD", "min_qty": 500, "unit_price": 27.6, "leadtime_days": 14, "valid_from": "2026-07-01", "valid_to": "2027-06-30", "source": "quote:rfq"},
+    {"quote_no": "Q-2026-0088", "supplier_code": "SUP-01C", "sku": "SKU-A", "currency": "USD", "min_qty": 2000, "unit_price": 24.1, "leadtime_days": 48, "valid_from": "2025-10-01", "valid_to": "2026-09-30", "source": "quote:rfq"}
   ],
   "batches": [
     {

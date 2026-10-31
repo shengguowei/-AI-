@@ -8,6 +8,7 @@ import {
   DatePicker,
   InputNumber,
   Modal,
+  Radio,
   Row,
   Space,
   Table,
@@ -37,6 +38,37 @@ const { Text } = Typography;
  * 前置状态，另建一张表会立刻出现两张表谁是真值的问题。
  */
 
+/** 报价候选（PO-09）。同一张报价单可能带阶梯起订量，min_qty 是该价格的门槛。 */
+type QuoteCandidate = {
+  quote_no: string;
+  supplier_code: string;
+  supplier_name: string;
+  currency: string;
+  unit_price: string;
+  min_qty: number;
+  tier_note: string | null;
+  leadtime_days: number | null;
+  leadtime_source: string | null;
+  on_time_rate: number | null;
+  valid_from: string;
+  valid_to: string | null;
+  source: string;
+  reason?: string;
+};
+
+type QuoteBlock = {
+  sku: string;
+  basis: { as_of: string; qty: number; currency: string; rule: string };
+  candidates: QuoteCandidate[];
+  expired: QuoteCandidate[];
+  excluded: QuoteCandidate[];
+  below_min: QuoteCandidate[];
+  best_price: QuoteCandidate | null;
+  best_leadtime: QuoteCandidate | null;
+  comparable: boolean;
+  tradeoff: string | null;
+};
+
 type Suggestion = {
   sku: string;
   warehouse_code: string;
@@ -58,6 +90,8 @@ type Suggestion = {
   amount: { amount: string; currency: string };
   feasible: boolean;
   conflicts: string[];
+  /** 净需求为 0 时后端不给比价：不需要买的行列出候选只会误导人换供应商 */
+  quotes?: QuoteBlock | null;
 };
 
 type SuggestionPayload = {
@@ -150,6 +184,9 @@ export default function P12Purchasing() {
   const [qty, setQty] = useState<number>(0);
   const [force, setForce] = useState(false);
   const [eta, setEta] = useState<string | null>(null);
+  // 选中的报价单号。默认不填 = 沿用批次成本口径；一旦选中，金额与供应商都跟着这张报价走，
+  // 因为"按 A 家的价却向 B 家下单"在结算时没法解释。
+  const [quoteNo, setQuoteNo] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
   const openDraft = (row: Suggestion) => {
@@ -157,20 +194,28 @@ export default function P12Purchasing() {
     setQty(row.order_qty || 1);
     setForce(false);
     setEta(row.expected_arrival);
+    setQuoteNo(undefined);
   };
 
   const submitDraft = async () => {
     if (!target) return;
     setBusy(true);
     try {
-      const res = await api.post<{ po_no: string; conflicts: string[] }>("/purchasing/orders", {
-        sku: target.sku,
-        warehouse_code: target.warehouse_code,
-        qty,
-        expected_arrival_date: eta,
-        force,
-      });
-      message.success(`已生成采购单 ${res.data.po_no}，状态为草稿，需再提交审批`);
+      const res = await api.post<{ po_no: string; conflicts: string[]; unit_cost: string; cost_source: string; supplier: { name: string } }>(
+        "/purchasing/orders",
+        {
+          sku: target.sku,
+          warehouse_code: target.warehouse_code,
+          qty,
+          expected_arrival_date: eta,
+          force,
+          quote_no: quoteNo,
+        },
+      );
+      const byQuote = quoteNo ? "（按报价计价）" : "（按历史批次成本计价）";
+      message.success(
+        `已生成采购单 ${res.data.po_no}，状态为草稿，需再提交审批${byQuote} · 向 ${res.data.supplier.name} 采购`,
+      );
       setTarget(null);
       reload();
     } catch (caught: any) {
@@ -211,7 +256,7 @@ export default function P12Purchasing() {
       rowKey={(row) => `${row.sku}-${row.warehouse_code}`}
       dataSource={suggestions.items}
       pagination={{ pageSize: 12, size: "small" }}
-      scroll={{ x: 1180 }}
+      scroll={{ x: 1400 }}
       locale={{ emptyText: "当前没有需要补货的 SKU" }}
       columns={[
         {
@@ -270,6 +315,52 @@ export default function P12Purchasing() {
           render: (value: { amount: string; currency: string }) => <MoneyText value={value.amount} />,
         },
         {
+          // 比价列（PO-09）：一眼看到"最便宜的是谁、最快的是谁、二者差多少"。
+          // 只写一个最低价是不够的——采购真正要权衡的是"省下的钱 vs 晚到的天数"，
+          // 而这个取舍必须在不点开任何东西的情况下就能看见。
+          title: "供应商比价",
+          width: 210,
+          render: (_: unknown, row: Suggestion) => {
+            const block = row.quotes;
+            if (!block || !block.best_price) {
+              return (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  无有效报价
+                </Text>
+              );
+            }
+            const cheap = block.best_price;
+            const fast = block.best_leadtime;
+            const onlyOne = !fast || fast.quote_no === cheap.quote_no;
+            return (
+              <div>
+                <Space size={4} wrap>
+                  <Tooltip title={`${cheap.supplier_name} · ${cheap.quote_no} · 有效期至 ${cheap.valid_to || "长期"}`}>
+                    <Tag color="green" bordered={false} style={{ fontSize: 11 }}>
+                      最低 {Number(cheap.unit_price).toFixed(2)}
+                    </Tag>
+                  </Tooltip>
+                  {fast && fast.quote_no !== cheap.quote_no ? (
+                    <Tooltip title={`${fast.supplier_name} · ${fast.leadtime_days} 天到货`}>
+                      <Tag color="blue" bordered={false} style={{ fontSize: 11 }}>
+                        最快 {fast.leadtime_days} 天
+                      </Tag>
+                    </Tooltip>
+                  ) : null}
+                  {onlyOne ? (
+                    <Tag bordered={false} style={{ fontSize: 11 }}>
+                      单一候选
+                    </Tag>
+                  ) : null}
+                </Space>
+                {block.tradeoff ? (
+                  <div style={{ fontSize: 11, color: "#8c8c8c", marginTop: 2 }}>{block.tradeoff}</div>
+                ) : null}
+              </div>
+            );
+          },
+        },
+        {
           title: "可行性",
           width: 108,
           render: (_: unknown, row) =>
@@ -307,6 +398,120 @@ export default function P12Purchasing() {
             ),
         },
       ]}
+      // 展开行列出全部报价候选，包括被排除的三类。
+      // 被排除的必须看得见：看到"某家 24.10 却没进候选"而不知道它已过期，
+      // 用户只会认为界面漏了它，然后去线下打电话询价——系统就白做了。
+      expandable={{
+        rowExpandable: (row) => Boolean(row.quotes?.candidates?.length || row.quotes?.expired?.length),
+        expandedRowRender: (row) => {
+          const block = row.quotes;
+          if (!block) return null;
+          const rows: { label: string; row: QuoteCandidate }[] = [
+            ...block.candidates.map((item) => ({ label: "候选", row: item })),
+            ...block.expired.map((item) => ({ label: "已排除", row: item })),
+            ...block.below_min.map((item) => ({ label: "已排除", row: item })),
+            ...block.excluded.map((item) => ({ label: "已排除", row: item })),
+          ];
+          return (
+            <div style={{ padding: "4px 8px 8px", maxWidth: 880 }}>
+              <div style={{ fontSize: 11.5, color: "#8c8c8c", marginBottom: 6 }}>
+                报价口径：{block.basis.rule}
+                <span style={{ marginLeft: 8 }}>
+                  基准 {block.basis.as_of} · {block.basis.qty} 件 · {block.basis.currency}
+                </span>
+              </div>
+              <Table<{ label: string; row: QuoteCandidate }>
+                size="small"
+                pagination={false}
+                rowKey={(item) => item.row.quote_no}
+                dataSource={rows}
+                columns={[
+                  {
+                    title: "状态",
+                    dataIndex: "label",
+                    width: 84,
+                    render: (value: string, item) =>
+                      value === "候选" ? (
+                        <Tag color="green" bordered={false}>
+                          候选
+                        </Tag>
+                      ) : (
+                        <Tooltip title={item.row.reason}>
+                          <Tag color="default" bordered={false} style={{ cursor: "help" }}>
+                            已排除
+                          </Tag>
+                        </Tooltip>
+                      ),
+                  },
+                  {
+                    title: "供应商",
+                    width: 190,
+                    render: (_: unknown, item) => (
+                      <div>
+                        <div style={{ fontSize: 12 }}>{item.row.supplier_name}</div>
+                        <Text type="secondary" style={{ fontSize: 11 }} className="mono">
+                          {item.row.supplier_code} · {item.row.quote_no}
+                        </Text>
+                      </div>
+                    ),
+                  },
+                  {
+                    title: "单价",
+                    dataIndex: ["row", "unit_price"],
+                    width: 96,
+                    align: "right",
+                    render: (_: unknown, item) => (
+                      <Text delete={item.label !== "候选"} style={{ fontSize: 12 }}>
+                        {Number(item.row.unit_price).toFixed(2)} {item.row.currency}
+                      </Text>
+                    ),
+                  },
+                  {
+                    title: "起订量",
+                    dataIndex: ["row", "min_qty"],
+                    width: 82,
+                    align: "right",
+                    render: (_: unknown, item) => (item.row.min_qty ? `${item.row.min_qty}` : "不限"),
+                  },
+                  {
+                    title: "交期",
+                    width: 92,
+                    align: "right",
+                    render: (_: unknown, item) =>
+                      item.row.leadtime_days === null ? (
+                        "—"
+                      ) : (
+                        <Tooltip
+                          title={
+                            item.row.leadtime_source === "quote" ? "报价单承诺交期" : "取自供应商档案历史均值"
+                          }
+                        >
+                          <span style={{ fontSize: 12 }}>{item.row.leadtime_days} 天</span>
+                        </Tooltip>
+                      ),
+                  },
+                  {
+                    title: "准点率",
+                    width: 82,
+                    align: "right",
+                    render: (_: unknown, item) =>
+                      item.row.on_time_rate === null ? "—" : `${(item.row.on_time_rate * 100).toFixed(0)}%`,
+                  },
+                  {
+                    title: "有效期",
+                    width: 150,
+                    render: (_: unknown, item) => (
+                      <Text type="secondary" style={{ fontSize: 11 }}>
+                        {item.row.valid_from} ~ {item.row.valid_to || "长期"}
+                      </Text>
+                    ),
+                  },
+                ]}
+              />
+            </div>
+          );
+        },
+      }}
     />
   );
 
@@ -608,6 +813,55 @@ export default function P12Purchasing() {
               ) : null}
               {target.moq && qty < target.moq ? (
                 <Alert type="warning" showIcon message={`数量低于 MOQ ${target.moq}，提交会被拒绝`} />
+              ) : null}
+              {target.quotes?.candidates?.length ? (
+                <div>
+                  <div style={{ marginBottom: 6 }}>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      按哪张报价计价（不选则沿用历史批次成本 {Number(target.unit_cost).toFixed(2)}）
+                    </Text>
+                  </div>
+                  <Space direction="vertical" size={4} style={{ width: "100%" }}>
+                    {target.quotes.candidates.map((item) => {
+                      // 起订量高于当前数量时不禁用但仍显示：让用户看见"加到 3000 件就能拿到
+                      // 25.40"，比悄悄隐藏这个档位有用——这正是阶梯价存在的意义。
+                      const reachable = item.min_qty <= qty;
+                      return (
+                        <Radio
+                          key={item.quote_no}
+                          checked={quoteNo === item.quote_no}
+                          onClick={() => setQuoteNo(quoteNo === item.quote_no ? undefined : item.quote_no)}
+                          disabled={!reachable}
+                        >
+                          <span style={{ fontSize: 12 }}>
+                            {item.supplier_name} · {Number(item.unit_price).toFixed(2)} {item.currency}
+                            {item.min_qty ? ` · ${item.min_qty} 件起` : " · 不限量"}
+                            {item.leadtime_days !== null ? ` · ${item.leadtime_days} 天` : ""}
+                          </span>
+                          {!reachable ? (
+                            <Tag bordered={false} style={{ fontSize: 10.5, marginLeft: 6 }}>
+                              需加量至 {item.min_qty} 件
+                            </Tag>
+                          ) : null}
+                        </Radio>
+                      );
+                    })}
+                  </Space>
+                  {target.quotes.expired.length ? (
+                    <Alert
+                      type="info"
+                      showIcon
+                      style={{ marginTop: 6 }}
+                      message={`${target.quotes.expired.length} 张报价已过期，不能用于计价`}
+                      description={target.quotes.expired
+                        .map(
+                          (item) =>
+                            `${item.supplier_name} ${Number(item.unit_price).toFixed(2)} —— ${item.reason || "已过期"}`,
+                        )
+                        .join("；")}
+                    />
+                  ) : null}
+                </div>
               ) : null}
             </Space>
           </div>

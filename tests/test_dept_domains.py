@@ -1081,3 +1081,118 @@ def test_non_purchase_approvals_keep_action_payload(client, reset, as_role):
     # 内容列要能拼出可读文案的原料必须还在
     assert row["action"]["payload"]["sku"] == "SKU-A"
     assert row["action"]["payload"]["qty"] == 120
+
+
+# ---------------------------------------------------------------------------
+# 供应商报价比价：PO-09
+# ---------------------------------------------------------------------------
+#
+# 比价真正的难点不是排序，是"用哪一版报价"这件事必须可追溯。所以断言集中在：
+# ① 同一 SKU 多家报价时给出「最低价 / 最快交期」两个候选，并写出取舍；
+# ② 过期报价不参与比较，但必须单独列回来说明为什么被排除；
+# ③ 阶梯取 min_qty ≤ 下单量的最高档（反过来取会把金额算高）；
+# ④ 指定报价下单时，单价、供应商、计价来源三者必须一致。
+
+
+def _suggestion_for(client, sku: str) -> dict | None:
+    body = client.get("/api/v1/purchasing/suggestions").json()["data"]
+    rows = [item for item in body["items"] if item["sku"] == sku]
+    return rows[0] if rows else None
+
+
+def test_supplier_quotes_give_two_candidates_with_tradeoff(client, reset, as_role):
+    """同一 SKU 两家有效报价 → 最低价与最快交期分别给了两家，且写清取舍。"""
+    reset("sku_a_v1")
+    as_role("pur_buyer", "chenhao")
+    row = _suggestion_for(client, "SKU-A")
+    assert row is not None and row["net_need"] > 0, "SKU-A 数据集里应有正的净需求"
+
+    quotes = row["quotes"]
+    assert quotes is not None, "需要补货的行必须给出比价"
+    assert quotes["comparable"] is True, "演示数据集里 SKU-A 应有两家以上报价"
+    best_price, fastest = quotes["best_price"], quotes["best_leadtime"]
+    assert best_price and fastest
+    assert best_price["supplier_code"] != fastest["supplier_code"], (
+        "最低价与最快交期应分别来自不同供应商，否则演示不出取舍"
+    )
+    assert float(fastest["unit_price"]) > float(best_price["unit_price"])
+    assert fastest["leadtime_days"] < best_price["leadtime_days"]
+    # 取舍文案必须同时提到钱和天数，只说一句"建议选XX"没法支撑决策
+    tradeoff = quotes["tradeoff"]
+    assert tradeoff and best_price["supplier_name"] in tradeoff and "天" in tradeoff
+    # 口径必须随响应返回：前端显示的就是这段文字，不是藏在实现里
+    assert quotes["basis"]["rule"] and quotes["basis"]["as_of"]
+    assert quotes["basis"]["qty"] == row["order_qty"]
+
+
+def test_expired_quote_is_excluded_but_still_listed(client, reset, as_role):
+    """过期报价不参与比价，但必须显式列出——否则用户以为界面漏了它。"""
+    reset("sku_a_v1")
+    as_role("pur_buyer", "chenhao")
+    quotes = _suggestion_for(client, "SKU-A")["quotes"]
+
+    expired = quotes["expired"]
+    assert expired, "演示数据集里应有一张已过期报价"
+    cheapest_expired = min(expired, key=lambda row: float(row["unit_price"]))
+    assert cheapest_expired["reason"] and "过期" in cheapest_expired["reason"]
+    # 关键断言：过期那张比所有在列候选都便宜，却没被选为最低价
+    assert float(cheapest_expired["unit_price"]) < float(quotes["best_price"]["unit_price"])
+    assert cheapest_expired["quote_no"] not in {row["quote_no"] for row in quotes["candidates"]}
+
+
+def test_quote_price_can_be_applied_to_order(client, reset, as_role):
+    """指定报价下单：单价、供应商、计价来源三者一致，且 HttpResponse 留痕。"""
+    reset("sku_a_v1")
+    as_role("pur_buyer", "chenhao")
+    suggestion = _suggestion_for(client, "SKU-A")
+    target = suggestion["quotes"]["best_leadtime"]  # 最快那家：价格贵、交期短
+    qty = max(int(target["min_qty"]), suggestion["order_qty"])
+
+    created = client.post(
+        "/api/v1/purchasing/orders",
+        json={
+            "sku": "SKU-A",
+            "warehouse_code": "WH-A",
+            "qty": qty,
+            "force": True,
+            "quote_no": target["quote_no"],
+        },
+    )
+    assert created.status_code == 200, created.text
+    body = created.json()["data"]
+    assert body["quote_applied"] is True
+    assert body["cost_source"] == f"quote:{target['quote_no']}"
+    assert body["unit_cost"] == target["unit_price"]
+    assert body["supplier"]["code"] == target["supplier_code"]
+    assert float(body["amount"]["amount"]) == qty * float(target["unit_price"])
+    # 用了报价单承诺的交期，而不是档案里的历史均值
+    assert body["expected_arrival"] != suggestion["expected_arrival"]
+
+    rows = _audit_rows("purchase_drafted")
+    mine = [row for row in rows if row["evidence"].get("payload", {}).get("quote_no") == target["quote_no"]]
+    assert len(mine) == 1, "按哪张报价下单必须写进审计"
+
+
+def test_expired_quote_falls_back_to_batch_cost(client, reset, as_role):
+    """指定过期报价下单不能被采纳：金额宁可退回保守口径，也不能用失效价。"""
+    reset("sku_a_v1")
+    as_role("pur_buyer", "chenhao")
+    suggestion = _suggestion_for(client, "SKU-A")
+    expired = min(suggestion["quotes"]["expired"], key=lambda row: float(row["unit_price"]))
+    qty = max(int(expired["min_qty"]), suggestion["order_qty"])
+
+    created = client.post(
+        "/api/v1/purchasing/orders",
+        json={
+            "sku": "SKU-A",
+            "warehouse_code": "WH-A",
+            "qty": qty,
+            "force": True,
+            "quote_no": expired["quote_no"],
+        },
+    )
+    assert created.status_code == 200, created.text
+    body = created.json()["data"]
+    assert body["quote_applied"] is False
+    assert body["cost_source"] == "batch_cost"
+    assert float(body["unit_cost"]) != float(expired["unit_price"])

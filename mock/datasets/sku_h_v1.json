@@ -45,6 +45,16 @@
       "leadtime_days_p90": 29,
       "on_time_rate": 0.72,
       "moq": 600
+    },
+    {
+      "code": "SUP-HB",
+      "name": "惠州顺达硅胶有限公司",
+      "country": "CN",
+      "currency": "USD",
+      "leadtime_days_mean": 33,
+      "leadtime_days_p90": 41,
+      "on_time_rate": 0.93,
+      "moq": 300
     }
   ],
   "supplier_leadtimes": [
@@ -56,6 +66,10 @@
       "source": "quote",
       "effective_from": "2026-09-01"
     }
+  ],
+  "supplier_quotes": [
+    {"quote_no": "Q-2026-0301", "supplier_code": "SUP-H", "sku": "SKU-H", "currency": "USD", "min_qty": 600, "unit_price": 8.9, "leadtime_days": 21, "valid_from": "2026-09-01", "valid_to": "2026-12-31", "source": "quote:rfq"},
+    {"quote_no": "Q-2026-0302", "supplier_code": "SUP-HB", "sku": "SKU-H", "currency": "USD", "min_qty": 300, "unit_price": 9.6, "leadtime_days": 33, "valid_from": "2026-08-15", "valid_to": "2027-03-31", "source": "quote:contract"}
   ],
   "batches": [
     {

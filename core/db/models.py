@@ -98,6 +98,45 @@ class SupplierLeadtime(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class SupplierQuote(Base):
+    """供应商报价单（PO-09 比价的数据来源）。
+
+    为什么必须单独一张表，而不是在 `supplier` 上加列：
+    ① 供应商档案回答"这家是谁"（交期均值、MOQ、准时率历史），报价回答"这一单多少钱"，
+       两者更新频率完全不同——档案按季度改，报价有有效期；
+    ② 同一家对同一 SKU 可以同时有多张有效报价（不同起订量阶梯），这是平面列表达不了的；
+    ③ 报价过期必须**可追溯**：过期了也不能删，否则"当时为什么选它"就答不上来。
+
+    **`valid_to` 是这张表最要紧的列。** 过期报价不参与比价，但不能从界面上消失：
+    采购员看到"某家 11.20 却没进候选"，必须能看出是因为报价过期了，而不是界面漏了它。
+    """
+
+    __tablename__ = "supplier_quote"
+    # 同一家、同一 SKU、同一阶梯、同一生效日只能有一版报价；重复录入直接报错，
+    # 而不是让"用哪一版"变成玄学。
+    __table_args__ = (
+        UniqueConstraint("supplier_id", "sku", "min_qty", "valid_from", name="uk_quote_supplier_sku_tier"),
+        Index("ix_quote_sku_valid", "sku", "valid_from", "valid_to"),
+    )
+    id: Mapped[str] = _id()
+    quote_no: Mapped[str] = mapped_column(String(48), unique=True)
+    supplier_id: Mapped[str] = mapped_column(String(32), ForeignKey("supplier.id"))
+    sku: Mapped[str] = mapped_column(String(64))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    # 阶梯起订量：min_qty 是该档位的门槛，取 min_qty <= 下单量 的最高档。
+    # 0 表示无门槛（散单价）。
+    min_qty: Mapped[int] = mapped_column(Integer, default=0)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(18, 4))
+    # 报价单承诺的交期。缺省时用 supplier 档案里的 mean_days 兜底，
+    # 但口径必须明示：报价承诺比历史均值更有约束力，两者不能混着比。
+    leadtime_days: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    valid_from: Mapped[date] = mapped_column(Date)
+    # NULL = 长期有效（开口合约）；有值时 valid_to < today 即为过期报价。
+    valid_to: Mapped[date | None] = mapped_column(Date)
+    source: Mapped[str] = mapped_column(String(32), default="quote:manual")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class SalesDaily(Base):
     __tablename__ = "sales_daily"
     __table_args__ = (UniqueConstraint("sku", "warehouse_code", "stat_date", name="uk_sales_sku_wh_date"),)

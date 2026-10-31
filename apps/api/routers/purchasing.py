@@ -26,6 +26,8 @@ from sqlalchemy import func, select
 from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
+from apps.api.quote import BASIS_RULE, resolve_price
+from apps.api.quote import collect as collect_quotes
 from core.db.models import (
     Approval,
     Batch,
@@ -61,6 +63,10 @@ class DraftRequest(BaseModel):
     # 冲突项存在时是否强制下单。默认 False：先让人看见冲突，再决定要不要硬来。
     force: bool = False
     idempotency_key: str | None = None
+    # 指定用哪一张供应商报价计价。不给就沿用旧的批次成本口径；
+    # 给了但不合法（过期 / 起订量不够 / 非本 SKU）时**不用它**，也不报错——
+    # 采购单金额宁可退回保守口径，也不能挂一个供应商并不承认的价格。
+    quote_no: str | None = None
 
 
 def _unit_cost(session, sku: str) -> tuple[Decimal, str]:
@@ -157,6 +163,9 @@ def suggestions(ctx: Ctx, only_risk: bool = Query(False, description="只看红�
                 "amount": {"amount": f"{unit_cost * order_qty:.4f}", "currency": currency},
                 "feasible": not conflicts,
                 "conflicts": conflicts,
+                # 比价只在"真的要买"时给：净需求为 0 的行列出候选没有任何意义，
+                # 反而会让人以为系统建议在这个 SKU 上换供应商。
+                "quotes": collect_quotes(ctx.session, row["sku"], today, order_qty) if net_need else None,
             }
         )
     total_amount = sum(Decimal(item["amount"]["amount"]) for item in items if item["net_need"])
@@ -166,10 +175,14 @@ def suggestions(ctx: Ctx, only_risk: bool = Query(False, description="只看红�
             "items": items,
             "target_coverage_days": TARGET_COVERAGE_DAYS,
             "as_of": today.isoformat(),
+            # 比价口径整体回给前端：页面上的"最低价"必须能被追到规则，不能只报一个数字
+            "quote_basis_rule": BASIS_RULE,
             "summary": {
                 "sku_count": len(items),
                 "need_order": len([item for item in items if item["net_need"] > 0]),
                 "conflict_count": len([item for item in items if item["conflicts"]]),
+                "comparable_count": len([item for item in items if (item["quotes"] or {}).get("comparable")]),
+                "expired_quote_count": sum(len((item["quotes"] or {}).get("expired", [])) for item in items),
                 "amount": {"amount": f"{total_amount:.4f}", "currency": "USD"},
             },
         },
@@ -349,6 +362,24 @@ def create_order(ctx: Ctx, payload: DraftRequest, idempotency_key: str | None = 
     mean_days = int(round(float(leadtime.get("mean_days") or 0)))
     eta = payload.expected_arrival_date or (ctx.clock.today() + timedelta(days=mean_days or 30))
     unit_cost, currency = _unit_cost(ctx.session, payload.sku)
+    # 指定了报价就用报价价；报价不合法返回 None → 退回批次成本口径。
+    # 供应商随之变更：用谁的价就得向谁买，沿用"最近一次入库的供应商"会出现
+    # "按 A 家的价、向 B 家下单"，这在结算时是没法解释的。
+    quote = resolve_price(
+        ctx.session, payload.sku, payload.qty, payload.quote_no, ctx.clock.today()
+    )
+    cost_source = "batch_cost"
+    if quote is not None:
+        quoted_supplier = ctx.session.get(Supplier, quote.supplier_id)
+        if quoted_supplier is not None:
+            supplier = quoted_supplier
+            unit_cost = Decimal(str(quote.unit_price))
+            currency = quote.currency
+            leadtime_days = quote.leadtime_days if quote.leadtime_days is not None else None
+            if leadtime_days is not None and not payload.expected_arrival_date:
+                # 报价单承诺的交期优先于历史均值：这张单就是按这个承诺下的
+                eta = ctx.clock.today() + timedelta(days=int(round(float(leadtime_days))))
+            cost_source = f"quote:{quote.quote_no}"
     po_no = next_code(ctx.session, "purchase_order", prefix="PO", width=6, middle=ctx.clock.today().strftime("%Y%m"))
 
     order = InboundOrder(
@@ -393,6 +424,10 @@ def create_order(ctx: Ctx, payload: DraftRequest, idempotency_key: str | None = 
             "conflicts": conflicts,
             "forced": bool(conflicts and payload.force),
             "note": payload.note,
+            # 计价来源必须留痕：事后问"这个单价哪来的"，答案是报价单号还是历史批次成本，
+            # 决定了这笔金额能不能被供应商承认。
+            "cost_source": cost_source,
+            "quote_no": quote.quote_no if quote else None,
         },
     )
     response = {
@@ -405,6 +440,11 @@ def create_order(ctx: Ctx, payload: DraftRequest, idempotency_key: str | None = 
         "amount": {"amount": f"{unit_cost * payload.qty:.4f}", "currency": currency},
         "supplier": {"code": supplier.code, "name": supplier.name},
         "expected_arrival": eta.isoformat(),
+        # 贵的时候要说清是按谁的报价算的；报价失效退回旧口径时也要让用户看见，
+        # 否则"我指定了那张便宜报价但金额没变"会变成说不清的锅。
+        "cost_source": cost_source,
+        "quote_no": quote.quote_no if quote else None,
+        "quote_applied": quote is not None,
         "conflicts": conflicts,
         "next": "调用 POST /purchasing/orders/{po_no}/submit 提交审批",
     }

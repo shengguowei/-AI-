@@ -45,6 +45,16 @@
       "leadtime_days_p90": 33,
       "on_time_rate": 0.9,
       "moq": 800
+    },
+    {
+      "code": "SUP-GB",
+      "name": "江门五金压铸有限公司",
+      "country": "CN",
+      "currency": "USD",
+      "leadtime_days_mean": 30,
+      "leadtime_days_p90": 38,
+      "on_time_rate": 0.88,
+      "moq": 1200
     }
   ],
   "supplier_leadtimes": [
@@ -56,6 +66,11 @@
       "source": "history",
       "effective_from": "2026-02-15"
     }
+  ],
+  "supplier_quotes": [
+    {"quote_no": "Q-2026-0502", "supplier_code": "SUP-G", "sku": "SKU-G", "currency": "USD", "min_qty": 0, "unit_price": 23.9, "leadtime_days": 26, "valid_from": "2026-04-01", "valid_to": "2027-03-31", "source": "quote:contract"},
+    {"quote_no": "Q-2026-0503", "supplier_code": "SUP-G", "sku": "SKU-G", "currency": "USD", "min_qty": 1500, "unit_price": 23.1, "leadtime_days": 26, "valid_from": "2026-04-01", "valid_to": "2027-03-31", "source": "quote:contract"},
+    {"quote_no": "Q-2026-0504", "supplier_code": "SUP-GB", "sku": "SKU-G", "currency": "USD", "min_qty": 1200, "unit_price": 22.4, "leadtime_days": 30, "valid_from": "2026-06-01", "valid_to": "2027-05-31", "source": "quote:rfq"}
   ],
   "batches": [
     {

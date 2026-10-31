@@ -50,6 +50,7 @@ from core.db.models import (
     SequenceCounter,
     Supplier,
     SupplierLeadtime,
+    SupplierQuote,
     TaskTicket,
     ToolCall,
     TraceSpan,
@@ -92,6 +93,8 @@ WIPE_ORDER = [
     InboundOrder,
     BatchSegment,
     Batch,
+    # 报价单先清：它引用 supplier_id，留着会变成指向已删除供应商的孤儿行
+    SupplierQuote,
     SupplierLeadtime,
     Supplier,
     PromotionPlan,
@@ -228,6 +231,25 @@ def load(session: Session, name: str, clock) -> dict[str, Any]:
                 created_at=start,
             )
         )
+
+    for item in data.get("supplier_quotes", []):
+        session.add(
+            SupplierQuote(
+                id=ulid(),
+                quote_no=item["quote_no"],
+                supplier_id=suppliers[item["supplier_code"]].id,
+                sku=item["sku"],
+                currency=item.get("currency", suppliers[item["supplier_code"]].currency or "USD"),
+                min_qty=int(item.get("min_qty", 0)),
+                unit_price=Decimal(str(item["unit_price"])),
+                leadtime_days=Decimal(str(item["leadtime_days"])) if item.get("leadtime_days") is not None else None,
+                valid_from=date.fromisoformat(item["valid_from"]),
+                valid_to=date.fromisoformat(item["valid_to"]) if item.get("valid_to") else None,
+                source=item.get("source", "quote:contract"),
+                created_at=start,
+            )
+        )
+    session.flush()
 
     for item in data.get("products", []):
         session.add(
