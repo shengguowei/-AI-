@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import ReturnCase, TaskTicket
@@ -77,8 +78,18 @@ def _aware(value):
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
+def _priority(ticket: TaskTicket) -> str:
+    """优先级以列为准，payload 兜底。
+
+    双写之后两处应当一致，但存在一个极短的窗口：老库刚 ALTER 加列、回填还没跑的
+    那几毫秒里列是 NULL。这时退回读 payload，读接口就不会因为"迁移时序"短暂失真。
+    """
+    return ticket.priority or (ticket.payload or {}).get("priority") or "normal"
+
+
 def _row(ticket: TaskTicket, now) -> dict:
     payload = ticket.payload or {}
+    priority = _priority(ticket)
     overdue_hours = 0
     if ticket.due_at and ticket.status not in ("resolved", "closed"):
         delta = (now - _aware(ticket.due_at)).total_seconds() / 3600
@@ -93,8 +104,8 @@ def _row(ticket: TaskTicket, now) -> dict:
         "reason_code": payload.get("reason_code"),
         "reason_label": REASON_LABELS.get(payload.get("reason_code") or "", payload.get("reason_code")),
         "channel": payload.get("channel", "平台站内信"),
-        "priority": payload.get("priority", "normal"),
-        "priority_label": PRIORITY_LABELS.get(payload.get("priority", "normal")),
+        "priority": priority,
+        "priority_label": PRIORITY_LABELS.get(priority),
         "status": ticket.status,
         "status_label": STATUS_LABELS.get(ticket.status, ticket.status),
         "assignee": ticket.assignee,
@@ -115,14 +126,20 @@ def tickets(
     limit: int = Query(100, ge=1, le=500),
 ) -> dict:
     ctx.require("read")
+    if priority and priority not in PRIORITY_LABELS:
+        # 不做这个校验的话，参数写错（比如 priority=highh）会安静地返回空列表，
+        # 前端只能显示"暂无工单"——用错误换来一个看起来正常的空页面是最坏的降级。
+        raise invalid_argument("未知的优先级", priority=priority, allowed=sorted(PRIORITY_LABELS))
     stmt = select(TaskTicket).where(TaskTicket.type == "service_case")
     if status:
         stmt = stmt.where(TaskTicket.status == status)
+    if priority:
+        # 过滤交给数据库。之前在内存里过滤，`limit` 先截断再筛，30 条 urgent 里
+        # 只要最新的 10 条含少数 urgent，返回的就会少于 10 条，而且不报错。
+        stmt = stmt.where(TaskTicket.priority == priority)
     rows = ctx.session.execute(stmt.order_by(TaskTicket.created_at.desc()).limit(limit)).scalars().all()
     now = ctx.clock.now()
     items = [_row(row, now) for row in rows]
-    if priority:
-        items = [item for item in items if item["priority"] == priority]
     return respond(
         ctx,
         {
@@ -165,6 +182,9 @@ def create_ticket(ctx: Ctx, payload: TicketRequest) -> dict:
             "sla_hours": hours,
         },
         status="open",
+        # 双写：列给查询，payload 给兼容（Agent 与老前端仍读 payload）。
+        # 只写一处的话，要么列表按优先级筛不到新建的单，要么 Agent 读不到优先级。
+        priority=payload.priority,
         assignee=payload.assignee or ctx.display_name,
         due_at=due,
         created_at=now,
@@ -214,6 +234,20 @@ def transition(ctx: Ctx, ticket_id: str, payload: TransitionRequest) -> dict:
     if payload.status == "closed":
         ticket.closed_at = ctx.clock.now()
     ctx.session.flush()
+    # 流转必须留痕。客服的每一次状态变更都是对外承诺的推进（尤其"已解决"），
+    # 只写 payload.notes 的话，审计页看不到，跨模块追问"这单谁关的"只能靠翻工单详情。
+    # 注意顺序：先 flush 再记，且只在成功路径上——校验失败抛异常时不会走到这里。
+    audit.record(
+        ctx,
+        "service_ticket_transitioned",
+        {
+            "ticket_id": ticket.id,
+            "ticket_no": ticket.ticket_no,
+            "before": before,
+            "after": payload.status,
+            "note": payload.note,
+        },
+    )
     now = ctx.clock.now()
     return respond(ctx, {"ticket_id": ticket.id, "before": before, **{k: v for k, v in _row(ticket, now).items() if k in ("status", "status_label", "sla_breached", "overdue_hours", "closed_at")}})
 
@@ -233,7 +267,7 @@ def sla(ctx: Ctx) -> dict:
     reasons: dict[str, dict] = {}
     for ticket in rows:
         data = ticket.payload or {}
-        bucket = by_priority.get(data.get("priority", "normal"))
+        bucket = by_priority.get(_priority(ticket))
         if bucket:
             bucket["total"] += 1
             if ticket.status not in ("resolved", "closed"):
