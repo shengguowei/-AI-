@@ -47,6 +47,7 @@ from core.db.models import (
     InventoryLedger,
     InventorySnapshot,
     InventorySnapshotLine,
+    Listing,
     MetricPoint,
     MockClock,
     MockDataset,
@@ -60,6 +61,7 @@ from core.db.models import (
     ReturnCase,
     SalesDaily,
     SequenceCounter,
+    SourcingCandidate,
     Supplier,
     SupplierLeadtime,
     SupplierQuote,
@@ -106,6 +108,9 @@ WIPE_ORDER = [
     InboundQcCheck,
     InboundOrderLine,
     InboundOrder,
+    # 货源域：选品与上架都按 sku 关联，和批次无外键，但清在批次之前更符合"从下游往上游清"
+    Listing,
+    SourcingCandidate,
     BatchSegment,
     Batch,
     # 报价单先清：它引用 supplier_id，留着会变成指向已删除供应商的孤儿行
@@ -586,7 +591,7 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
     基线自带一批单子，页面一打开就有内容可看、有流程可走。
     """
     result = reset(session, clock, datasets=datasets or available_datasets() or ["sku_a_v1"], keep_faults=True)
-    from mock.world import demo_ops, fin_seed
+    from mock.world import chain_seed, demo_ops, fin_seed
 
     result["demo_ops"] = {
         **demo_ops.seed_pending_approvals(session, clock),
@@ -597,6 +602,9 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
         # 财务域的请款/结算/流水不依赖任何 Agent 运行，纯基线：没有它，
         # 财务模块三块菜单打开就是空表，而这恰恰是最先被点开的地方。
         **fin_seed.seed_finance(session, clock),
+        # 货源链路：选品 → 上架 → 批次回填采购单。
+        # 必须排在最后：它要读批次成本来定售价，也要读采购单来给选品填供应商。
+        **chain_seed.seed_chain(session, clock),
     }
     return result
 

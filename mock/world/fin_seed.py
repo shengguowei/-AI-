@@ -31,6 +31,8 @@ from core.db.models import (
     FinPeriod,
     FinReceipt,
     FinSettlement,
+    InboundOrder,
+    InboundOrderLine,
     SalesDaily,
     Supplier,
 )
@@ -249,6 +251,24 @@ def _month_range(period: str) -> tuple[date, date]:
     return start, end
 
 
+def _po_amount(session, po_no: str) -> Decimal | None:
+    """按采购单的实际行金额求和；查不到返回 None。
+
+    请款金额如果按月销量估，就会出现「请款 20,047 而采购单只有 13,000」这种
+    永远解释不了的差额——演示时被问「为什么付的比买的还多」就答不上。
+    所以凡是挂了 `linked_no` 的请款，金额一律从那张单据反推。
+    """
+    rows = session.execute(
+        select(InboundOrderLine.unit_cost, InboundOrderLine.qty_ordered)
+        .join(InboundOrder, InboundOrder.id == InboundOrderLine.inbound_order_id)
+        .where(InboundOrder.po_no == po_no)
+    ).all()
+    if not rows:
+        return None
+    total = sum((D(str(cost)) * int(qty) for cost, qty in rows), D("0"))
+    return q2(total) if total else None
+
+
 def seed_finance(session, clock) -> dict[str, int]:
     """建立财务域演示基线。已存在则跳过，避免 seed 被调两次时数量翻倍。"""
     existing = session.execute(select(FinPartner).limit(1)).scalar_one_or_none()
@@ -275,10 +295,14 @@ def seed_finance(session, clock) -> dict[str, int]:
     avg_cost = price_info["avg_cost"]
     monthly_qty = sum(row.qty for row in orders) / 3 if orders else 0
     purchase_amount = q2(D(str(int(monthly_qty * 0.45))) * avg_cost)
+    # SKU-A 补货款的尾款：必须挂得住 PO-2026-0712，所以金额从该单反推（70%），
+    # 反推不到才退回按月销量的估算值，避免出现"请款比采购还多"的脏数据。
+    po_0712 = _po_amount(session, "PO-2026-0712")
+    sku_a_balance = q2(po_0712 * D("0.70")) if po_0712 is not None else purchase_amount
 
     plan = [
         # (类别, 标题, 合作方, 金额, 相对到期日, 状态, 发票状态, 关联单号, 事由, 申请人, 部门)
-        ("purchase", "SKU-A 补货预付款（30%）", main_supplier, purchase_amount, 6, "pending", "pending", "PO-2026-0712", PURCHASE_REASON[0], "刘豪", "PUR"),
+        ("purchase", "SKU-A 补货款（尾款 70%）", main_supplier, sku_a_balance, 6, "pending", "pending", "PO-2026-0712", PURCHASE_REASON[0], "刘豪", "PUR"),
         ("purchase", "SKU-B 第二批补货款", suppliers[1] if len(suppliers) > 1 else main_supplier, q2(purchase_amount * D("0.62")), 12, "pending", "none", "PO-2026-0718", PURCHASE_REASON[1], "刘豪", "PUR"),
         ("logistics", "头程海运运费（10 月账期）", sea_freight, q2(D("8620.00")), -3, "approved", "received", "SHIP-20261015", LOGISTICS_REASON[0], "刘豪", "LOG"),
         ("logistics", "清关与关税代垫报销", cny_logistics, q2(D("4380.00")), -8, "approved", "missing", "SHIP-20261008", LOGISTICS_REASON[1], "刘豪", "LOG"),

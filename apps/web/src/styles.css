@@ -1941,3 +1941,35 @@ label.perm-item {
   line-height: 36px;
   margin-block: 1px;
 }
+
+/* ---------------- 货源与资金链路（F16） ---------------- */
+
+/* 链路里的一段：左边一条竖线表示"这一段接上一段"，不是装饰，
+   是为了让人一眼看出这是同一条链上的节点，而不是几块并列的卡片。 */
+.chain-leg {
+  padding: 6px 0 6px 10px;
+  border-left: 2px solid rgba(31, 95, 191, 0.18);
+}
+
+.chain-metric {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(31, 95, 191, 0.04);
+}
+
+/* 选中的 SKU 行：只有底色变化，不改字号——改字号会让整行高度跳动 */
+.ant-table-tbody > tr.chain-row-active > td {
+  background: rgba(31, 95, 191, 0.08) !important;
+}
+
+.check-ok {
+  color: #237804;
+  margin-right: 6px;
+  font-weight: 700;
+}
+
+.check-bad {
+  color: #cf1322;
+  margin-right: 6px;
+  font-weight: 700;
+}

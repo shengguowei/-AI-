@@ -43,6 +43,7 @@ import {
   BarChartOutlined,
   CalendarOutlined,
   CarOutlined,
+  BranchesOutlined,
   FileDoneOutlined,
   FileTextOutlined,
   LineChartOutlined,
@@ -100,6 +101,7 @@ import F12Shipment from "./pages/finance/F12Shipment";
 import F13ChannelOrders from "./pages/finance/F13ChannelOrders";
 import F14Tax from "./pages/finance/F14Tax";
 import F15Fx from "./pages/finance/F15Fx";
+import F16Chain from "./pages/finance/F16Chain";
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
@@ -140,7 +142,8 @@ type PageKey =
   | "f12"
   | "f13"
   | "f14"
-  | "f15";
+  | "f15"
+  | "f16";
 
 type Nav = (key: string) => void;
 
@@ -386,6 +389,16 @@ const PAGES: PageDef[] = [
     permission: "finance:read",
     desc: "按日汇率与折算口径",
     render: () => <F15Fx />,
+  },
+  {
+    key: "f16",
+    module: "财务与成本",
+    group: "全链路溯源",
+    label: "货源与资金链路",
+    icon: <BranchesOutlined />,
+    permission: "finance:read",
+    desc: "从哪定的货 / 到哪个海外仓 / 卖了多少 / 回了多少钱",
+    render: () => <F16Chain />,
   },
   {
     key: "f8",

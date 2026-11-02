@@ -12,7 +12,7 @@ from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import Batch, EventInbox, InboundOrderLine, InventoryLedger, ReturnCase
 from core.errors import invalid_argument, not_found
-from mock.world import demo_ops, eventgen, fin_seed, loader
+from mock.world import chain_seed, demo_ops, eventgen, fin_seed, loader
 from mock.world import faults as faults_module
 from mock.world import invariants as invariants_module
 
@@ -90,6 +90,8 @@ def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
             **demo_ops.seed_inbound_qc(ctx.session, ctx.clock),
             # 财务基线同属"演示基线"：重置后财务三块菜单不应变成空表。
             **fin_seed.seed_finance(ctx.session, ctx.clock),
+            # 货源链路（选品 / 上架 / 批次回填）依赖批次成本与采购单，必须排在财务之后。
+            **chain_seed.seed_chain(ctx.session, ctx.clock),
         }
     return respond(ctx, result)
 

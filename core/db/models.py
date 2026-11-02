@@ -1353,3 +1353,91 @@ class FinChannelOrder(Base):
     # 成本用"当时批次均价×件数"，由种子写入；报表不重算，因为历史批次已不存在
     cost_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# ===========================================================================
+# 货源域（选品 / 上架）
+#
+# 这两张表补的是原有模型里"链条两端"的空缺：
+#
+#   选品 ── 上架 ── 采购 ── 头程 ── 海外仓 ── 销售 ── 回款
+#    ↑                                              ↑
+#   原来没有                                       原来没有
+#
+# 中间那段（采购/入库/批次/销量/结算）一直都有，所以"钱和货能不能串起来"
+# 只差这两张表 + 一条把批次挂回采购单的关联。没有它们，财务只能回答
+# "这批货压在仓里多少钱"，回答不了"这是从哪个供应商、哪张单定的，卖到哪去了"。
+#
+# 刻意不做的两件事：
+# ① 不做选品打分算法。选品是人的判断（类目容量、竞品、专利风险），
+#    模型只记录"谁在什么时候基于什么理由拍了这个板"——决策可追比算法先进重要。
+# ② 不把 listing 并进 `product_mapping`。后者是"SKU 在哪个市场对应什么编码"的
+#    静态映射，前者是"这个 SKU 在这个店卖多少钱、什么时候上、现在停没停"的
+#    生命周期。一个 SKU 可以有多条 listing（多店多站），合并会立刻撞唯一约束。
+# ===========================================================================
+
+
+class SourcingCandidate(Base):
+    """选品候选：一次"要不要做这个品"的决策记录。
+
+    `status` 的四态对应四件不同的事：
+    - `research` 还在看（没有供应商报价，只有市场判断）；
+    - `sampling` 已在打样（有供应商、有报价，但没定 MOQ）；
+    - `approved` 已立项 → 必须已经有 `sku`，否则后面采购下不了单；
+    - `dropped` 已放弃 → 必须写 `decision_reason`，否则半年后没人知道为什么没做。
+    """
+
+    __tablename__ = "sourcing_candidate"
+    __table_args__ = (Index("ix_sourcing_status", "status"),)
+
+    id: Mapped[str] = _id()
+    candidate_no: Mapped[str] = mapped_column(String(32), unique=True)
+    title_cn: Mapped[str] = mapped_column(String(120))
+    category: Mapped[str] = mapped_column(String(32))
+    target_market: Mapped[str] = mapped_column(String(8), default="US")
+    target_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    est_cost: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    moq: Mapped[int | None] = mapped_column(Integer)
+    supplier_id: Mapped[str | None] = mapped_column(String(32), ForeignKey("supplier.id"))
+    competition: Mapped[str] = mapped_column(String(8), default="mid")
+    est_monthly_qty: Mapped[int | None] = mapped_column(Integer)
+    sample_status: Mapped[str] = mapped_column(String(16), default="pending")
+    status: Mapped[str] = mapped_column(String(16), default="research")
+    decision_reason: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[str | None] = mapped_column(String(64))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 立项后生成的 SKU。放弃的候选没有 SKU，所以可空。
+    sku: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Listing(Base):
+    """上架：一个 SKU 在一个店铺的售卖记录（含价格与生命周期）。
+
+    `price` 是**当前售价**，不是历史成交均价。溯源页用它估算 SKU 级收入，
+    并在口径说明里写明"按当前售价估算"——渠道级收入仍以
+    `fin_channel_order` 的实际发生额为准，两者不混用。
+    """
+
+    __tablename__ = "listing"
+    __table_args__ = (
+        UniqueConstraint("sku", "store_name", name="uk_listing_sku_store"),
+        Index("ix_listing_status", "status"),
+    )
+
+    id: Mapped[str] = _id()
+    listing_no: Mapped[str] = mapped_column(String(32), unique=True)
+    sku: Mapped[str] = mapped_column(String(64))
+    marketplace: Mapped[str] = mapped_column(String(8), default="US")
+    store_name: Mapped[str] = mapped_column(String(64))
+    msku: Mapped[str | None] = mapped_column(String(96))
+    asin: Mapped[str | None] = mapped_column(String(32))
+    title_en: Mapped[str | None] = mapped_column(String(200))
+    price: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    # draft 草稿（还没上）/ live 在售 / paused 暂停（缺货或违规）/ delisted 已下架
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    online_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_price_change_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
