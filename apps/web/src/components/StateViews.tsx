@@ -89,6 +89,18 @@ function explain(error: unknown): { title: string; hint: string; code: string; d
       };
     }
     if (error.status === 404) {
+      // 两种 404 必须分开说，否则最容易被误读成"业务数据过期"：
+      //  - 接口不存在：前端已更新、后端进程还是旧版本（没重启服务最常见），
+      //    用户按"刷新列表重选"去操作永远好不了；
+      //  - 资源不存在：单据/快照确实没了，重选才是正解。
+      if (error.message.includes("接口不存在")) {
+        return {
+          title: "后端没有这个接口",
+          hint: "前端页面比后端服务新：多半是更新了代码但服务没重启（或浏览器还开着旧页面）。重启后端后按 Ctrl+F5 重试；仍不行说明前后端版本不一致，需要重新部署。",
+          code: error.code,
+          detail: error.message,
+        };
+      }
       return { title: "数据不存在或已过期", hint: "可能快照已被重放覆盖，刷新列表后重选。", code: error.code, detail: error.message };
     }
     return {
@@ -148,4 +160,24 @@ export function ErrorState({
       }
     />
   );
+}
+
+/**
+ * 局部失败的短描述：`WH-403-FORBIDDEN · 需要权限 replenishment:read`。
+ * 用于页面里某一块没加载出来时贴在旁边，不占整屏也不会被忽略。
+ */
+export function describeError(error: unknown): string {
+  if (error instanceof ApiError) return `${error.code} · ${error.message}`;
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** 局部失败给一句人话，说明该做什么；与 explain 的口径保持一致。 */
+export function shortHint(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 404 && error.message.includes("接口不存在")) return "后端还没有这个接口，重启后端服务";
+    if (error.status === 404) return "数据已不存在，刷新后重试";
+    if (error.status === 401 || error.status === 403) return "当前账号没有这一项的权限";
+    if (error.status >= 500) return "服务端异常，可稍后重试";
+  }
+  return "加载失败，可点重试";
 }

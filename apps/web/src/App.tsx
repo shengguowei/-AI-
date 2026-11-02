@@ -713,7 +713,7 @@ function AppShell() {
                     title={`快照 ${health.snapshot_version || "—"}`}
                     style={{ marginInlineEnd: 0 }}
                   >
-                    快照 …{(health.snapshot_version || "").slice(-4) || "—"}
+                    快照 #{(health.snapshot_version || "").slice(-4) || "—"}
                   </Tag>
                   <Badge
                     status={health.llm_mode === "live" ? "success" : "warning"}

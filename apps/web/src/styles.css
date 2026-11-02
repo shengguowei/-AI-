@@ -1842,3 +1842,30 @@ label.perm-item {
 .money-cell {
   font-variant-numeric: tabular-nums;
 }
+
+/* 局部失败清单：一眼看出是"哪一块没出来"，而不是整页红屏 */
+.fail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fail-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  line-height: 1.6;
+}
+
+/* 侧栏底部是深色底：Badge 的状态文字默认用正文色，直接落在深色上等于看不见 */
+/* 选择器要多一层 .ant-badge：antd 的样式是运行时注入的，
+   同权重的规则会被后插入的那份盖掉 */
+.sider-foot .ant-badge.ant-badge-status .ant-badge-status-text {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+/* 局部失败提示里的重试按钮按内容宽度，不要被 flex 列拉成整行 */
+.fail-list > .ant-btn {
+  align-self: flex-start;
+}

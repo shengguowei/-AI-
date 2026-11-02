@@ -10,7 +10,7 @@ import {
 } from "../api/client";
 import { useAuth } from "../auth/AuthProvider";
 import { KpiCard, LevelTag } from "../components/ui";
-import { ErrorState, LoadingState } from "../components/StateViews";
+import { describeError, ErrorState, LoadingState, shortHint } from "../components/StateViews";
 import { useAsync } from "../hooks/useAsync";
 
 const { Text, Title, Paragraph } = Typography;
@@ -93,8 +93,16 @@ type TodosData = {
 /** /auth/permissions：权限点字典，把 `aging:read` 翻成"库龄与处置"。 */
 type PermDict = Record<string, { code: string; name: string; description: string }[]>;
 
+type LoadFailure = {
+  /** 这一块在页面上叫什么，报错要能对上眼睛看到的地方 */
+  label: string;
+  error: unknown;
+};
+
 type Loaded = {
   overview: Overview;
+  /** 局部失败的块。整页不因此崩掉，只在顶部列出来。 */
+  failures: LoadFailure[];
   risks: RiskRow[];
   approvals: ApprovalRow[];
   aging: AgingMatrix | null;
@@ -271,36 +279,51 @@ export default function DeptWorkbench({
   const load = useCallback(async (): Promise<Loaded> => {
     // 只请求有权限的接口。不是为了省流量，而是"请求了却 403"会在控制台留下
     // 一堆红字，运维看到会以为是故障；干净的网络面板本身就是一种可维护性。
-    const [overview, risks, approvals, aging, returns, discrepancies, clusters, todos, permDict] =
-      await Promise.all([
-        api.get<Overview>("/workbench/overview"),
-        has("replenishment:read")
-          ? api.get<{ items: RiskRow[] }>("/replenishment/risks")
-          : Promise.resolve(null),
-        has("approval:read")
-          ? api.get<ApprovalRow[]>("/approvals?status=pending")
-          : Promise.resolve(null),
-        has("aging:read") ? api.get<AgingMatrix>("/aging/matrix") : Promise.resolve(null),
-        has("returns:read") ? api.get<ReturnCaseRow[]>("/returns/cases?limit=8") : Promise.resolve(null),
-        has("discrepancy:read") ? api.get<DiscrepancyRow[]>("/discrepancies?limit=6") : Promise.resolve(null),
-        has("service:read") ? api.get<ClusterData>("/returns/reasons/clusters?days=30") : Promise.resolve(null),
-        // 待办由后端逐条拼好，前端只负责渲染。放在前端拼会多请求四五个接口，
-        // 且"哪条算今天必须做"这种口径会分散到两个语言里，慢慢就不一致。
-        api.get<TodosData>("/workbench/todos"),
-        // 权限字典是全局只读字典，任何登录用户都能取——没有它，权限清单只能显示
-        // `aging:read` 这种代码，等于没写。
-        api.get<PermDict>("/auth/permissions"),
-      ]);
+    //
+    // 九个请求原来是 Promise.all：任意一个失败（哪怕只是待办接口在你升级后
+    // 还没重启服务而 404）整页就只剩一个红框，KPI、待办、库存结构全部消失。
+    // 一个边缘块挂掉不该把整页带走，所以按块收集结果，失败只影响它自己。
+    const failures: LoadFailure[] = [];
+
+    const pick = async <T,>(label: string, task: Promise<{ data: T }> | null): Promise<T | null> => {
+      if (!task) return null;
+      try {
+        return (await task).data;
+      } catch (error) {
+        failures.push({ label, error });
+        return null;
+      }
+    };
+
+    // 概览是这页的骨架：它挂了就没有 KPI、没有业务日期，整页没有意义，
+    // 仍然交给页面级的错误态处理（不吞进 failures）。
+    const overview = await api.get<Overview>("/workbench/overview");
+    const [risks, approvals, aging, returns, discrepancies, clusters, todos, permDict] = await Promise.all([
+      pick("断货风险", has("replenishment:read") ? api.get<{ items: RiskRow[] }>("/replenishment/risks") : null),
+      pick("在途审批", has("approval:read") ? api.get<ApprovalRow[]>("/approvals?status=pending") : null),
+      pick("库龄结构", has("aging:read") ? api.get<AgingMatrix>("/aging/matrix") : null),
+      pick("退货待质检", has("returns:read") ? api.get<ReturnCaseRow[]>("/returns/cases?limit=8") : null),
+      pick("账实差异", has("discrepancy:read") ? api.get<DiscrepancyRow[]>("/discrepancies?limit=6") : null),
+      pick("售后原因聚类", has("service:read") ? api.get<ClusterData>("/returns/reasons/clusters?days=30") : null),
+      // 待办由后端逐条拼好，前端只负责渲染。放在前端拼会多请求四五个接口，
+      // 且"哪条算今天必须做"这种口径会分散到两个语言里，慢慢就不一致。
+      pick("我的待办", api.get<TodosData>("/workbench/todos")),
+      // 权限字典是全局只读字典，任何登录用户都能取——没有它，权限清单只能显示
+      // `aging:read` 这种代码，等于没写。
+      pick("权限字典", api.get<PermDict>("/auth/permissions")),
+    ]);
+
     return {
       overview: overview.data,
-      risks: risks?.data.items || [],
-      approvals: approvals?.data || [],
-      aging: aging?.data || null,
-      returns: returns?.data || [],
-      discrepancies: discrepancies?.data || [],
-      clusters: clusters?.data || null,
-      todos: todos?.data || null,
-      permDict: permDict?.data || {},
+      failures,
+      risks: risks?.items || [],
+      approvals: approvals || [],
+      aging: aging || null,
+      returns: returns || [],
+      discrepancies: discrepancies || [],
+      clusters: clusters || null,
+      todos: todos || null,
+      permDict: permDict || {},
     };
   }, [has]);
 
@@ -404,6 +427,35 @@ export default function DeptWorkbench({
         </div>
       </div>
 
+      {/* 局部失败不夺走整页：哪一块没加载出来就说哪一块，其余照常看、照常点。
+          之前九个请求走 Promise.all，待办接口 404 就把 KPI、库存结构、权限清单一并带走，
+          页面只剩一个红框——用户以为自己没有权限，实际是服务没重启。 */}
+      {data.failures.length ? (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`有 ${data.failures.length} 块数据没加载出来，其余内容照常可用`}
+          description={
+            <div className="fail-list">
+              {data.failures.map((item) => (
+                <div key={item.label} className="fail-row">
+                  <Text strong style={{ fontSize: 12 }}>
+                    {item.label}
+                  </Text>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {shortHint(item.error)}（{describeError(item.error)}）
+                  </Text>
+                </div>
+              ))}
+              <Button size="small" onClick={reload} style={{ marginTop: 4 }}>
+                重新加载
+              </Button>
+            </div>
+          }
+        />
+      ) : null}
+
       <Row gutter={[12, 12]} style={{ marginBottom: 4 }}>
         {cards.map((card) => (
           <Col xs={12} md={6} key={card.key}>
@@ -423,7 +475,7 @@ export default function DeptWorkbench({
               <Space size={8}>
                 <span>需要我今天处理</span>
                 <Tag bordered={false} color={todoTotal ? "red" : "default"}>
-                  {todoTotal} 项
+                  {todos ? `${todoTotal} 项` : "未取到"}
                 </Tag>
               </Space>
             }
@@ -480,7 +532,7 @@ export default function DeptWorkbench({
                 <Text type="secondary">
                   {todos
                     ? "当前没有到期或阻塞中的待办。"
-                    : "待办数据没有取到，刷新页面重试。"}
+                    : "待办数据没有取到，原因见上方提示；其余模块不受影响。"}
                 </Text>
                 {todos?.hidden_modules.length ? (
                   <Text type="secondary" style={{ display: "block", fontSize: 12, marginTop: 4 }}>
