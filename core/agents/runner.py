@@ -13,10 +13,12 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from core.agents import routing
 from core.agents.base import AgentRequest
-from core.agents.llm import get_llm
+from core.agents.llm import NullLLM, get_llm
 from core.agents.output import AgentOutput, validate_output
 from core.agents.pricing import estimate_cost
+from core.agents.prompts import resolve as resolve_prompt
 from core.agents.registry import get_agent_meta
 from core.config import Settings
 from core.db.models import ActionLog, AgentRun, EvidenceItem
@@ -36,6 +38,18 @@ IDEMPOTENCY_TTL_HOURS = 24
 # 默认超时预算（毫秒）。PDF 里那条"任务不能可靠重试/状态在内存重启丢失"，
 # 落到同步执行上能做的第一件事就是：超没超必须有据可查。
 DEFAULT_RUN_TIMEOUT_MS = 60_000
+
+# token 粗估：中文按 3 字符/token 折算（GPT 系对中文的实测区间是 2~3），
+# 再加事实 JSON 的括号与键名开销。这个数只用于"输入明显超出预算时提前不出钱"，
+# 不用于计费——计费一律用供应商返回的 usage。
+_CHARS_PER_TOKEN = 3
+
+
+def _estimate_input_tokens(template_text: str, payload: dict[str, Any]) -> int:
+    import json
+
+    chars = len(template_text or "") + len(json.dumps(payload or {}, ensure_ascii=False, default=str))
+    return max(chars // _CHARS_PER_TOKEN, 0)
 
 
 class AgentRunner:
@@ -139,7 +153,30 @@ class AgentRunner:
             parent_span_id=run_span.span_id,
         )
         executor = ToolExecutor(ctx, meta.allowed_tools)
-        llm = get_llm(self.settings, str(options.get("llm_mode", "auto")))
+        # 路由在调用模型之前：先按任务画像选模型、按近期健康度淘汰坏模型、
+        # 按 token 预算决定这次到底出不出钱。决定过程要落库，否则"为什么是它写的"无解。
+        prompt_template = resolve_prompt(meta.name)
+        plan = routing.resolve_plan(
+            self.session,
+            self.settings,
+            meta.name,
+            options,
+            estimated_input_tokens=_estimate_input_tokens(prompt_template.text if prompt_template else "", payload),
+        )
+        mode = str(options.get("llm_mode", "auto"))
+        if plan.selected:
+            llm = routing.build_client(self.settings, plan, mode)
+        elif not self.settings.llm_enabled or mode == "off":
+            # 根本没配模型：仍走默认工厂，而不是在这里直接 new 一个 NullLLM——
+            # 默认工厂是可替换的，注入替身才能验证"模型编数字时会不会被拦下"。
+            llm = get_llm(self.settings, mode)
+        else:
+            # 配了模型但本次不该出钱（输入超预算 / 候选全被淘汰）：必须真的不调用
+            llm = NullLLM()
+        record.routing_policy = plan.policy
+        record.routing_reason = plan.reason
+        record.cost_cap_usd = Decimal(str(plan.cost_cap_usd))
+        self.session.flush()
         request = AgentRequest(input=payload, trigger=trigger, options=options, actor=actor, run_id=run_id)
 
         try:
@@ -158,7 +195,7 @@ class AgentRunner:
             raise internal(f"Agent 执行异常：{type(exc).__name__}: {exc}", agent=agent_name) from exc
 
         usage = getattr(agent, "usage", {}) or {}
-        provenance = self._provenance(agent, meta, usage)
+        provenance = self._provenance(agent, meta, usage, plan)
         duration_ms = max(int((time.perf_counter() - started_perf) * 1000), 0)
         record.duration_ms = duration_ms
         # 超时不改写结论，但状态必须是 timeout：SLA 违约要能被筛出来，
@@ -199,7 +236,7 @@ class AgentRunner:
             },
         )
         self._record_success_metrics(meta.name, record.duration_ms, output.degraded, run_id)
-        self._record_llm_metrics(meta.name, provenance)
+        self._record_llm_metrics(meta.name, provenance, plan.cost_cap_usd)
         if timed_out:
             raise_alert(
                 self.session,
@@ -237,6 +274,7 @@ class AgentRunner:
                 "cost_usd": provenance["cost"]["cost_usd"],
                 "cost_source": provenance["cost"]["cost_source"],
                 "attempts": provenance["attempts"],
+                "routing": provenance["routing"],
             },
             # 任务可靠性回执：调用方要能看出"这是第几次"和"有没有超时"
             "reliability": {
@@ -330,7 +368,7 @@ class AgentRunner:
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
-    def _provenance(self, agent, meta, usage: dict) -> dict[str, Any]:
+    def _provenance(self, agent, meta, usage: dict, plan: routing.RoutingPlan | None = None) -> dict[str, Any]:
         """把「这次结果是谁写的」拼成可落库的证据。
 
         三件事缺一不可：
@@ -357,9 +395,10 @@ class AgentRunner:
             "cost": cost,
             "tokens_in": tokens_in,
             "tokens_out": tokens_out,
+            "routing": plan.to_dict() if plan else None,
         }
 
-    def _record_llm_metrics(self, agent: str, provenance: dict[str, Any]) -> None:
+    def _record_llm_metrics(self, agent: str, provenance: dict[str, Any], cost_cap_usd: float = 0.0) -> None:
         """成本与 token 单列指标：只按 run 聚合看不出"是哪个模型在烧钱"。"""
         labels = {"agent": agent, "model": provenance["model"] or "null"}
         cost = float(provenance["cost"]["cost_usd"])
@@ -385,6 +424,17 @@ class AgentRunner:
                 ref_type="run",
                 ref_id=agent,
                 dedup_key=f"RUN_TOKEN_OVER_BUDGET:{agent}",
+            )
+        # 成本上限与成本预算是两件事：预算是"这个数要去查一下"，上限是"这个模型以后别用了"。
+        # 本次照常出结论（不拦业务），但这条告警是下一次路由淘汰它的依据。
+        if cost_cap_usd and cost > cost_cap_usd:
+            raise_alert(
+                self.session,
+                code="RUN_COST_OVER_CAP",
+                detail=f"{agent} 单次模型成本 {cost:.6f} USD，超过上限 {cost_cap_usd:.6f} USD（模型 {provenance['model']}）；该模型后续可能被路由淘汰",
+                ref_type="run",
+                ref_id=agent,
+                dedup_key=f"RUN_COST_OVER_CAP:{agent}",
             )
 
     def _finish_failed(self, record: AgentRun, run_span, trace: str, code: str, started_perf: float, executor: ToolExecutor) -> None:

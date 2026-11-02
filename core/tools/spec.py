@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from core.config import Settings
 from core.errors import ApiError, ToolError, ToolPermissionError, ToolTimeout
 from core.ids import digest
+from core.tools import breaker
 
 ToolType = Literal["query", "calc", "rag", "action", "multimodal"]
 
@@ -101,6 +102,18 @@ class ToolExecutor:
         if name not in self.allowed_tools:
             raise ToolPermissionError(name, self.ctx.agent)
 
+        # 熔断：这个工具刚刚连续失败若干次，先别打它了。
+        # 挡在 handler 之前才有意义——打进去再失败，该等的超时一秒都没少。
+        gate = self._breaker_gate(name)
+        if not gate["allowed"]:
+            result = ToolResult(
+                ok=False,
+                error={"code": breaker.CIRCUIT_OPEN_CODE, "message": f"工具 {name} {gate['reason']}", "retryable": False},
+                elapsed_ms=0,
+            )
+            self._record(name, spec.type, kwargs, result, started, circuit=gate["state"])
+            return result
+
         attempts = 0
         last_error: dict[str, Any] | None = None
         while attempts <= 2:
@@ -108,7 +121,19 @@ class ToolExecutor:
             try:
                 data = spec.handler(self.ctx, **kwargs)
                 result = self._wrap(spec, data)
-                self._record(name, spec.type, kwargs, result, started)
+                # elapsed 要在判断预算之前算出来：_record 里也会算，但那时已经错过了记账时机
+                result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+                # 超时预算：同步执行中断不了，但超没超必须记账。
+                # 超预算按失败喂给熔断器——对调用方来说，"慢到超过预算"和"失败"一样不可用。
+                over_budget = result.elapsed_ms > int(spec.timeout_ms or 0) > 0
+                if over_budget:
+                    result.error = {
+                        "code": "WH-504-TOOL_BUDGET",
+                        "message": f"工具 {name} 耗时 {result.elapsed_ms}ms，超过预算 {spec.timeout_ms}ms",
+                        "retryable": False,
+                    }
+                self._record(name, spec.type, kwargs, result, started, over_budget=over_budget)
+                self._breaker_feed(name, not over_budget, error=result.error["message"] if over_budget else None)
                 return result
             except ToolTimeout as exc:
                 last_error = {"code": exc.code, "message": exc.message, "retryable": True}
@@ -120,6 +145,7 @@ class ToolExecutor:
                     continue
                 result = ToolResult(ok=False, error={"code": code, "message": message}, elapsed_ms=0)
                 self._record(name, spec.type, kwargs, result, started)
+                self._breaker_fail(name, message)
                 return result
             except Exception as exc:  # noqa: BLE001 - 工具内部异常统一转 500，不吞栈
                 result = ToolResult(
@@ -128,11 +154,40 @@ class ToolExecutor:
                     elapsed_ms=0,
                 )
                 self._record(name, spec.type, kwargs, result, started)
+                self._breaker_fail(name, result.error["message"])
                 return result
 
         result = ToolResult(ok=False, error=last_error, elapsed_ms=0)
         self._record(name, spec.type, kwargs, result, started)
+        self._breaker_fail(name, (last_error or {}).get("message"))
         return result
+
+    def _breaker_gate(self, name: str) -> dict[str, Any]:
+        """调用前的熔断判断。没有 session（离线脚本/单测裸执行器）时一律放行。"""
+        if self.ctx.session is None:
+            return {"allowed": True, "state": None, "reason": None}
+        try:
+            return breaker.before_call(self.ctx.session, f"tool:{name}", self.ctx.settings)
+        except Exception:  # noqa: BLE001 - 熔断本身出错时宁可放行，也不能让取数全线失败
+            import logging
+
+            logging.getLogger("wh.breaker").warning("熔断判断失败 tool=%s", name, exc_info=True)
+            return {"allowed": True, "state": None, "reason": None}
+
+    def _breaker_feed(self, name: str, ok: bool, error: str | None = None) -> None:
+        if self.ctx.session is None:
+            return
+        try:
+            breaker.after_call(self.ctx.session, f"tool:{name}", ok, self.ctx.settings, error=error)
+        except Exception:  # noqa: BLE001
+            import logging
+
+            logging.getLogger("wh.breaker").warning("熔断记账失败 tool=%s", name, exc_info=True)
+
+    def _breaker_fail(self, name: str, message: str | None) -> None:
+        """失败记账。工具内部重试（同一工具连打两次）只算一次失败——
+        一次业务调用就是一次业务调用，不能因为内部重试了两次就加速跳闸。"""
+        self._breaker_feed(name, False, error=message)
 
     def call_or_raise(self, name: str, **kwargs: Any) -> Any:
         result = self.call(name, **kwargs)
@@ -155,7 +210,17 @@ class ToolExecutor:
             )
         return ToolResult(ok=True, data=payload, source=source)
 
-    def _record(self, name: str, tool_type: str, kwargs: dict[str, Any], result: ToolResult, started: float) -> None:
+    def _record(
+        self,
+        name: str,
+        tool_type: str,
+        kwargs: dict[str, Any],
+        result: ToolResult,
+        started: float,
+        *,
+        circuit: str | None = None,
+        over_budget: bool = False,
+    ) -> None:
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         result.elapsed_ms = elapsed_ms
         entry = {
@@ -169,6 +234,9 @@ class ToolExecutor:
             "result_digest": digest(result.data) if result.ok else None,
             "source_system": result.source.source_system if result.source else None,
             "snapshot_version": result.source.snapshot_version if result.source else None,
+            # 熔断与超时预算：不写进轨迹，"这次为什么没取到数"就只能靠猜
+            "circuit": circuit,
+            "budget_exceeded": over_budget,
         }
         self.calls.append(entry)
         if self.ctx.run_id and self.ctx.session is not None:
@@ -251,8 +319,29 @@ def _persist_span(ctx: Any, entry: dict[str, Any]) -> None:
                 "source_system": entry["source_system"],
                 "snapshot_version": entry["snapshot_version"],
                 "arg_keys": ",".join(sorted(entry["args"]))[:200],
+                "circuit": entry.get("circuit"),
+                "budget_exceeded": entry.get("budget_exceeded"),
             },
         )
+        if entry.get("circuit"):
+            raise_alert(
+                ctx.session,
+                code="TOOL_CIRCUIT_OPEN",
+                detail=f"{entry['tool_name']} 熔断中（{entry['circuit']}），本次调用未打后端直接快速失败",
+                ref_type="tool",
+                ref_id=entry["tool_name"],
+                # 按工具去重：跳闸期间每次调用都会走到这里，不去重等于告警风暴
+                dedup_key=f"TOOL_CIRCUIT_OPEN:{entry['tool_name']}",
+            )
+        if entry.get("budget_exceeded"):
+            raise_alert(
+                ctx.session,
+                code="TOOL_BUDGET_EXCEEDED",
+                detail=f"{entry['tool_name']} 耗时 {entry['elapsed_ms']}ms，超过该工具的超时预算",
+                ref_type="tool",
+                ref_id=entry["tool_name"],
+                dedup_key=f"TOOL_BUDGET:{entry['tool_name']}",
+            )
         if not entry["ok"]:
             raise_alert(
                 ctx.session,

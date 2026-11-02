@@ -202,6 +202,67 @@ class HttpLLM:
         return False
 
 
+class ModelChainLLM:
+    """按候选顺序换模型：主模型失败就换下一个，全挂才回落 fallback。
+
+    与 HttpLLM 内部重试的分工：单个模型内的可自愈失败（超时、429、5xx）由它自己重试，
+    链级只负责"这个模型整体不可用"时换一个。两层混在一起会让"换了模型"这件事
+    在尝试链里看不出来——而换模型意味着换了输出风格，必须可见。
+    """
+
+    name = "chain"
+
+    def __init__(self, clients: list[Any]) -> None:
+        self.clients = list(clients)
+
+    @property
+    def provider(self) -> str:
+        return self.clients[0].provider if self.clients else "none"
+
+    def complete(self, system: str, user: str, fallback: str) -> LLMResult:
+        attempts: list[dict[str, Any]] = []
+        total_duration = 0
+        last_error = ""
+        last_model = self.clients[-1].model if self.clients else "null"
+        last_provider = self.clients[-1].provider if self.clients else "none"
+        for index, client in enumerate(self.clients, start=1):
+            result = client.complete(system, user, fallback)
+            for attempt in result.attempts:
+                merged = dict(attempt)
+                merged["attempt"] = len(attempts) + 1
+                merged["chain_index"] = index
+                attempts.append(merged)
+            total_duration += int(result.duration_ms or 0)
+            last_error = result.error or last_error
+            last_model = result.model or last_model
+            last_provider = result.provider or last_provider
+            if not result.degraded:
+                return LLMResult(
+                    text=result.text,
+                    model=result.model,
+                    provider=result.provider,
+                    tokens_in=result.tokens_in,
+                    tokens_out=result.tokens_out,
+                    degraded=False,
+                    error=None,
+                    attempts=attempts,
+                    duration_ms=total_duration,
+                    cost=result.cost,
+                )
+        return LLMResult(
+            text=fallback,
+            model=last_model,
+            provider=last_provider,
+            tokens_in=0,
+            tokens_out=0,
+            degraded=True,
+            error=last_error or "all_candidates_failed",
+            attempts=attempts,
+            duration_ms=total_duration,
+            cost=estimate_cost(last_model, 0, 0),
+        )
+
+
 def get_llm(settings: Settings, mode: str = "auto") -> LLMClient:
     if mode == "off" or not settings.llm_enabled:
         return NullLLM()

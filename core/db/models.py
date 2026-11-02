@@ -593,6 +593,13 @@ class AgentRun(Base):
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     # 重试链：指向被重试的那次 run，用来回答"这次是第几次、上次为什么失败"
     retry_of: Mapped[str | None] = mapped_column(String(32))
+    # —— 模型路由留痕（阶段 6）——
+    # 策略来源（profile/override/default）与可读理由。没有这两列，
+    # "这次为什么是它写的、为什么没换便宜的"只能靠猜。
+    routing_policy: Mapped[str | None] = mapped_column(String(16))
+    routing_reason: Mapped[str | None] = mapped_column(String(240))
+    # 本次生效的单次成本上限。上限随任务画像变化，不落库就无法复盘"当时按什么标准卡的"
+    cost_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # 墙钟时间：指标窗口必须按真实时间统计。业务时钟可被 Mock 拨到过去，
@@ -619,6 +626,34 @@ class ToolCall(Base):
     source_system: Mapped[str | None] = mapped_column(String(32))
     snapshot_version: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CircuitState(Base):
+    """外部依赖熔断状态。
+
+    为什么要把状态落库而不是放内存：熔断的意义是"这个依赖正在坏"，
+    多进程部署时每个进程各记一份就会出现"这个实例已经断供、那个实例还在猛打"，
+    重启一次还能把半开的探测计数清零。落库之后它才是系统级事实。
+
+    粒度按工具名而不是数据源：调用发生之前拿不到 source_system，
+    而熔断必须在调用之前生效——否则"快速失败"就只是少跑一次 handler，
+    该等的三秒超时一秒都没少。
+    """
+
+    __tablename__ = "circuit_state"
+    id: Mapped[str] = _id()
+    # tool:<name>
+    key: Mapped[str] = mapped_column(String(64), unique=True)
+    state: Mapped[str] = mapped_column(String(16), default="closed")  # closed / open / half_open
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    threshold: Mapped[int] = mapped_column(Integer, default=5)
+    cooldown_seconds: Mapped[int] = mapped_column(Integer, default=60)
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 半开放行过的探测次数：探测失败要立刻回到 open，不能让第二个请求也跟着打进去
+    probe_inflight: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_error: Mapped[str | None] = mapped_column(String(200))
+    tripped_count: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AiOutcome(Base):

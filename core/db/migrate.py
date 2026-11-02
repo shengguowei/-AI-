@@ -81,6 +81,15 @@ COLUMN_PATCHES: list[tuple[str, str, list[tuple[str, str, str]]]] = [
             ("agent_run", "retry_of", "VARCHAR(32)"),
         ],
     ),
+    (
+        "2026.11.02-model-routing",
+        "模型路由与成本治理：agent_run 增加策略来源 / 路由理由 / 本次成本上限",
+        [
+            ("agent_run", "routing_policy", "VARCHAR(16)"),
+            ("agent_run", "routing_reason", "VARCHAR(240)"),
+            ("agent_run", "cost_cap_usd", "NUMERIC(12, 6)"),
+        ],
+    ),
 ]
 
 

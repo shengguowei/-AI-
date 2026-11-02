@@ -35,6 +35,19 @@ const { Text } = Typography;
 const SEVERITY_COLOR: Record<string, string> = { critical: "red", warning: "orange", info: "blue" };
 const KIND_COLOR: Record<string, string> = { server: "geekblue", agent: "purple", tool: "cyan", internal: "default" };
 
+type CircuitRow = {
+  key: string;
+  state: string;
+  consecutive_failures: number;
+  threshold: number;
+  cooldown_seconds: number;
+  opened_at: string | null;
+  probe_inflight: boolean;
+  last_error: string | null;
+  tripped_count: number;
+  updated_at: string | null;
+};
+
 type RunRow = {
   run_id: string;
   agent: string;
@@ -55,6 +68,7 @@ export function P8Observability() {
   const [timeline, setTimeline] = useState<RunTimeline | null>(null);
   const [trace, setTrace] = useState<TraceTree | null>(null);
   const [series, setSeries] = useState<{ name: string; points: { ts: string; avg: number; max: number; count: number }[] }[]>([]);
+  const [circuits, setCircuits] = useState<{ items: CircuitRow[]; summary: { total: number; open: number; half_open: number; tripped_total: number } } | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<unknown | null>(null);
 
@@ -62,7 +76,7 @@ export function P8Observability() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [summaryRes, alertRes, healthRes, runsRes, seriesRes] = await Promise.all([
+      const [summaryRes, alertRes, healthRes, runsRes, seriesRes, circuitRes] = await Promise.all([
         api.get<ObservabilitySummary>(`/observability/summary?window_minutes=${window_}`),
         api.get<{ items: AlertItem[]; open_count: number }>("/observability/alerts?limit=50"),
         api.get<HealthReport>("/observability/health/ready"),
@@ -70,12 +84,14 @@ export function P8Observability() {
         api.get<{ series: { name: string; points: { ts: string; avg: number; max: number; count: number }[] }[] }>(
           `/observability/timeseries?window_minutes=${window_}&step_minutes=5`,
         ),
+        api.get<{ items: CircuitRow[]; summary: { total: number; open: number; half_open: number; tripped_total: number } }>("/observability/circuits"),
       ]);
       setSummary(summaryRes.data);
       setAlerts(alertRes.data.items);
       setHealth(healthRes.data);
       setRuns(runsRes.data);
       setSeries(seriesRes.data.series);
+      setCircuits(circuitRes.data);
     } catch (error) {
       // 监控页挂了代表「看不见系统」，必须显式告诉用户：现在这些数字一个都不可信
       setLoadError(error);
@@ -112,6 +128,23 @@ export function P8Observability() {
         }
         await api.post(`/observability/alerts/${alertNo}/ack`, { note });
         message.success("已确认");
+        load();
+      },
+    });
+  };
+
+  const resetCircuit = async (key: string) => {
+    Modal.confirm({
+      title: "手动合闸",
+      content: (
+        <Text type="secondary">
+          合闸后 {key} 会立刻恢复调用。只有在确认依赖已经恢复时才该这么做——
+          没恢复就合闸，等于让它继续每请求一次就等满超时。
+        </Text>
+      ),
+      onOk: async () => {
+        await api.post(`/observability/circuits/${key}/reset`, {});
+        message.success("已合闸");
         load();
       },
     });
@@ -331,6 +364,68 @@ export function P8Observability() {
           </Card>
         </Col>
       </Row>
+
+      <Card
+        size="small"
+        title={
+          <Space>
+            <span>外部依赖熔断</span>
+            {circuits?.summary.open ? <Tag color="red">{circuits.summary.open} 个已跳闸</Tag> : <Tag color="green">全部可用</Tag>}
+          </Space>
+        }
+        style={{ marginTop: 12 }}
+      >
+        <Text type="secondary" style={{ fontSize: 12, display: "block", marginBottom: 8 }}>
+          同一个依赖连续失败到阈值就跳闸，跳闸期间不再打它（快速失败），冷却结束后只放一个探测请求——
+          否则一个慢下来的数据源会把整条取数链路一起拖垮。
+        </Text>
+        <Table
+          size="small"
+          rowKey="key"
+          pagination={false}
+          dataSource={circuits?.items || []}
+          locale={{ emptyText: "没有依赖出现过连续失败，无需熔断" }}
+          columns={[
+            { title: "依赖", dataIndex: "key", width: 200 },
+            {
+              title: "状态",
+              dataIndex: "state",
+              width: 100,
+              render: (value: string) => (
+                <Tag color={value === "open" ? "red" : value === "half_open" ? "orange" : "green"}>
+                  {value === "open" ? "已跳闸" : value === "half_open" ? "探测中" : "正常"}
+                </Tag>
+              ),
+            },
+            {
+              title: "连续失败",
+              width: 100,
+              render: (_: unknown, row: CircuitRow) => `${row.consecutive_failures}/${row.threshold}`,
+            },
+            { title: "累计跳闸", dataIndex: "tripped_count", width: 90 },
+            {
+              title: "最后错误",
+              dataIndex: "last_error",
+              ellipsis: true,
+              render: (value: string | null) => (value ? <Text style={{ fontSize: 12 }}>{value}</Text> : "—"),
+            },
+            {
+              title: "操作",
+              width: 90,
+              render: (_: unknown, row: CircuitRow) =>
+                row.state === "closed" ? (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    —
+                  </Text>
+                ) : (
+                  <Button size="small" onClick={() => void resetCircuit(row.key)}>
+                    手动合闸
+                  </Button>
+                ),
+            },
+          ]}
+        />
+      </Card>
 
       <Card
         size="small"

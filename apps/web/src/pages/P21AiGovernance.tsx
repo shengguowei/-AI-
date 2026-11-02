@@ -112,6 +112,14 @@ const VERDICT_TEXT: Record<string, string> = {
   unknown: "无法比较",
 };
 
+const TIER_TEXT: Record<string, string> = { cheap: "省钱档", balanced: "均衡档", quality: "质量档" };
+const RULE_TEXT: Record<string, string> = {
+  consecutive_failures: "连续失败",
+  error_rate: "失败率过高",
+  slow: "响应过慢",
+  cost: "成本超上限",
+};
+
 export function P21AiGovernance() {
   const [prompts, setPrompts] = useState<PromptRow[]>([]);
   const [promptSummary, setPromptSummary] = useState<{ agents: number; with_meta: number; missing_meta: string[] } | null>(null);
@@ -129,6 +137,28 @@ export function P21AiGovernance() {
     min_sample: number;
   } | null>(null);
   const [recentRuns, setRecentRuns] = useState<RunRow[]>([]);
+  const [routing, setRouting] = useState<{
+    profiles: { name: string; tier: string; cost_cap_usd: number; max_latency_ms: number; description: string; source: string }[];
+    candidates: string[];
+    fallbacks: string[];
+    health: { model: string; runs: number; failures: number; consecutive_failures: number; error_rate: number; avg_duration_ms: number; avg_cost_usd: number }[];
+    caps: { global_cost_cap_usd: number; token_budget: number; cost_budget_usd: number };
+    eviction_rules: { consecutive_failures: number; error_rate: number; min_samples: number; slow_factor: number; cost_factor: number; lookback_hours: number };
+  } | null>(null);
+  const [plan, setPlan] = useState<{
+    agent: string;
+    policy: string;
+    tier: string;
+    candidates: string[];
+    survivors: string[];
+    selected: string | null;
+    evicted: { model: string; rule: string; detail: string }[];
+    cost_cap_usd: number;
+    reason: string;
+    degraded_by: string | null;
+  } | null>(null);
+  const [planOpen, setPlanOpen] = useState(false);
+  const [planAgent, setPlanAgent] = useState<string>("inventory_risk");
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedbackRun, setFeedbackRun] = useState("");
   const [saving, setSaving] = useState(false);
@@ -142,7 +172,7 @@ export function P21AiGovernance() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [promptRes, modelRes, runRes, outcomeRes, summaryRes, runsRes] = await Promise.all([
+      const [promptRes, modelRes, runRes, outcomeRes, summaryRes, runsRes, routingRes] = await Promise.all([
         api.get<{ items: PromptRow[]; summary: { agents: number; with_meta: number; missing_meta: string[] } }>("/ai/prompts"),
         api.get<{ items: ModelRow[]; pricing: { model: string; in: number; out: number; source: string }[]; budget: { cost_budget_usd: number; token_budget: number; enabled: boolean } }>("/ai/models"),
         api.get<{ items: EvalRunRow[] }>("/ai/eval/runs?limit=20"),
@@ -154,6 +184,14 @@ export function P21AiGovernance() {
           min_sample: number;
         }>("/ai/outcomes/summary"),
         api.get<RunRow[]>("/runs?limit=8"),
+        api.get<{
+          profiles: { name: string; tier: string; cost_cap_usd: number; max_latency_ms: number; description: string; source: string }[];
+          candidates: string[];
+          fallbacks: string[];
+          health: { model: string; runs: number; failures: number; consecutive_failures: number; error_rate: number; avg_duration_ms: number; avg_cost_usd: number }[];
+          caps: { global_cost_cap_usd: number; token_budget: number; cost_budget_usd: number };
+          eviction_rules: { consecutive_failures: number; error_rate: number; min_samples: number; slow_factor: number; cost_factor: number; lookback_hours: number };
+        }>("/ai/routing"),
       ]);
       setPrompts(promptRes.data.items);
       setPromptSummary(promptRes.data.summary);
@@ -164,6 +202,7 @@ export function P21AiGovernance() {
       setOutcomes(outcomeRes.data);
       setOutcomeSummary(summaryRes.data);
       setRecentRuns(runsRes.data);
+      setRouting(routingRes.data);
     } catch (error) {
       setLoadError(error);
     } finally {
@@ -174,6 +213,27 @@ export function P21AiGovernance() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const previewRouting = async (agent: string) => {
+    try {
+      const res = await api.get<{
+        agent: string;
+        policy: string;
+        tier: string;
+        candidates: string[];
+        survivors: string[];
+        selected: string | null;
+        evicted: { model: string; rule: string; detail: string }[];
+        cost_cap_usd: number;
+        reason: string;
+        degraded_by: string | null;
+      }>(`/ai/routing/plan?agent=${agent}`);
+      setPlan(res.data);
+      setPlanOpen(true);
+    } catch (error) {
+      message.error(`预演失败：${(error as Error).message}`);
+    }
+  };
 
   const runEval = async () => {
     setRunning(true);
@@ -575,6 +635,112 @@ export function P21AiGovernance() {
 
       <Card
         size="small"
+        title="模型路由与成本上限"
+        style={{ marginTop: 12 }}
+        extra={
+          <Space>
+            <Select
+              size="small"
+              style={{ width: 180 }}
+              placeholder="选一个 Agent 预演路由"
+              value={planAgent}
+              onChange={(value: string) => setPlanAgent(value)}
+              options={[
+                { value: "inventory_risk", label: "补货风险" },
+                { value: "discrepancy", label: "账实差异" },
+                { value: "aging_disposition", label: "库龄处置" },
+                { value: "returns_grading", label: "退货定级" },
+              ]}
+            />
+            <Button size="small" disabled={!planAgent} onClick={() => void previewRouting(planAgent)}>
+              预演一次
+            </Button>
+          </Space>
+        }
+      >
+        <Row gutter={12}>
+          <Col span={12}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              任务画像：不同任务的档位与上限不同，全都用同一个模型就等于没有路由
+            </Text>
+            <Table
+              rowKey="name"
+              size="small"
+              style={{ marginTop: 8 }}
+              dataSource={routing?.profiles || []}
+              pagination={false}
+              columns={[
+                { title: "任务", dataIndex: "name", width: 150 },
+                {
+                  title: "档位",
+                  dataIndex: "tier",
+                  width: 80,
+                  render: (value: string) => <Tag color={value === "quality" ? "blue" : value === "cheap" ? "green" : "default"}>{TIER_TEXT[value] || value}</Tag>,
+                },
+                {
+                  title: "成本上限",
+                  dataIndex: "cost_cap_usd",
+                  width: 100,
+                  render: (value: number) => `$${Number(value || 0).toFixed(4)}`,
+                },
+                {
+                  title: "延迟预算",
+                  dataIndex: "max_latency_ms",
+                  width: 90,
+                  render: (value: number) => `${value} ms`,
+                },
+                {
+                  title: "来源",
+                  dataIndex: "source",
+                  width: 80,
+                  render: (value: string) => (
+                    <Tooltip title="override=环境变量覆盖；profile=内置画像；default=未登记任务的兜底">
+                      <Tag>{value}</Tag>
+                    </Tooltip>
+                  ),
+                },
+              ]}
+            />
+          </Col>
+          <Col span={12}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              模型健康度（近 {routing?.eviction_rules?.lookback_hours ?? 24} 小时）：连续失败、高失败率、过慢或超上限的模型会在路由时被跳过
+            </Text>
+            <Table
+              rowKey="model"
+              size="small"
+              style={{ marginTop: 8 }}
+              dataSource={routing?.health || []}
+              pagination={false}
+              locale={{ emptyText: <Empty description="窗口内还没有模型调用" /> }}
+              columns={[
+                { title: "模型", dataIndex: "model", width: 130 },
+                { title: "运行", dataIndex: "runs", width: 60 },
+                {
+                  title: "失败率",
+                  dataIndex: "error_rate",
+                  width: 80,
+                  render: (value: number) => `${(Number(value || 0) * 100).toFixed(0)}%`,
+                },
+                {
+                  title: "平均耗时",
+                  dataIndex: "avg_duration_ms",
+                  width: 90,
+                  render: (value: number) => `${Number(value || 0).toFixed(0)} ms`,
+                },
+                {
+                  title: "平均成本",
+                  dataIndex: "avg_cost_usd",
+                  render: (value: number) => `$${Number(value || 0).toFixed(6)}`,
+                },
+              ]}
+            />
+          </Col>
+        </Row>
+      </Card>
+
+      <Card
+        size="small"
         title="业务效果回流"
         style={{ marginTop: 12 }}
         extra={
@@ -798,6 +964,44 @@ export function P21AiGovernance() {
             <Input.TextArea rows={2} placeholder="如：资金紧张，先按六成下单" />
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        title={`路由预演：${plan?.agent || ""} 这次会用哪个模型`}
+        open={planOpen}
+        onCancel={() => setPlanOpen(false)}
+        footer={null}
+        width={620}
+        destroyOnHidden
+      >
+        {plan ? (
+          <div>
+            <Space direction="vertical" size={8} style={{ width: "100%", marginTop: 8 }}>
+              <div>
+                首选模型：
+                {plan.selected ? <Tag color="blue">{plan.selected}</Tag> : <Tag color="red">不调用模型（{plan.degraded_by}）</Tag>}
+                <Tag>{TIER_TEXT[plan.tier] || plan.tier}</Tag>
+                <Tag>策略来源 {plan.policy}</Tag>
+              </div>
+              <div>
+                候选链：<Text code>{plan.candidates.join(" → ") || "无"}</Text>
+              </div>
+              {plan.survivors.length ? <div>淘汰后可用：<Text code>{plan.survivors.join(" → ")}</Text></div> : null}
+              {plan.evicted.length ? (
+                <div>
+                  已淘汰：
+                  {plan.evicted.map((item) => (
+                    <Tag color="orange" key={item.model}>
+                      {item.model}（{RULE_TEXT[item.rule] || item.rule}）
+                    </Tag>
+                  ))}
+                </div>
+              ) : null}
+              <div>单次成本上限：<Text code>${Number(plan.cost_cap_usd || 0).toFixed(6)}</Text></div>
+              <Alert type="info" showIcon message={plan.reason} />
+            </Space>
+          </div>
+        ) : null}
       </Modal>
     </div>
   );

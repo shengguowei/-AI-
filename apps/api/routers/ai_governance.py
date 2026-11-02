@@ -17,6 +17,7 @@ from sqlalchemy import select
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.agents import eval as eval_service
+from core.agents import routing as routing_service
 from core.agents.pricing import pricing_table
 from core.agents.prompts import catalog as prompt_catalog
 from core.db.models import AgentRun
@@ -134,6 +135,27 @@ def ai_eval_compare(ctx: Ctx, payload: CompareRequest) -> dict:
     """与基线对比，给出上线门禁建议（pass / warn / block）。"""
     ctx.require("read")
     return respond(ctx, eval_service.compare_runs(ctx.session, payload.base_run_no, payload.candidate_run_no))
+
+
+@router.get("/ai/routing")
+def ai_routing(ctx: Ctx, lookback_hours: int = Query(24, ge=1, le=720)) -> dict:
+    """模型路由视图：每个任务用什么档位、上限多少、候选模型现在健康不健康。
+
+    与 `/ai/models` 的分工：那个回答"花了多少"，这个回答"为什么花在这个模型上"。
+    """
+    ctx.require("read")
+    return respond(ctx, routing_service.routing_view(ctx.session, ctx.settings, lookback_hours=lookback_hours))
+
+
+@router.get("/ai/routing/plan")
+def ai_routing_plan(ctx: Ctx, agent: str = Query(..., min_length=2)) -> dict:
+    """预演一次路由：不改任何状态，只回答"现在跑这个 Agent 会用哪个模型、为什么"。
+
+    排查"为什么今天变慢/变贵"时最有价值的一步——不用真跑一次就能看到淘汰结果。
+    """
+    ctx.require("read")
+    plan = routing_service.resolve_plan(ctx.session, ctx.settings, agent, {})
+    return respond(ctx, plan.to_dict())
 
 
 @router.get("/ai/eval/cases")

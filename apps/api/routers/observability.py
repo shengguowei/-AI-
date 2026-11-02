@@ -34,6 +34,7 @@ from core.obs.alerts import ack_alert, close_alert, list_alerts, scan_overdue_ap
 from core.obs.metrics import summary as metric_summary
 from core.obs.metrics import timeseries as metric_timeseries
 from core.obs.tracer import span_tree
+from core.tools import breaker
 
 router = APIRouter(
     tags=["observability"], dependencies=[Depends(require_any("observability:read"))]
@@ -328,6 +329,22 @@ def health_ready(ctx: Ctx) -> dict:
         {"ready": ready, "checks": checks, "checked_at": datetime.now(UTC).isoformat()},
         extra={"status": "ready" if ready else "not_ready"},
     )
+
+
+@router.get("/observability/circuits")
+def list_circuits(ctx: Ctx) -> dict:
+    """外部依赖熔断状态：哪些工具正在被断供、跳了几次、什么时候能探。"""
+    ctx.require("read")
+    return respond(ctx, breaker.view(ctx.session))
+
+
+@router.post("/observability/circuits/{key}/reset")
+def reset_circuit(ctx: Ctx, key: str) -> dict:
+    """手工合闸。确认依赖已恢复时用它跳过冷却期——所以要留痕，找得到人。"""
+    # 用 ack_alert 而不是 write：合闸与确认告警是同一类动作，
+    # 都是"有人看过并确认了"，不该给所有能写业务数据的人。
+    ctx.require("ack_alert")
+    return respond(ctx, breaker.reset(ctx.session, key))
 
 
 @router.get("/observability/stats")

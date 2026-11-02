@@ -116,6 +116,17 @@ class Settings:
     llm_cost_budget_usd: float = 0.0
     # 单次运行的 token 预算，超过即告警（配合 prompt 压缩策略使用）
     llm_token_budget: int = 0
+    # 单次运行成本硬上限（USD）。与 llm_cost_budget_usd 的分工：
+    # budget 是"这个数看着不对劲，去查一下"（只告警）；
+    # cap 会参与路由淘汰——某个模型平均成本长期超过 cap，下次就不选它。
+    # 两者都不拦业务本身：拦业务会把偶发的大上下文正常请求一起挡掉。
+    llm_cost_cap_usd: float = 0.0
+    # 路由健康度回看窗口（小时）。窗口越短越"记仇"，越容易因为一次抖动就换模型
+    llm_routing_lookback_hours: int = 24
+    # 外部依赖熔断：连续失败这么多次就跳闸，跳闸后冷却这么久再放一次探测请求。
+    # 阈值不设成 1~2 是刻意的：单次抖动就断供，等于把偶发故障放大成全体不可用。
+    breaker_failure_threshold: int = 5
+    breaker_cooldown_seconds: int = 60
     # 模型定价覆盖：JSON 字符串 {"model": {"in": 0.15, "out": 0.6}}，单位 USD / 1M tokens。
     # 没有它时成本只能按默认价估算，账单口径不精确——所以留一个可配置的口子。
     llm_pricing_json: str = ""
@@ -178,6 +189,10 @@ class Settings:
             approval_ttl_hours=int(os.getenv("APPROVAL_TTL_HOURS", "24")),
             llm_cost_budget_usd=float(os.getenv("LLM_COST_BUDGET_USD", "0")),
             llm_token_budget=int(os.getenv("LLM_TOKEN_BUDGET", "0")),
+            llm_cost_cap_usd=float(os.getenv("LLM_COST_CAP_USD", "0")),
+            llm_routing_lookback_hours=int(os.getenv("LLM_ROUTING_LOOKBACK_HOURS", "24")),
+            breaker_failure_threshold=int(os.getenv("BREAKER_FAILURE_THRESHOLD", "5")),
+            breaker_cooldown_seconds=int(os.getenv("BREAKER_COOLDOWN_SECONDS", "60")),
             llm_pricing_json=os.getenv("LLM_PRICING_JSON", ""),
             root=ROOT,
         )
