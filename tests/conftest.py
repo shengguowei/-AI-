@@ -70,6 +70,26 @@ def reset(client):
 
 
 @pytest.fixture()
+def as_role(client):
+    """切换 dev 模式的 X-Role 头，结束后还原成 admin。
+
+    放在 conftest 而不是某个测试文件里：只要有用例要验证"某个角色看不到某样东西"，
+    就需要它。分散定义会让不同文件各写一份，其中一份忘了还原，后续用例就带着
+    上一个角色的身份跑，失败信息还会指向无关的断言。
+    """
+    original = {
+        "X-Role": client.headers.get("X-Role", "admin"),
+        "X-Actor-Id": client.headers.get("X-Actor-Id", "pytest"),
+    }
+
+    def _switch(role: str, actor: str = "pytest"):
+        client.headers.update({"X-Role": role, "X-Actor-Id": actor})
+
+    yield _switch
+    client.headers.update(original)
+
+
+@pytest.fixture()
 def run_agent(client):
     def _run(agent: str, payload: dict, **options) -> dict:
         response = client.post(

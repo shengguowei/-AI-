@@ -58,16 +58,8 @@ def unlock_all(client):
             user.failed_attempts = 0
 
 
-@pytest.fixture()
-def as_role(client):
-    """切换 dev 模式的 X-Role 头，结束后还原成 admin。"""
-    original = {"X-Role": client.headers.get("X-Role", "admin"), "X-Actor-Id": client.headers.get("X-Actor-Id", "pytest")}
-
-    def _switch(role: str, actor: str = "pytest"):
-        client.headers.update({"X-Role": role, "X-Actor-Id": actor})
-
-    yield _switch
-    client.headers.update(original)
+# `as_role` 已上收到 tests/conftest.py：这个文件与 test_assistant.py 都用它，
+# 两处各写一份迟早会出现"其中一份忘了还原 admin"的串味问题。
 
 
 # ---------------------------------------------------------------------------
