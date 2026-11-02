@@ -757,16 +757,8 @@ label.perm-item {
   flex: 0 0 auto;
 }
 
-.sider-foot {
-  position: absolute;
-  bottom: 12px;
-  left: 0;
-  right: 0;
-  padding: 0 16px;
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.42);
-  line-height: 1.7;
-}
+/* 旧版绝对定位的 .sider-foot 已删除（见下方 side-v2 段），
+   它不占布局高度，会盖住最后几项菜单。现在账号信息块是 flex 子项。 */
 
 .sider-foot-line {
   display: flex;
@@ -1095,8 +1087,12 @@ label.perm-item {
 
 .side-v2 .ant-menu {
   flex: 1;
+  min-height: 0;
   overflow: auto;
   border-inline-end: 0;
+  /* 菜单与底部账号块是同级 flex 子项（foot 用 flex:none 占位），
+     最后一项滚到底即可完整露出，不再被浮层盖住。 */
+  padding-bottom: 8px;
 }
 
 .sider-foot {
@@ -1868,4 +1864,80 @@ label.perm-item {
 /* 局部失败提示里的重试按钮按内容宽度，不要被 flex 列拉成整行 */
 .fail-list > .ant-btn {
   align-self: flex-start;
+}
+
+/* ===== 财务模块（往来/结算/报告） =====
+   财务 17 页共用一套小零件：操作按钮、待办行、校验行、侧栏分组标题。
+   放在这里而不是各页 inline style，是因为同一类元素在 8 个页面里出现，
+   一旦要调"按钮小一点"就得改 8 处。 */
+
+.todo-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.todo-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  flex-wrap: wrap;
+  line-height: 1.5;
+}
+
+.todo-action {
+  border: none;
+  background: none;
+  color: #1f5fbf;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0 2px;
+  white-space: nowrap;
+  font-family: inherit;
+}
+
+.todo-action:hover {
+  text-decoration: underline;
+}
+
+.todo-action:disabled {
+  color: #bfbfbf;
+  cursor: not-allowed;
+  text-decoration: none;
+}
+
+/* 关账校验：一行一个检查项，通过/不通过用图标区分，不靠颜色单独表达 */
+.check-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px dashed #f0f0f0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.check-line:last-child {
+  border-bottom: none;
+}
+
+/* 侧栏分组标题：深色底上的小字，权重比菜单项低一档，但不能低到看不见。
+   财务模块 5 组 17 项，标题上留白给多了整列就溢出、逼着用户滚最后一行，
+   所以上下留白收一档：8/3 加上 1px 行间距，1000px 高的小屏也能一屏放下。 */
+.side-v2 .ant-menu-item-group-title {
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 11px;
+  padding: 8px 16px 3px;
+  letter-spacing: 0.04em;
+}
+
+.side-v2 .ant-menu-item-group .ant-menu-item {
+  padding-left: 20px !important;
+  height: 36px;
+  line-height: 36px;
+  margin-block: 1px;
 }

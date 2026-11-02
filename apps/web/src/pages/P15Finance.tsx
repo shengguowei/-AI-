@@ -15,9 +15,9 @@ const { Text } = Typography;
  * 还有多少钱在外面（采购敞口）、多少钱在等批（审批台账）、
  * 换个成本口径账面会怎么变（成本口径对照）。
  *
- * 全是 GET —— `fin_analyst` 在能力表里没有 draft / decide。财务在系统里做的是
- * 核对与记账，改库存、批采购属于业务侧；财务一旦能直接改，账实差异就再也
- * 查不清是谁改的。
+ * 全是 GET —— 这一页是**存货口径**，不允许写。财务在系统里对库存做的是核对与
+ * 记账，改库存、批采购属于业务侧；财务一旦能直接改，账实差异就再也查不清是谁改的。
+ * 单据口径（请款/收款/结算/关账）的写操作在 pages/finance/ 下，用另外两个权限点控制。
  */
 
 type ValuationGroup = {
@@ -532,9 +532,10 @@ export default function P15Finance() {
       <Alert
         type="warning"
         showIcon
+        className="basis-note"
         style={{ marginTop: 12 }}
-        message="财务在本系统里是只读角色"
-        description="`fin_analyst` 没有 draft / decide 能力，所有接口都是 GET。这是刻意的：财务能直接改库存或批采购，账实差异就再也查不清是谁改的。财务对金额的复核意见走审批备注，不走改单。"
+        message="这一页是存货口径，只读；单据口径的写操作在往来管理里"
+        description="本页所有接口都是 GET：库存估值、持有成本、采购敞口都由快照算出来，财务能直接改库存数字，账实差异就再也查不清是谁改的。请款提交、收款确认、结算确认、关账走的是另一套权限（finance:draft / finance:settle），在往来管理、财务结算两组页面里。"
       />
     </div>
   );

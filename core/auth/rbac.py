@@ -141,7 +141,9 @@ PERMISSIONS: list[dict[str, Any]] = [
     {"code": "service:read", "name": "客户反馈", "group": "客服", "description": "查看退货原因与客户声音归纳", "sort": 500},
     {"code": "service:case", "name": "客服工单", "group": "客服", "description": "承接、流转并关闭客服工单", "sort": 510},
     # —— 财务 ——
-    {"code": "finance:read", "name": "资金与成本", "group": "财务", "description": "查看库存占用金额、持有成本与损益", "sort": 600},
+    {"code": "finance:read", "name": "资金与成本", "group": "财务", "description": "查看请款、收款、结算、往来流水与全部财务报表", "sort": 600},
+    {"code": "finance:draft", "name": "请款与收款录入", "group": "财务", "description": "新建/提交请款单、录入收款单", "sort": 610},
+    {"code": "finance:settle", "name": "结算与关账", "group": "财务", "description": "确认结算单、确认到账、关账、核销发票", "sort": 620},
     # —— 物流 ——
     {"code": "logistics:read", "name": "在途与入仓", "group": "物流", "description": "查看在途批次、ETA 与入仓异常", "sort": 700},
     {"code": "logistics:track", "name": "更新运输跟踪", "group": "物流", "description": "登记 ETA 变更与到货异常", "sort": 710},
@@ -345,7 +347,7 @@ _ROLE_DEFS: list[dict[str, Any]] = [
         "code": "fin_analyst",
         "name": "财务分析",
         "dept": "FIN",
-        "description": "核算库存资金占用与持有成本，可查看采购金额口径，不做业务操作。",
+        "description": "核算库存资金占用与持有成本，推进请款与结算，不参与采购与库存决策。",
         "perms": [
             "workbench:view",
             "profile:view",
@@ -353,6 +355,10 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "aging:read",
             "purchase:read",
             "finance:read",
+            # 单据口径的写权限：请款提交、收款确认、结算确认、关账。
+            # 与存货口径的只读是两件事——财务必须能推进单据，但永远不能改库存数字。
+            "finance:draft",
+            "finance:settle",
             "approval:read",
         ],
     },

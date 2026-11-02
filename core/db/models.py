@@ -1,4 +1,8 @@
-"""31 张表 + 1 张补充表（batch_segment）+ 1 个视图，对应 05_表设计_v1.md。
+"""31 张业务表 + 1 张补充表（batch_segment）+ 10 张财务域表 + 1 个视图，对应 05_表设计_v1.md。
+
+财务域 10 张表（`fin_` 前缀）是 2026-11 补齐往来/结算/报告三块菜单时加的，
+表清单见文件末尾「财务域」段落；它们与仓储域不共表、只共 `code`，
+理由写在那段的注释里。
 
 补充表说明（唯一偏离 DDL 的地方，必须有）：
 `inventory_snapshot_line` 需要 available/reserved/unsellable/frozen 四量，而 `batch` 只有
@@ -1049,3 +1053,303 @@ class LoginAudit(Base):
     ip: Mapped[str | None] = mapped_column(String(64))
     user_agent: Mapped[str | None] = mapped_column(String(256))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# ===========================================================================
+# 财务域（往来 / 结算 / 报告）
+#
+# 这一域的表和仓储域的关系是"两条账"：仓储那边记的是**货**（批次、快照、
+# 分段），财务这边记的是**钱**（请款、收款、结算、发票）。两张账必须能对上，
+# 但对不上也是常态——`fin_settlement.matched_payment` 与 `net_amount` 的差额
+# 就是"平台说该给我多少"和"银行实际到账多少"的差，这个差值是财务存在的理由，
+# 不是数据缺陷。
+#
+# 一个刻意的取舍：**只存原始单据，不存派生合计**。利润、业绩、应收这些报表
+# 全部由单据实时汇总。理由是演示环境的时钟会被人为拨动（仿真控制台），
+# 一旦把合计物化，拨完时钟就会看到"单据变了合计没变"，比算得慢难解释得多。
+# ===========================================================================
+
+
+class FinPartner(Base):
+    """往来单位：供应商、物流商、服务商、平台、其他。
+
+    不复用 `supplier` 表：供应商档案里的 MOQ、交期、准时率是**采购口径**，
+    而财务要的是结算周期、开票信息、纳税识别号。同一家公司在这两边的字段
+    没有一处重叠，硬塞进一张表的结果是两边都有一半列永远为空。
+    两边用 `code` 对齐（SUP-01 在两张表里是同一个 code），不建外键——
+    财务的往来单位里还有平台和服务商，它们根本不在 supplier 表里。
+    """
+
+    __tablename__ = "fin_partner"
+    __table_args__ = (Index("ix_fin_partner_type", "partner_type"),)
+    id: Mapped[str] = _id()
+    code: Mapped[str] = mapped_column(String(32), unique=True)
+    name: Mapped[str] = mapped_column(String(128))
+    # supplier / logistics / service / platform / other
+    partner_type: Mapped[str] = mapped_column(String(16), default="supplier")
+    country: Mapped[str | None] = mapped_column(String(8))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    # 月结天数：0 = 现结，30/45/60 是跨境常见账期。请款单的到期日由它推出来，
+    # 不是手填的——手填的到期日永远会被填成"今天"。
+    settlement_days: Mapped[int] = mapped_column(Integer, default=30)
+    tax_no: Mapped[str | None] = mapped_column(String(64))
+    contact: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    note: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FinPaymentRequest(Base):
+    """请款单。状态机：draft → pending → approved → paid（或 rejected / withdrawn）。
+
+    `invoice_status` 与 `status` 必须分开：一张单可以"已付款但发票没到"，
+    也可以"发票到了但还没付"。合并成一个状态位就再也回答不了
+    "有多少钱付出去了但票没回来"——而这恰恰是财务最常被追问的一句话。
+    """
+
+    __tablename__ = "fin_payment_request"
+    __table_args__ = (
+        Index("ix_fin_pay_status_due", "status", "due_date"),
+        Index("ix_fin_pay_category", "category"),
+    )
+    id: Mapped[str] = _id()
+    req_no: Mapped[str] = mapped_column(String(32), unique=True)
+    title: Mapped[str] = mapped_column(String(128))
+    # purchase 采购 / logistics 物流 / advertising 广告 / expense 费用 / refund 退款 / other
+    category: Mapped[str] = mapped_column(String(16), default="purchase")
+    partner_id: Mapped[str] = mapped_column(String(32), ForeignKey("fin_partner.id"))
+    dept_code: Mapped[str] = mapped_column(String(16), default="FIN")
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 4))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    # draft / pending / approved / paid / rejected / withdrawn
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    applicant: Mapped[str] = mapped_column(String(64))
+    apply_date: Mapped[date] = mapped_column(Date)
+    due_date: Mapped[date] = mapped_column(Date)
+    # bank / card / alipay / offset（冲抵应收）
+    pay_method: Mapped[str] = mapped_column(String(16), default="bank")
+    # none / pending / received —— 与 status 正交，见类注释
+    invoice_status: Mapped[str] = mapped_column(String(16), default="none")
+    # 关联业务单号：采购单 / 结算单 / 工单。没有它，财务单据就是孤岛，
+    # 对账时只能靠金额猜是哪一单。
+    linked_no: Mapped[str | None] = mapped_column(String(48))
+    reason: Mapped[str | None] = mapped_column(Text)
+    reject_reason: Mapped[str | None] = mapped_column(Text)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    voucher_no: Mapped[str | None] = mapped_column(String(48))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FinReceipt(Base):
+    """收款单：钱进来的那一侧。来源包括平台回款、保险理赔、补贴、客户补款。
+
+    `status=pending` 是"平台已通知但钱没到账"——银行流水里查不到，
+    但它必须出现在应收里。把未到账的钱从应收里去掉，是财务系统最常见的失真。
+    """
+
+    __tablename__ = "fin_receipt"
+    __table_args__ = (Index("ix_fin_receipt_status_date", "status", "received_date"),)
+    id: Mapped[str] = _id()
+    receipt_no: Mapped[str] = mapped_column(String(32), unique=True)
+    title: Mapped[str] = mapped_column(String(128))
+    # platform 平台回款 / insurance 理赔 / subsidy 补贴 / customer 客户 / other
+    source: Mapped[str] = mapped_column(String(16), default="platform")
+    partner_id: Mapped[str] = mapped_column(String(32), ForeignKey("fin_partner.id"))
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 4))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    # pending 待到账 / confirmed 已到账 / unmatched 已到账但没对上单据
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    received_date: Mapped[date] = mapped_column(Date)
+    bank_account: Mapped[str | None] = mapped_column(String(64))
+    linked_no: Mapped[str | None] = mapped_column(String(48))
+    remark: Mapped[str | None] = mapped_column(String(200))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FinLedgerEntry(Base):
+    """往来流水。方向只有 in/out，`balance_after` 是**按往来单位滚动**的余额。
+
+    余额存在行上而不是每次现算，是因为这是唯一需要"顺序"的表：同一家单位
+    7 号的余额 = 6 号余额 + 7 号发生额，现算要保证排序稳定，而排序键
+    （occurred_at）在演示时钟被拨动后可能产生同秒多条。存下来就锁死了顺序。
+    """
+
+    __tablename__ = "fin_ledger_entry"
+    __table_args__ = (Index("ix_fin_ledger_partner_at", "partner_id", "occurred_at"),)
+    id: Mapped[str] = _id()
+    entry_no: Mapped[str] = mapped_column(String(32), unique=True)
+    partner_id: Mapped[str] = mapped_column(String(32), ForeignKey("fin_partner.id"))
+    # in 收款（我方收）/ out 付款（我方付）
+    direction: Mapped[str] = mapped_column(String(8))
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 4))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # payment / receipt / settlement / expense / adjust
+    biz_type: Mapped[str] = mapped_column(String(16), default="payment")
+    ref_no: Mapped[str | None] = mapped_column(String(48))
+    balance_after: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    remark: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FinSettlement(Base):
+    """结算单：平台一个账期的应结与实结。
+
+    `net_amount`（应结）与 `matched_payment`（银行实收）的差额是这张表的
+    全部意义。差额为 0 才是"账平"，非 0 必须能解释（手续费尾差、跨月到账、
+    平台扣款未通知）。所以 `diff_reason` 不是备注，是必填的判定依据。
+    """
+
+    __tablename__ = "fin_settlement"
+    __table_args__ = (
+        UniqueConstraint("channel", "store_name", "period_start", "period_end", name="uk_fin_settle_period"),
+        Index("ix_fin_settle_status", "status"),
+    )
+    id: Mapped[str] = _id()
+    settle_no: Mapped[str] = mapped_column(String(32), unique=True)
+    # Amazon / Walmart / TikTok / Shopify —— 多渠道，不是一个平台
+    channel: Mapped[str] = mapped_column(String(32))
+    store_name: Mapped[str] = mapped_column(String(64))
+    period_start: Mapped[date] = mapped_column(Date)
+    period_end: Mapped[date] = mapped_column(Date)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    gross_sales: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    platform_fee: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    ad_fee: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    refund_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    other_fee: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    net_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    matched_payment: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    # pending 待确认 / confirmed 已确认 / closed 已关账
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    diff_reason: Mapped[str | None] = mapped_column(String(200))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    confirmed_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FinExpense(Base):
+    """费用单。`period` 是**归属期**，不是发生日——广告费 10 月发生、11 月才有账单，
+    归属期必须是 10 月，否则月度利润会被这个月的账单节奏带偏。"""
+
+    __tablename__ = "fin_expense"
+    __table_args__ = (Index("ix_fin_expense_period", "period", "category"),)
+    id: Mapped[str] = _id()
+    expense_no: Mapped[str] = mapped_column(String(32), unique=True)
+    # advertising / logistics / storage / salary / tool / tax / other
+    category: Mapped[str] = mapped_column(String(16), default="advertising")
+    dept_code: Mapped[str] = mapped_column(String(16), default="FIN")
+    partner_id: Mapped[str] = mapped_column(String(32), ForeignKey("fin_partner.id"))
+    title: Mapped[str] = mapped_column(String(128))
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 4))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    period: Mapped[str] = mapped_column(String(7))
+    # pending / approved / booked
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    applicant: Mapped[str] = mapped_column(String(64))
+    remark: Mapped[str | None] = mapped_column(String(200))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FinInvoice(Base):
+    """发票台账。`kind` 区分广告票、费用票、采购票、销项票。
+
+    `status=missing` 是这张表最需要被看见的状态：已付款未收票，进项税就抵不了。
+    允许 missing 长期存在，但必须能被单独筛出来并计算金额合计。
+    """
+
+    __tablename__ = "fin_invoice"
+    __table_args__ = (Index("ix_fin_invoice_kind_date", "kind", "invoice_date"),)
+    id: Mapped[str] = _id()
+    invoice_no: Mapped[str] = mapped_column(String(48), unique=True)
+    # ad 广告 / expense 费用 / purchase 采购 / sales 销项
+    kind: Mapped[str] = mapped_column(String(16), default="ad")
+    partner_id: Mapped[str] = mapped_column(String(32), ForeignKey("fin_partner.id"))
+    title: Mapped[str] = mapped_column(String(128))
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 4))
+    tax_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4), default=0)
+    tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    invoice_date: Mapped[date] = mapped_column(Date)
+    # received 已收票 / verified 已认证 / missing 已付未收票
+    status: Mapped[str] = mapped_column(String(16), default="received")
+    linked_no: Mapped[str | None] = mapped_column(String(48))
+    remark: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FinFxRate(Base):
+    """汇率表。一行 = 一个币种对在某一天的一个汇率。
+
+    为什么按日存而不是存"当前汇率"一列：折算过的金额必须能被复核。
+    如果只存最新汇率，上个月报表里的数字下个月就复现不出来，而报表是要
+    拿给审计的。`source` 也要存：央行中间价、平台结算汇率、银行现汇买入价
+    是三个不同的数，混用会产生"同一个金额两种折算结果"。
+    """
+
+    __tablename__ = "fin_fx_rate"
+    __table_args__ = (
+        UniqueConstraint("base_ccy", "quote_ccy", "rate_date", "source", name="uk_fin_fx"),
+        Index("ix_fin_fx_date", "rate_date"),
+    )
+    id: Mapped[str] = _id()
+    base_ccy: Mapped[str] = mapped_column(String(3))
+    quote_ccy: Mapped[str] = mapped_column(String(3))
+    rate: Mapped[Decimal] = mapped_column(Numeric(18, 8))
+    rate_date: Mapped[date] = mapped_column(Date)
+    # pboc 央行中间价 / platform 平台结算汇率 / bank 银行现汇
+    source: Mapped[str] = mapped_column(String(16), default="pboc")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FinPeriod(Base):
+    """会计期间。open → checking（试算中）→ closed（已关账）。
+
+    关账时把当时的收入/成本/利润写进 `checkpoint`，之后报表读历史期间
+    就用它，而不是重新汇总。原因：单据会被补录、会被红冲，如果历史报表
+    跟着变，"上个月利润 30 万"这句话永远说不清是哪一版。
+    """
+
+    __tablename__ = "fin_period"
+    id: Mapped[str] = _id()
+    period: Mapped[str] = mapped_column(String(7), unique=True)
+    # open / checking / closed
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_by: Mapped[str | None] = mapped_column(String(64))
+    checkpoint: Mapped[dict | None] = mapped_column(JSONType)
+    note: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FinChannelOrder(Base):
+    """多渠道订单日汇总。一行 = 渠道 × 店铺 × 日。
+
+    粒度选择的原因：需要"按渠道看利润"和"按天看趋势"，但不需要看单个订单——
+    订单级明细动辄十万行，演示里既拖得慢又没人读。日汇总能同时支撑趋势与
+    渠道对比，代价是查不到"某一单"，这在财务域可接受（那属于运营域）。
+    """
+
+    __tablename__ = "fin_channel_order"
+    __table_args__ = (
+        UniqueConstraint("channel", "store_name", "stat_date", name="uk_fin_channel_day"),
+        Index("ix_fin_channel_date", "stat_date"),
+    )
+    id: Mapped[str] = _id()
+    channel: Mapped[str] = mapped_column(String(32))
+    store_name: Mapped[str] = mapped_column(String(64))
+    stat_date: Mapped[date] = mapped_column(Date)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    orders: Mapped[int] = mapped_column(Integer, default=0)
+    qty: Mapped[int] = mapped_column(Integer, default=0)
+    gross_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    refund_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    fee_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    ad_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    # 成本用"当时批次均价×件数"，由种子写入；报表不重算，因为历史批次已不存在
+    cost_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

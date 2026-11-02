@@ -39,8 +39,21 @@ import {
   ShoppingOutlined,
   TeamOutlined,
   UserOutlined,
+  AppstoreOutlined,
+  BarChartOutlined,
+  CalendarOutlined,
+  CarOutlined,
+  FileDoneOutlined,
+  FileTextOutlined,
+  LineChartOutlined,
+  MoneyCollectOutlined,
+  PayCircleOutlined,
+  PercentageOutlined,
+  SwapOutlined,
+  WalletOutlined,
 } from "@ant-design/icons";
 import { api } from "./api/client";
+import type { MenuProps } from "antd";
 import { AuthProvider, useAuth } from "./auth/AuthProvider";
 import AppTabs, { type AppTab } from "./components/AppTabs";
 import AssistantDrawer from "./components/AssistantDrawer";
@@ -71,6 +84,22 @@ import P15Finance from "./pages/P15Finance";
 import P16Logistics from "./pages/P16Logistics";
 import P17InboundQc from "./pages/P17InboundQc";
 import P18Help from "./pages/P18Help";
+import F0Overview from "./pages/finance/F0Overview";
+import F1PayPool from "./pages/finance/F1PayPool";
+import F2Payments from "./pages/finance/F2Payments";
+import F3Receipts from "./pages/finance/F3Receipts";
+import F4Ledger from "./pages/finance/F4Ledger";
+import F5Settlement from "./pages/finance/F5Settlement";
+import F6PeriodClose from "./pages/finance/F6PeriodClose";
+import F7Invoices from "./pages/finance/F7Invoices";
+import F8Profit from "./pages/finance/F8Profit";
+import F9Performance from "./pages/finance/F9Performance";
+import F10Expenses from "./pages/finance/F10Expenses";
+import F11Receivable from "./pages/finance/F11Receivable";
+import F12Shipment from "./pages/finance/F12Shipment";
+import F13ChannelOrders from "./pages/finance/F13ChannelOrders";
+import F14Tax from "./pages/finance/F14Tax";
+import F15Fx from "./pages/finance/F15Fx";
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
@@ -95,7 +124,23 @@ type PageKey =
   | "p15"
   | "p16"
   | "p17"
-  | "p18";
+  | "p18"
+  | "f0"
+  | "f1"
+  | "f2"
+  | "f3"
+  | "f4"
+  | "f5"
+  | "f6"
+  | "f7"
+  | "f8"
+  | "f9"
+  | "f10"
+  | "f11"
+  | "f12"
+  | "f13"
+  | "f14"
+  | "f15";
 
 type Nav = (key: string) => void;
 
@@ -103,6 +148,14 @@ type PageDef = {
   key: PageKey;
   /** 一级模块。同一个 module 的页面会出现在左侧二级菜单里。 */
   module: string;
+  /**
+   * 二级菜单里的分组标题（可选）。
+   *
+   * 财务模块有 17 页，平铺下来要滚两屏才看得完，而且"请款池"和"利润报表"
+   * 在业务上不是一类东西。分组只影响**显示**，不参与权限判定——
+   * 分组不是权限边界，权限边界永远是 permission。
+   */
+  group?: string;
   label: string;
   icon: React.ReactNode;
   /** 进入该页所需的权限点。这是菜单可见性的唯一依据，不写任何角色名。 */
@@ -245,8 +298,169 @@ const PAGES: PageDef[] = [
     render: () => <P14Service />,
   },
   {
+    key: "f0",
+    module: "财务与成本",
+    group: "总览",
+    label: "财务概览",
+    icon: <DashboardOutlined />,
+    permission: "finance:read",
+    desc: "本月赚多少 / 欠多少 / 收多少 / 缺多少票",
+    render: (nav) => <F0Overview onNavigate={nav} />,
+  },
+  {
+    key: "f1",
+    module: "财务与成本",
+    group: "往来管理",
+    label: "请款池",
+    icon: <AlertOutlined />,
+    permission: "finance:read",
+    desc: "逾期 / 本周到期 / 观察中 / 草稿",
+    render: (nav) => <F1PayPool onNavigate={nav} />,
+  },
+  {
+    key: "f2",
+    module: "财务与成本",
+    group: "往来管理",
+    label: "请款单",
+    icon: <FileTextOutlined />,
+    permission: "finance:read",
+    desc: "全部请款单台账与状态流转",
+    render: () => <F2Payments />,
+  },
+  {
+    key: "f3",
+    module: "财务与成本",
+    group: "往来管理",
+    label: "收款单",
+    icon: <WalletOutlined />,
+    permission: "finance:read",
+    desc: "平台回款 / 理赔 / 未匹配",
+    render: () => <F3Receipts />,
+  },
+  {
+    key: "f4",
+    module: "财务与成本",
+    group: "往来管理",
+    label: "往来流水",
+    icon: <SwapOutlined />,
+    permission: "finance:read",
+    desc: "逐笔收付与滚动余额",
+    render: () => <F4Ledger />,
+  },
+  {
+    key: "f5",
+    module: "财务与成本",
+    group: "财务结算",
+    label: "结算中心",
+    icon: <ReconciliationOutlined />,
+    permission: "finance:read",
+    desc: "平台应结 vs 银行实收",
+    render: () => <F5Settlement />,
+  },
+  {
+    key: "f6",
+    module: "财务与成本",
+    group: "财务结算",
+    label: "结账",
+    icon: <CalendarOutlined />,
+    permission: "finance:read",
+    desc: "期间试算与关账校验",
+    render: () => <F6PeriodClose />,
+  },
+  {
+    key: "f7",
+    module: "财务与成本",
+    group: "财务结算",
+    label: "广告发票",
+    icon: <FileDoneOutlined />,
+    permission: "finance:read",
+    desc: "发票台账与缺票税额",
+    render: () => <F7Invoices />,
+  },
+  {
+    key: "f15",
+    module: "财务与成本",
+    group: "财务结算",
+    label: "汇率折算",
+    icon: <SwapOutlined />,
+    permission: "finance:read",
+    desc: "按日汇率与折算口径",
+    render: () => <F15Fx />,
+  },
+  {
+    key: "f8",
+    module: "财务与成本",
+    group: "财务报告",
+    label: "利润报表",
+    icon: <LineChartOutlined />,
+    permission: "finance:read",
+    desc: "收入 - 成本 - 费用 = 净利",
+    render: () => <F8Profit />,
+  },
+  {
+    key: "f9",
+    module: "财务与成本",
+    group: "财务报告",
+    label: "业绩报表",
+    icon: <BarChartOutlined />,
+    permission: "finance:read",
+    desc: "按店铺看订单、客单价、退款率",
+    render: () => <F9Performance />,
+  },
+  {
+    key: "f10",
+    module: "财务与成本",
+    group: "财务报告",
+    label: "费用管理",
+    icon: <PayCircleOutlined />,
+    permission: "finance:read",
+    desc: "费用结构 / 归属期 / 明细",
+    render: () => <F10Expenses />,
+  },
+  {
+    key: "f11",
+    module: "财务与成本",
+    group: "财务报告",
+    label: "应收报告",
+    icon: <MoneyCollectOutlined />,
+    permission: "finance:read",
+    desc: "平台还欠我多少、欠了多久",
+    render: () => <F11Receivable />,
+  },
+  {
+    key: "f12",
+    module: "财务与成本",
+    group: "财务报告",
+    label: "发货结算报告",
+    icon: <CarOutlined />,
+    permission: "finance:read",
+    desc: "按货件看到仓、成本与预计毛利",
+    render: () => <F12Shipment />,
+  },
+  {
+    key: "f13",
+    module: "财务与成本",
+    group: "财务报告",
+    label: "多渠道订单管理",
+    icon: <AppstoreOutlined />,
+    permission: "finance:read",
+    desc: "渠道 × 店铺的量、额、费、利",
+    render: () => <F13ChannelOrders />,
+  },
+  {
+    key: "f14",
+    module: "财务与成本",
+    group: "财务报告",
+    label: "涉税报表",
+    icon: <PercentageOutlined />,
+    permission: "finance:read",
+    desc: "销项 / 进项 / 缺票影响",
+    render: () => <F14Tax />,
+  },
+  {
     key: "p15",
     module: "财务与成本",
+    group: "资产与成本",
     label: "资金与成本",
     icon: <ReconciliationOutlined />,
     permission: "finance:read",
@@ -395,6 +609,38 @@ function AppShell() {
 
   const currentModule = PAGE_BY_KEY.get(page)?.module || modules[0]?.name || "";
   const modulePages = useMemo(() => visiblePages.filter((item) => item.module === currentModule), [visiblePages, currentModule]);
+
+  /**
+   * 二级菜单：带 group 的页面按分组合并，其余平铺。
+   *
+   * 分组标题只是视觉分隔，不参与选中态，也不影响权限——权限过滤在 visiblePages
+   * 那一步已经做完，这里拿到的都是当前账号能进的页面。分组的另一个好处是
+   * 财务 17 页不再是一长串：往来、结算、报告三组各自独立，找不到页面时
+   * 只需要在三组里扫一眼，而不是从上滚到下。
+   */
+  const menuItems = useMemo<MenuProps["items"]>(() => {
+    const nodes: NonNullable<MenuProps["items"]> = [];
+    const groups: { name: string; items: PageDef[] }[] = [];
+    for (const item of modulePages) {
+      if (!item.group) {
+        nodes.push({ key: item.key, icon: item.icon, label: item.label });
+        continue;
+      }
+      const found = groups.find((group) => group.name === item.group);
+      if (found) found.items.push(item);
+      else groups.push({ name: item.group, items: [item] });
+    }
+    for (const group of groups) {
+      // 分组内的条目不再显示图标：一个组 4~7 项，每行一个图标只会把菜单撑宽，
+      // 也不帮助辨认（几个钱相关的图标长得都差不多）。
+      nodes.push({
+        type: "group",
+        label: group.name,
+        children: group.items.map((item) => ({ key: item.key, label: item.label })),
+      });
+    }
+    return nodes;
+  }, [modulePages]);
 
   // 记住每个模块上次停留的页面：来回切模块时回到原处，而不是永远跳第一页。
   const [lastPageByModule, setLastPageByModule] = useState<Record<string, string>>({});
@@ -695,7 +941,7 @@ function AppShell() {
             aria-label="二级菜单"
             selectedKeys={[page]}
             onClick={(info) => setPage(info.key)}
-            items={modulePages.map((item) => ({ key: item.key, icon: item.icon, label: item.label }))}
+            items={menuItems}
           />
           <div className="sider-foot">
             <div className="sider-foot-line">

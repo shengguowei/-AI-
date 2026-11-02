@@ -29,6 +29,16 @@ from core.db.models import (
     DiscrepancyHypothesis,
     EventInbox,
     EvidenceItem,
+    FinChannelOrder,
+    FinExpense,
+    FinFxRate,
+    FinInvoice,
+    FinLedgerEntry,
+    FinPartner,
+    FinPaymentRequest,
+    FinPeriod,
+    FinReceipt,
+    FinSettlement,
     IdempotencyKey,
     InboundOrder,
     InboundOrderLine,
@@ -108,6 +118,18 @@ WIPE_ORDER = [
     Warehouse,
     PolicyChunk,
     PolicyDoc,
+    # 财务域：先清单据再清往来单位（后者被前者外键引用），
+    # 否则 MySQL 下会因外键约束删不掉，SQLite 下则会留下孤儿行。
+    FinLedgerEntry,
+    FinInvoice,
+    FinExpense,
+    FinSettlement,
+    FinReceipt,
+    FinPaymentRequest,
+    FinChannelOrder,
+    FinPeriod,
+    FinFxRate,
+    FinPartner,
     # 计数器最后清零：重置后单号从 0001 重新开始，演示时看着干净
     SequenceCounter,
 ]
@@ -564,7 +586,7 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
     基线自带一批单子，页面一打开就有内容可看、有流程可走。
     """
     result = reset(session, clock, datasets=datasets or available_datasets() or ["sku_a_v1"], keep_faults=True)
-    from mock.world import demo_ops
+    from mock.world import demo_ops, fin_seed
 
     result["demo_ops"] = {
         **demo_ops.seed_pending_approvals(session, clock),
@@ -572,6 +594,9 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
         **demo_ops.seed_service_tickets(session, clock),
         **demo_ops.seed_promotions(session, clock),
         **demo_ops.seed_inbound_qc(session, clock),
+        # 财务域的请款/结算/流水不依赖任何 Agent 运行，纯基线：没有它，
+        # 财务模块三块菜单打开就是空表，而这恰恰是最先被点开的地方。
+        **fin_seed.seed_finance(session, clock),
     }
     return result
 
