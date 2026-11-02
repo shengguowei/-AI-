@@ -36,6 +36,11 @@ DECISIONS: dict[str, str] = {
     # 而不是另一类动作。
     "purchase_drafted": "采购单下单",
     "purchase_submitted": "采购单提交审批",
+    # 采购计划：下单之前的意向。建立/转单/取消三个动作分开记，
+    # 合成一条就分不清"计划没谈成"和"计划转单了"。
+    "purchase_plan_created": "采购计划新建",
+    "purchase_plan_converted": "采购计划转采购单",
+    "purchase_plan_cancelled": "采购计划取消",
     "eta_updated": "在途批次改期",
     "service_ticket_transitioned": "客服工单流转",
     "promotion_status_changed": "促销状态变更",

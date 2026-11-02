@@ -473,3 +473,71 @@ def seed_inbound_qc(session, clock, limit: int = 4) -> dict[str, int]:
 
     session.flush()
     return created
+
+
+def seed_purchase_plans(session, clock) -> dict[str, int]:
+    """采购计划的演示基线：三种状态各一条，页面一打开就有结构可看。
+
+    - planned：计划中（转单按钮可以现场点）；
+    - converted：挂在已有采购单上（挂真实 PO 号，页面能点过去）；
+    - cancelled：带取消原因（不写原因的取消在界面上就是一条死数据）。
+
+    SKU 只从已有档案里挑，计划数量取数据集 SKU 的常规补货量级（几百件），
+    不需要精确——计划本来就是意向，不是承诺。
+    """
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from core.db.models import InboundOrder, ProductMapping, PurchasePlan
+    from core.ids import ulid
+
+    if session.execute(select(PurchasePlan).limit(1)).first() is not None:
+        return {"plans": 0}
+
+    skus = [
+        row[0]
+        for row in session.execute(
+            select(ProductMapping.sku).where(ProductMapping.status == "active").order_by(ProductMapping.sku)
+        ).all()
+    ]
+    if not skus:
+        return {"plans": 0}
+    po = session.execute(select(InboundOrder).order_by(InboundOrder.created_at.desc())).scalars().first()
+
+    now = clock.now()
+    today = clock.today()
+    actor = "system:seed"
+    rows: list[tuple[str, int, str, str, str | None]] = [
+        (skus[0], 800, "planned", None, None),
+        (skus[1] if len(skus) > 1 else skus[0], 500, "cancelled", "竞品降价，暂缓补货，改季末再评估", None),
+        (skus[2] if len(skus) > 2 else skus[0], 1200, "converted", None, po.po_no if po else None),
+    ]
+    created = 0
+    for idx, (sku, qty, status, cancel_reason, converted_po_no) in enumerate(rows):
+        plan_no = f"PP-{today.strftime('%Y%m')}-{idx + 1:04d}"
+        if session.execute(select(PurchasePlan).where(PurchasePlan.plan_no == plan_no)).first() is not None:
+            continue
+        session.add(
+            PurchasePlan(
+                id=ulid(),
+                plan_no=plan_no,
+                sku=sku,
+                warehouse_code="WH-A",
+                qty=qty,
+                planned_arrival_date=today + timedelta(days=30 + 7 * idx),
+                mode="sea",
+                status=status,
+                source="suggestion" if idx == 0 else "manual",
+                note=None,
+                created_by=actor,
+                converted_po_no=converted_po_no,
+                converted_at=now if converted_po_no else None,
+                cancel_reason=cancel_reason,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        created += 1
+    session.flush()
+    return {"plans": created}

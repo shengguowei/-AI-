@@ -58,6 +58,7 @@ from core.db.models import (
     PolicyDoc,
     ProductMapping,
     PromotionPlan,
+    PurchasePlan,
     QcTask,
     ReturnCase,
     SalesDaily,
@@ -110,6 +111,8 @@ WIPE_ORDER = [
     InboundOrderLine,
     InboundOrder,
     # 货源域：选品与上架都按 sku 关联，和批次无外键，但清在批次之前更符合"从下游往上游清"
+    # 采购计划引用 supplier（外键）并指向采购单号（字符串），清在 Supplier 之前
+    PurchasePlan,
     Listing,
     SourcingCandidate,
     BatchSegment,
@@ -603,6 +606,8 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
         **demo_ops.seed_service_tickets(session, clock),
         **demo_ops.seed_promotions(session, clock),
         **demo_ops.seed_inbound_qc(session, clock),
+        # 采购计划：计划/取消/已转单三种状态各一条，订单信息页打开就有结构。
+        **demo_ops.seed_purchase_plans(session, clock),
         # 财务域的请款/结算/流水不依赖任何 Agent 运行，纯基线：没有它，
         # 财务模块三块菜单打开就是空表，而这恰恰是最先被点开的地方。
         **fin_seed.seed_finance(session, clock),

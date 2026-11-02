@@ -86,6 +86,7 @@ import P16Logistics from "./pages/P16Logistics";
 import P17InboundQc from "./pages/P17InboundQc";
 import P18Help from "./pages/P18Help";
 import P19Sourcing from "./pages/P19Sourcing";
+import P20Orders from "./pages/P20Orders";
 import F0Overview from "./pages/finance/F0Overview";
 import F1PayPool from "./pages/finance/F1PayPool";
 import F2Payments from "./pages/finance/F2Payments";
@@ -130,6 +131,7 @@ type PageKey =
   | "p17"
   | "p18"
   | "p19"
+  | "p20"
   | "f0"
   | "f1"
   | "f2"
@@ -285,6 +287,15 @@ const PAGES: PageDef[] = [
     permission: "purchase:read",
     desc: "净需求 / 采购单 / 供应商",
     render: () => <P12Purchasing />,
+  },
+  {
+    key: "p20",
+    module: "采购与物流",
+    label: "订单信息",
+    icon: <FileTextOutlined />,
+    permission: "purchase:read",
+    desc: "订单明细 / 采购计划 / 到货预定",
+    render: () => <P20Orders />,
   },
   {
     key: "p16",

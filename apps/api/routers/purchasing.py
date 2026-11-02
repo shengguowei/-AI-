@@ -28,14 +28,21 @@ from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from apps.api.quote import BASIS_RULE, resolve_price
 from apps.api.quote import collect as collect_quotes
+from apps.api.routers.finance_ops import _fx_latest, _money_block, d
 from core.db.models import (
+    ActionLog,
     Approval,
+    ApprovalStep,
     Batch,
+    FinPaymentRequest,
     InboundOrder,
     InboundOrderLine,
+    InboundQcCheck,
     ProductMapping,
+    PurchasePlan,
     Supplier,
     SupplierQuote,
+    Warehouse,
 )
 from core.db.sequence import next_code
 from core.domain import snapshot as snapshot_service
@@ -603,3 +610,610 @@ def submit(ctx: Ctx, po_no: str) -> dict:
             ),
         },
     )
+
+
+# ===========================================================================
+# 订单信息（对齐领星类 ERP 的「订单列表」）：
+#   /order-lines  行级扁平明细——什么商品、多少数量、啥时候计划的、目前状态、
+#                 发货方（供应商）、发到哪（目的仓）、各阶段费用、经手人
+#   /arrivals     到货预定——未到货按预定到仓日排期，含延误与"赶不赶得上缺口"
+#   /plans        采购计划——下单之前的计划单，转采购单或取消
+# ===========================================================================
+
+PO_STATUS_LABELS = {
+    "draft": "草稿",
+    "pending_approval": "待审批",
+    "open": "待到货",
+    "in_transit": "在途",
+    "received": "已到仓",
+    "closed": "已关闭",
+    "cancelled": "已取消",
+}
+LINE_STATUS_LABELS = {
+    "open": "未发货",
+    "in_transit": "在途",
+    "received": "已到仓",
+    "closed": "已关闭",
+    "cancelled": "已取消",
+}
+PLAN_STATUS_LABELS = {
+    "planned": "计划中",
+    "converted": "已转采购单",
+    "cancelled": "已取消",
+}
+
+
+def _product_titles(session) -> dict[str, str]:
+    """SKU → 展示品名。表里存的是「品名（演示标注）」，与 chain 同一清洗规则。"""
+    out: dict[str, str] = {}
+    for row in session.execute(select(ProductMapping)).scalars():
+        text = (row.title_cn or "").split("（")[0].strip()
+        out[row.sku] = text or row.sku
+    return out
+
+
+def _warehouse_names(session) -> dict[str, str]:
+    return {row.code: row.name for row in session.execute(select(Warehouse)).scalars()}
+
+
+def _handlers_by_po(session, orders: list[InboundOrder]) -> dict[str, dict]:
+    """每张采购单的经手人：下单人 / 审批人 / 收货经手。
+
+    三个来源，缺一不可：
+    - 下单人：审批单的 requested_by；基线里没走审批的草稿单回落到审计日志
+      `purchase_drafted` 的 decision_by。
+    - 审批人：审批级次里 status=approved 的 decided_by（按级次排序）。
+    - 收货经手：入库卡点检查的 checked_by——货是谁验进来的，必须能答上来。
+    """
+    out: dict[str, dict] = {}
+    order_ids = [order.id for order in orders]
+    po_nos = [order.po_no for order in orders]
+    if not order_ids:
+        return out
+    approvals = (
+        session.execute(
+            select(Approval).where(Approval.biz_id.in_(order_ids), Approval.biz_type == "purchase_request")
+        )
+        .scalars()
+        .all()
+    )
+    appr_by_biz = {appr.biz_id: appr for appr in approvals}
+    steps_by_appr: dict[str, list[str]] = {}
+    if approvals:
+        for step in (
+            session.execute(
+                select(ApprovalStep)
+                .where(ApprovalStep.approval_id.in_([a.id for a in approvals]))
+                .order_by(ApprovalStep.level)
+            )
+            .scalars()
+            .all()
+        ):
+            if step.status == "approved" and step.decided_by:
+                steps_by_appr.setdefault(step.approval_id, []).append(f"{step.label}·{step.decided_by}")
+    drafted_by: dict[str, str] = {}
+    for log in (
+        session.execute(
+            select(ActionLog).where(ActionLog.decision == "purchase_drafted", ActionLog.decision_by.is_not(None))
+        )
+        .scalars()
+        .all()
+    ):
+        biz_no = (log.evidence or {}).get("biz_no")
+        if biz_no in po_nos:
+            drafted_by[biz_no] = log.decision_by
+    received_by: dict[str, set[str]] = {}
+    line_ids = (
+        session.execute(select(InboundOrderLine.id, InboundOrderLine.inbound_order_id))
+        .all()
+    )
+    line_ids = [row for row in line_ids if row[1] in set(order_ids)]
+    if line_ids:
+        for check in (
+            session.execute(select(InboundQcCheck).where(InboundQcCheck.line_id.in_([row[0] for row in line_ids])))
+            .scalars()
+            .all()
+        ):
+            received_by.setdefault(check.inbound_order_id, set()).add(check.checked_by)
+    for order in orders:
+        approval = appr_by_biz.get(order.id)
+        out[order.po_no] = {
+            "ordered_by": (approval.requested_by if approval else None) or drafted_by.get(order.po_no),
+            "approved_by": steps_by_appr.get(approval.id, []) if approval else [],
+            "received_by": sorted(received_by.get(order.id, set())),
+        }
+    return out
+
+
+def _fees_by_po(session, po_nos: list[str]) -> dict[str, dict]:
+    """每张采购单的各阶段费用：货款 / 实际请款 / 头程运费 / 关税及其他。
+
+    货款按**下单口径**（单价 × 订购量）计算——它回答"这单买了多少钱的货"；
+    「实际请款」来自挂在该 PO 上的请款单（category=purchase），回答"财务实际
+    要付多少"。两者允许不一致，这个差额本身就是财务要核的事——所以必须
+    分列，不能把请款金额偷偷塞进货款里冒充一致。
+    运费与杂费来自 category=logistics 与其余类目的请款单，按最新汇率折美元
+    统一口径，折算日期随响应带回。
+    """
+    out: dict[str, dict] = {}
+    if not po_nos:
+        return out
+    fx = _fx_latest(session)
+    requests: dict[str, list[FinPaymentRequest]] = {}
+    for row in (
+        session.execute(
+            select(FinPaymentRequest).where(
+                FinPaymentRequest.linked_no.in_(po_nos),
+                FinPaymentRequest.status.notin_(["rejected", "withdrawn"]),
+            )
+        )
+        .scalars()
+        .all()
+    ):
+        requests.setdefault(row.linked_no, []).append(row)
+    for po_no in po_nos:
+        rows = requests.get(po_no, [])
+        requested_pairs = [(d(r.amount), r.currency or "USD") for r in rows if r.category == "purchase"]
+        freight_pairs = [(d(r.amount), r.currency or "USD") for r in rows if r.category == "logistics"]
+        other_pairs = [
+            (d(r.amount), r.currency or "USD") for r in rows if r.category not in ("purchase", "logistics")
+        ]
+        out[po_no] = {
+            "requested": _money_block(requested_pairs, fx),
+            "freight": _money_block(freight_pairs, fx),
+            "other": _money_block(other_pairs, fx),
+            "paid_any": any(r.status == "paid" for r in rows),
+        }
+    return out
+
+
+@router.get("/order-lines")
+def order_lines(
+    ctx: Ctx,
+    po_no: str | None = None,
+    sku: str | None = None,
+    status: str | None = Query(None, description="按单状态过滤"),
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+) -> dict:
+    """订单明细：一行 = 一张采购单的一个 SKU。整条链的「货」从这里一张表读完。"""
+    ctx.require("read")
+    stmt = (
+        select(InboundOrderLine, InboundOrder)
+        .join(InboundOrder, InboundOrder.id == InboundOrderLine.inbound_order_id)
+        .order_by(InboundOrder.created_at.desc(), InboundOrderLine.sku)
+    )
+    if po_no:
+        stmt = stmt.where(InboundOrder.po_no == po_no)
+    if sku:
+        stmt = stmt.where(InboundOrderLine.sku == sku)
+    if status:
+        stmt = stmt.where(InboundOrder.status == status)
+    total = ctx.session.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
+    pairs = ctx.session.execute(stmt.limit(limit).offset(offset)).all()
+    orders = [order for _, order in pairs]
+    suppliers = {s.id: s for s in ctx.session.execute(select(Supplier)).scalars()}
+    titles = _product_titles(ctx.session)
+    warehouses = _warehouse_names(ctx.session)
+    handlers = _handlers_by_po(ctx.session, list({order.id: order for order in orders}.values()))
+    fees = _fees_by_po(ctx.session, list({order.po_no for order in orders}))
+    today = ctx.clock.today()
+    items = []
+    for line, order in pairs:
+        supplier = suppliers.get(order.supplier_id)
+        goods = d(line.unit_cost) * line.qty_ordered
+        po_fees = fees.get(order.po_no, {})
+        eta = line.expected_arrival_date
+        items.append(
+            {
+                "po_no": order.po_no,
+                "line_id": line.id,
+                "sku": line.sku,
+                "product_title": titles.get(line.sku, line.sku),
+                "qty_ordered": line.qty_ordered,
+                "qty_shipped": line.qty_shipped,
+                "qty_received": line.qty_received,
+                "qty_open": line.qty_open,
+                "ordered_at": order.created_at.date().isoformat(),
+                "expected_arrival_date": eta.isoformat() if eta else None,
+                "expected_sellable_date": line.expected_sellable_date.isoformat()
+                if line.expected_sellable_date
+                else None,
+                "arrival_delayed": bool(
+                    eta and eta < today and line.status not in ("received", "closed", "cancelled")
+                ),
+                "line_status": line.status,
+                "line_status_label": LINE_STATUS_LABELS.get(line.status, line.status),
+                "order_status": order.status,
+                "order_status_label": PO_STATUS_LABELS.get(order.status, order.status),
+                "supplier": {
+                    "code": supplier.code if supplier else None,
+                    "name": supplier.name if supplier else None,
+                },
+                "warehouse": {
+                    "code": order.warehouse_code,
+                    "name": warehouses.get(order.warehouse_code, order.warehouse_code),
+                },
+                "mode": line.mode,
+                "mode_label": {"sea": "海运", "air": "空运", "rail": "铁运", "express": "快递", "truck": "陆运"}.get(
+                    line.mode, line.mode
+                ),
+                "fees": {
+                    "goods": {"amount": f"{goods:.2f}", "currency": order.currency},
+                    "requested": po_fees.get("requested"),
+                    "freight": po_fees.get("freight"),
+                    "other": po_fees.get("other"),
+                    "paid_any": po_fees.get("paid_any", False),
+                },
+                "handlers": handlers.get(order.po_no, {}),
+            }
+        )
+    return respond(ctx, {"items": items, "total": total, "limit": limit, "offset": offset})
+
+
+@router.get("/arrivals")
+def arrivals(ctx: Ctx) -> dict:
+    """到货预定：还没到的货按预定到仓日排期。
+
+    采购单的行与采购计划都算预定——前者是"已经下单、等着到"的确定预定，
+    后者是"打算下单"的意向预定，两者用 `source` 区分，混在一起又都不标来源，
+    看板就会把意向当承诺。
+    """
+    ctx.require("read")
+    today = ctx.clock.today()
+    titles = _product_titles(ctx.session)
+    warehouses = _warehouse_names(ctx.session)
+    suppliers = {s.id: s for s in ctx.session.execute(select(Supplier)).scalars()}
+    tool_ctx = ToolContext(session=ctx.session, clock=ctx.clock, settings=ctx.settings)
+    risks = {(row["sku"], row["warehouse_code"]): row for row in query_tools.risk_rows(tool_ctx)}
+    items = []
+    orders = (
+        ctx.session.execute(
+            select(InboundOrder).where(InboundOrder.status.notin_(["received", "closed", "cancelled"]))
+        )
+        .scalars()
+        .all()
+    )
+    for order in orders:
+        lines = ctx.session.execute(
+            select(InboundOrderLine).where(
+                InboundOrderLine.inbound_order_id == order.id,
+                InboundOrderLine.qty_open > 0,
+            )
+        ).scalars().all()
+        for line in lines:
+            supplier = suppliers.get(order.supplier_id)
+            eta = line.expected_arrival_date
+            risk = risks.get((line.sku, order.warehouse_code))
+            covers_gap = True
+            if risk and risk.get("gap_date") and eta:
+                covers_gap = eta.isoformat() <= risk["gap_date"]
+            items.append(
+                {
+                    "source": "po",
+                    "ref_no": order.po_no,
+                    "sku": line.sku,
+                    "product_title": titles.get(line.sku, line.sku),
+                    "qty": line.qty_open,
+                    "warehouse": {
+                        "code": order.warehouse_code,
+                        "name": warehouses.get(order.warehouse_code, order.warehouse_code),
+                    },
+                    "supplier": {
+                        "code": supplier.code if supplier else None,
+                        "name": supplier.name if supplier else None,
+                    },
+                    "mode": line.mode,
+                    "mode_label": {"sea": "海运", "air": "空运", "rail": "铁运", "express": "快递", "truck": "陆运"}.get(
+                        line.mode, line.mode
+                    ),
+                    "expected_date": eta.isoformat() if eta else None,
+                    "delay_days": max(0, (today - eta).days) if eta and eta < today else 0,
+                    "covers_gap": covers_gap,
+                    "gap_date": risk.get("gap_date") if risk else None,
+                    "kind": "已下单在途" if line.qty_shipped > 0 else "已下单未发货",
+                }
+            )
+    plans = ctx.session.execute(select(PurchasePlan).where(PurchasePlan.status == "planned")).scalars().all()
+    for plan in plans:
+        supplier = suppliers.get(plan.supplier_id)
+        risk = risks.get((plan.sku, plan.warehouse_code))
+        covers_gap = True
+        if risk and risk.get("gap_date") and plan.planned_arrival_date:
+            covers_gap = plan.planned_arrival_date.isoformat() <= risk["gap_date"]
+        items.append(
+            {
+                "source": "plan",
+                "ref_no": plan.plan_no,
+                "sku": plan.sku,
+                "product_title": titles.get(plan.sku, plan.sku),
+                "qty": plan.qty,
+                "warehouse": {
+                    "code": plan.warehouse_code,
+                    "name": warehouses.get(plan.warehouse_code, plan.warehouse_code),
+                },
+                "supplier": {
+                    "code": supplier.code if supplier else None,
+                    "name": supplier.name if supplier else None,
+                },
+                "mode": plan.mode,
+                "mode_label": {"sea": "海运", "air": "空运", "rail": "铁运", "express": "快递", "truck": "陆运"}.get(
+                    plan.mode, plan.mode
+                ),
+                "expected_date": plan.planned_arrival_date.isoformat() if plan.planned_arrival_date else None,
+                "delay_days": max(0, (today - plan.planned_arrival_date).days)
+                if plan.planned_arrival_date and plan.planned_arrival_date < today
+                else 0,
+                "covers_gap": covers_gap,
+                "gap_date": risk.get("gap_date") if risk else None,
+                "kind": "采购计划（意向）",
+            }
+        )
+    items.sort(key=lambda row: (row["expected_date"] or "9999-12-31", row["ref_no"]))
+    summary = {
+        "total_rows": len(items),
+        "total_qty": sum(row["qty"] for row in items),
+        "delayed_rows": len([row for row in items if row["delay_days"] > 0]),
+        "missing_eta_rows": len([row for row in items if not row["expected_date"]]),
+    }
+    return respond(ctx, {"items": items, "as_of": today.isoformat(), "summary": summary})
+
+
+class PlanRequest(BaseModel):
+    sku: str
+    warehouse_code: str
+    qty: int = Field(gt=0, description="计划采购数量")
+    planned_arrival_date: date | None = None
+    mode: str = "sea"
+    supplier_code: str | None = None
+    note: str = ""
+
+
+class PlanCancelRequest(BaseModel):
+    reason: str = Field(min_length=4, description="取消原因，必填")
+
+
+@router.get("/plans")
+def plans(ctx: Ctx, status: str | None = None, limit: int = Query(200, ge=1, le=1000)) -> dict:
+    """采购计划：下单之前的意向，转采购单后自动带出单号。"""
+    ctx.require("read")
+    stmt = select(PurchasePlan).order_by(PurchasePlan.created_at.desc())
+    if status:
+        stmt = stmt.where(PurchasePlan.status == status)
+    rows = ctx.session.execute(stmt.limit(limit)).scalars().all()
+    suppliers = {s.id: s for s in ctx.session.execute(select(Supplier)).scalars()}
+    titles = _product_titles(ctx.session)
+    warehouses = _warehouse_names(ctx.session)
+    items = []
+    for plan in rows:
+        supplier = suppliers.get(plan.supplier_id)
+        unit_cost, currency = _unit_cost(ctx.session, plan.sku, ctx.clock.today())
+        items.append(
+            {
+                "plan_no": plan.plan_no,
+                "sku": plan.sku,
+                "product_title": titles.get(plan.sku, plan.sku),
+                "warehouse": {
+                    "code": plan.warehouse_code,
+                    "name": warehouses.get(plan.warehouse_code, plan.warehouse_code),
+                },
+                "qty": plan.qty,
+                "planned_arrival_date": plan.planned_arrival_date.isoformat()
+                if plan.planned_arrival_date
+                else None,
+                "mode": plan.mode,
+                "mode_label": {"sea": "海运", "air": "空运", "rail": "铁运", "express": "快递", "truck": "陆运"}.get(
+                    plan.mode, plan.mode
+                ),
+                "status": plan.status,
+                "status_label": PLAN_STATUS_LABELS.get(plan.status, plan.status),
+                "supplier": {
+                    "code": supplier.code if supplier else None,
+                    "name": supplier.name if supplier else None,
+                },
+                "source": plan.source,
+                "note": plan.note,
+                "created_by": plan.created_by,
+                "created_at": plan.created_at.date().isoformat(),
+                "converted_po_no": plan.converted_po_no,
+                "cancel_reason": plan.cancel_reason,
+                "est_amount": {"amount": f"{unit_cost * plan.qty:.2f}", "currency": currency},
+            }
+        )
+    by_status = {}
+    for item in items:
+        by_status[item["status"]] = by_status.get(item["status"], 0) + 1
+    return respond(ctx, {"items": items, "summary": {"total": len(items), "by_status": by_status}})
+
+
+@router.post("/plans")
+def create_plan(ctx: Ctx, payload: PlanRequest) -> dict:
+    """新建采购计划。SKU 必须已建档——连档案都没有的品，计划转单时必然下不了单。"""
+    ctx.require("draft")
+    ctx.require_perm("purchase:draft")
+    built = ctx.session.execute(select(ProductMapping.id).where(ProductMapping.sku == payload.sku)).first()
+    if built is None:
+        raise invalid_argument(
+            "该 SKU 还没有商品档案，无法创建计划：请先在「选品与建档」里建档",
+            sku=payload.sku,
+        )
+    supplier_id: str | None = None
+    if payload.supplier_code:
+        supplier = ctx.session.execute(
+            select(Supplier).where(Supplier.code == payload.supplier_code)
+        ).scalar_one_or_none()
+        if supplier is None:
+            raise invalid_argument("供应商不存在", supplier_code=payload.supplier_code)
+        supplier_id = supplier.id
+    if not payload.planned_arrival_date:
+        tool_ctx = ToolContext(session=ctx.session, clock=ctx.clock, settings=ctx.settings)
+        leadtime, _ = query_tools.get_supplier_leadtime(tool_ctx, payload.sku)
+        mean_days = int(round(float(leadtime.get("mean_days") or 0)))
+        payload.planned_arrival_date = ctx.clock.today() + timedelta(days=mean_days or 30)
+    plan_no = next_code(ctx.session, "purchase_plan", prefix="PP", width=5, middle=ctx.clock.today().strftime("%Y%m"))
+    plan = PurchasePlan(
+        id=ulid(),
+        plan_no=plan_no,
+        sku=payload.sku,
+        warehouse_code=payload.warehouse_code,
+        qty=payload.qty,
+        planned_arrival_date=payload.planned_arrival_date,
+        mode=payload.mode,
+        status="planned",
+        supplier_id=supplier_id,
+        source="manual",
+        note=payload.note or None,
+        created_by=ctx.actor,
+        created_at=ctx.clock.now(),
+        updated_at=ctx.clock.now(),
+    )
+    ctx.session.add(plan)
+    ctx.session.flush()
+    audit.record(
+        ctx,
+        "purchase_plan_created",
+        {"biz_no": plan_no, "payload": payload.model_dump(mode="json")},
+    )
+    return respond(
+        ctx,
+        {
+            "plan_no": plan_no,
+            "status": plan.status,
+            "sku": plan.sku,
+            "qty": plan.qty,
+            "planned_arrival_date": plan.planned_arrival_date.isoformat() if plan.planned_arrival_date else None,
+            "next": f"确认后调用 POST /purchasing/plans/{plan_no}/convert 转采购单",
+        },
+    )
+
+
+class PlanConvertRequest(BaseModel):
+    quote_no: str | None = None
+    note: str = ""
+
+
+@router.post("/plans/{plan_no}/convert")
+def convert_plan(ctx: Ctx, plan_no: str, payload: PlanConvertRequest | None = None) -> dict:
+    """计划转采购单：生成采购单草稿（还要走 submit → 审批），计划标记 converted。
+
+    计划转单**不是**跳过审批的捷径——转出来的是草稿，钱还没批准花。
+    计价与供应商解析与手工建单同一套规则：报价优先，其次批次成本，
+    最后缺价直接拒绝，绝不造 0 元单。
+    """
+    ctx.require("draft")
+    ctx.require_perm("purchase:draft")
+    plan = ctx.session.execute(select(PurchasePlan).where(PurchasePlan.plan_no == plan_no)).scalar_one_or_none()
+    if plan is None:
+        raise not_found("采购计划", plan_no)
+    if plan.status != "planned":
+        raise state_conflict(
+            f"采购计划当前状态为 {plan.status}，只有 planned 可以转单", status=plan.status
+        )
+    built = ctx.session.execute(select(ProductMapping.id).where(ProductMapping.sku == plan.sku)).first()
+    if built is None:
+        raise invalid_argument("该 SKU 还没有商品档案，无法转采购单", sku=plan.sku)
+
+    unit_cost, currency = _unit_cost(ctx.session, plan.sku, ctx.clock.today())
+    quote = resolve_price(ctx.session, plan.sku, plan.qty, (payload or PlanConvertRequest()).quote_no, ctx.clock.today())
+    supplier = ctx.session.get(Supplier, plan.supplier_id) if plan.supplier_id else _last_supplier(ctx.session, plan.sku)
+    cost_source = "batch_cost"
+    if quote is not None:
+        quoted_supplier = ctx.session.get(Supplier, quote.supplier_id)
+        if quoted_supplier is not None:
+            supplier = quoted_supplier
+            unit_cost = Decimal(str(quote.unit_price))
+            currency = quote.currency
+            cost_source = f"quote:{quote.quote_no}"
+    if supplier is None:
+        raise invalid_argument("没有可用的供应商，无法转采购单", sku=plan.sku)
+    if unit_cost <= 0:
+        raise invalid_argument(
+            "没有可用单价（既无有效报价、也无历史批次成本），先补一张供应商报价再转单",
+            sku=plan.sku,
+        )
+
+    po_no = next_code(ctx.session, "purchase_order", prefix="PO", width=6, middle=ctx.clock.today().strftime("%Y%m"))
+    order = InboundOrder(
+        id=ulid(),
+        po_no=po_no,
+        supplier_id=supplier.id,
+        warehouse_code=plan.warehouse_code,
+        status="draft",
+        currency=currency,
+        created_at=ctx.clock.now(),
+        updated_at=ctx.clock.now(),
+    )
+    ctx.session.add(order)
+    ctx.session.flush()
+    ctx.session.add(
+        InboundOrderLine(
+            id=ulid(),
+            inbound_order_id=order.id,
+            sku=plan.sku,
+            qty_ordered=plan.qty,
+            qty_shipped=0,
+            qty_received=0,
+            unit_cost=unit_cost,
+            expected_arrival_date=plan.planned_arrival_date or ctx.clock.today() + timedelta(days=30),
+            expected_sellable_date=(plan.planned_arrival_date or ctx.clock.today() + timedelta(days=30))
+            + timedelta(days=3),
+            mode=plan.mode,
+            status="open",
+            created_at=ctx.clock.now(),
+            updated_at=ctx.clock.now(),
+        )
+    )
+    plan.status = "converted"
+    plan.converted_po_no = po_no
+    plan.converted_at = ctx.clock.now()
+    plan.updated_at = ctx.clock.now()
+    audit.record(
+        ctx,
+        "purchase_plan_converted",
+        {
+            "biz_no": plan.plan_no,
+            "payload": {"po_no": po_no, "qty": plan.qty, "cost_source": cost_source},
+        },
+    )
+    audit.record(
+        ctx,
+        "purchase_drafted",
+        {"biz_no": po_no, "payload": {"from_plan": plan.plan_no, "sku": plan.sku, "qty": plan.qty}},
+    )
+    return respond(
+        ctx,
+        {
+            "plan_no": plan.plan_no,
+            "po_no": po_no,
+            "po_status": order.status,
+            "sku": plan.sku,
+            "qty": plan.qty,
+            "unit_cost": f"{unit_cost:.4f}",
+            "amount": {"amount": f"{unit_cost * plan.qty:.4f}", "currency": currency},
+            "supplier": {"code": supplier.code, "name": supplier.name},
+            "cost_source": cost_source,
+            "next": f"调用 POST /purchasing/orders/{po_no}/submit 提交审批",
+        },
+    )
+
+
+@router.post("/plans/{plan_no}/cancel")
+def cancel_plan(ctx: Ctx, plan_no: str, payload: PlanCancelRequest) -> dict:
+    ctx.require("draft")
+    ctx.require_perm("purchase:draft")
+    plan = ctx.session.execute(select(PurchasePlan).where(PurchasePlan.plan_no == plan_no)).scalar_one_or_none()
+    if plan is None:
+        raise not_found("采购计划", plan_no)
+    if plan.status != "planned":
+        raise state_conflict(
+            f"采购计划当前状态为 {plan.status}，只有 planned 可以取消", status=plan.status
+        )
+    plan.status = "cancelled"
+    plan.cancel_reason = payload.reason
+    plan.updated_at = ctx.clock.now()
+    audit.record(
+        ctx,
+        "purchase_plan_cancelled",
+        {"biz_no": plan_no, "payload": {"reason": payload.reason}},
+    )
+    return respond(ctx, {"plan_no": plan_no, "status": plan.status, "reason": payload.reason})

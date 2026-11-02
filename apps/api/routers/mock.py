@@ -88,6 +88,8 @@ def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
             **demo_ops.seed_service_tickets(ctx.session, ctx.clock),
             **demo_ops.seed_promotions(ctx.session, ctx.clock),
             **demo_ops.seed_inbound_qc(ctx.session, ctx.clock),
+            # 采购计划基线：订单信息页的「采购计划」页签重置后不应是空表。
+            **demo_ops.seed_purchase_plans(ctx.session, ctx.clock),
             # 财务基线同属"演示基线"：重置后财务三块菜单不应变成空表。
             **fin_seed.seed_finance(ctx.session, ctx.clock),
             # 货源链路（选品 / 上架 / 批次回填）依赖批次成本与采购单，必须排在财务之后。

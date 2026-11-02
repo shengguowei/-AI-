@@ -1453,6 +1453,52 @@ class SourcingCandidate(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class PurchasePlan(Base):
+    """采购计划：下采购单**之前**的那张纸。
+
+    领星这类 ERP 的侧栏里「采购计划」和「采购单」是两个菜单，原因在业务上：
+    计划回答"打算什么时候、买多少、给谁"——它还会变；采购单回答"已经下单了"——
+    它进审批、进在途、进应付。把两者合成一张表的结果是"没定的货"和"定了的货"
+    分不开，净需求、在途、应付三边的口径全部打架。
+
+    状态机：`planned → converted / cancelled`，converted 与 cancelled 是终点。
+    计划不参与净需求的"在途"扣减——在途以采购单为准；计划只是预告，
+    把它算进在途会造成"计划转单后同一批货算两遍"。
+
+    `converted_po_no` 是字符串不是外键：转单时采购单和计划同事务落库，
+    但历史计划可能指向已被演示重置删掉的采购单，外键会让重置流程卡死。
+    """
+
+    __tablename__ = "purchase_plan"
+    __table_args__ = (
+        Index("ix_plan_status_created", "status", "created_at"),
+        Index("ix_plan_sku", "sku", "warehouse_code"),
+    )
+
+    id: Mapped[str] = _id()
+    plan_no: Mapped[str] = mapped_column(String(32), unique=True)
+    sku: Mapped[str] = mapped_column(String(64))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    qty: Mapped[int] = mapped_column(Integer)
+    # 计划到仓日。与采购行的 expected_arrival_date 同口径：到**仓**，不是到厂。
+    planned_arrival_date: Mapped[date | None] = mapped_column(Date)
+    mode: Mapped[str] = mapped_column(String(16), default="sea")
+    # planned 计划中 / converted 已转采购单 / cancelled 已取消
+    status: Mapped[str] = mapped_column(String(16), default="planned")
+    # 意向供应商（可空：计划阶段可能还没谈定，转单时再按报价解析）
+    supplier_id: Mapped[str | None] = mapped_column(String(32), ForeignKey("supplier.id"))
+    # manual 手工新建 / suggestion 来自采购建议
+    source: Mapped[str] = mapped_column(String(16), default="manual")
+    note: Mapped[str | None] = mapped_column(String(200))
+    created_by: Mapped[str] = mapped_column(String(64))
+    converted_po_no: Mapped[str | None] = mapped_column(String(48))
+    converted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 取消必填原因，与选品「放弃」同一纪律：不写原因的取消等于没取消。
+    cancel_reason: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Listing(Base):
     """上架：一个 SKU 在一个店铺的售卖记录（含价格与生命周期）。
 
