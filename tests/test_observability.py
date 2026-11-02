@@ -340,6 +340,9 @@ def test_reset_clears_observability_data(client, reset):
     before = client.get("/api/v1/observability/stats").json()["data"]
     assert before["runs"] > 0 and before["spans"] > 0
 
+    # 重置是「干净重置」：不重放演示业务单，所以审计也必须清零。
+    # （首次初始化 bootstrap 才会补待审批/工单/促销/质检这批演示单——两者语义不同，
+    # 前者给测试和调试一个确定起点，后者给新装的系统一个有内容的首屏。）
     reset()
 
     after = client.get("/api/v1/observability/stats").json()["data"]

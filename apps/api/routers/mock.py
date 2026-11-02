@@ -82,6 +82,9 @@ def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
     if payload.dataset in ("all", ""):
         result["demo_ops"] = {
             **demo_ops.seed_pending_approvals(ctx.session, ctx.clock),
+            # 差异单也要补：重置会清空 discrepancy_case，P3 那段汇总和列表会一起归零，
+            # 演示到"账实差异"这一页就只剩一句提示了。
+            **demo_ops.seed_discrepancy_cases(ctx.session, ctx.clock),
             **demo_ops.seed_service_tickets(ctx.session, ctx.clock),
             **demo_ops.seed_promotions(ctx.session, ctx.clock),
             **demo_ops.seed_inbound_qc(ctx.session, ctx.clock),

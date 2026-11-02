@@ -553,12 +553,27 @@ def load_policies(session: Session, clock) -> int:
 
 
 def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str, Any]:
-    """首次初始化：数据集 + 制度 + 故障字典 + 快照。
+    """首次初始化：数据集 + 制度 + 故障字典 + 快照 + 演示业务单。
 
     不指定数据集时装 `mock/datasets/` 下全部 `sku_*.json` —— 演示库里有多形态 SKU，
     默认只装 sku_a 会让首屏只剩一个样本。
+
+    最后一步补「业务单」是必须的：数据集只给库存与流水，待审批、客服工单、促销方案、
+    入库质检这些**人手要处理的东西**原本全靠手动点「生成演示数据」。结果是新装的系统
+    每个页面都是空列表，用户第一反应是"这系统啥都没有"，而不是"这里还没数据"。
+    基线自带一批单子，页面一打开就有内容可看、有流程可走。
     """
-    return reset(session, clock, datasets=datasets or available_datasets() or ["sku_a_v1"], keep_faults=True)
+    result = reset(session, clock, datasets=datasets or available_datasets() or ["sku_a_v1"], keep_faults=True)
+    from mock.world import demo_ops
+
+    result["demo_ops"] = {
+        **demo_ops.seed_pending_approvals(session, clock),
+        **demo_ops.seed_discrepancy_cases(session, clock),
+        **demo_ops.seed_service_tickets(session, clock),
+        **demo_ops.seed_promotions(session, clock),
+        **demo_ops.seed_inbound_qc(session, clock),
+    }
+    return result
 
 
 def active_datasets(session: Session) -> list[dict[str, Any]]:

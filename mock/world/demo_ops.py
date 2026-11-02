@@ -12,6 +12,7 @@ ActionRequest + Approval 行：金额、风险等级、快照版本、审批单�
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -64,6 +65,85 @@ def seed_pending_approvals(session, clock, limit: int = 4) -> dict[str, int]:
             break
     session.flush()
     return {"approvals": created}
+
+
+def seed_discrepancy_cases(session, clock, limit: int = 3) -> dict[str, int]:
+    """补几张账实差异单，覆盖「待复核 / 复核中 / 已闭环」三种状态。
+
+    差异单是 P3 这一页唯一的内容来源。不造种子，这页就永远只有一句「点运行 A2」的
+    提示——用户看不到一张差异单长什么样，而这页最需要让人看懂的恰恰是：账面多少、
+    实盘多少、差多少、差在哪、多久没闭环。
+
+    三张单三种状态是刻意的：只有 open 的列表会让人以为"差异永远不闭环"，
+    看不到闭环之后长什么样，就没人愿意相信这套流程能走完。
+    """
+    from core.db.models import DiscrepancyCase, InventorySnapshot, InventorySnapshotLine
+    from core.db.sequence import format_code, next_value
+    from core.domain import snapshot as snapshot_service
+    from core.ids import ulid
+
+    version = snapshot_service.current_version(session)
+    if not version:
+        return {"discrepancies": 0}
+    lines = session.execute(
+        select(InventorySnapshotLine)
+        .join(InventorySnapshot, InventorySnapshot.id == InventorySnapshotLine.snapshot_id)
+        .where(InventorySnapshot.snapshot_version == version)
+    ).scalars().all()
+    if not lines:
+        return {"discrepancies": 0}
+
+    # (状态, 差异件数, 距今天数, 闭环结论/归因)
+    plan = [
+        ("open", -12, 3, "扫码缺失：上架与出库之间有一次扫码未落库"),
+        ("reviewing", -6, 9, "收货少记：实收点数与系统入库数不一致"),
+        ("closed", 3, 2, "移库未同步：调拨已执行，库存已回写"),
+    ]
+    now = clock.now()
+    created = 0
+    seen: set[tuple[str, str]] = set()
+    for line in lines:
+        if created >= min(limit, len(plan)):
+            break
+        key = (line.sku, line.warehouse_code)
+        if key in seen:
+            continue
+        seen.add(key)
+        on_hand = line.available_qty + line.reserved_qty + line.unsellable_qty + line.frozen_qty
+        if on_hand <= 0:
+            continue
+        status, diff_qty, days, note = plan[created]
+        unit_cost = Decimal(str(line.amount)) / Decimal(on_hand)
+        detected_at = now - timedelta(days=days)
+        session.add(
+            DiscrepancyCase(
+                id=ulid(),
+                case_no=format_code("DISC", next_value(session, "discrepancy"), middle=detected_at.strftime("%Y%m%d")),
+                sku=line.sku,
+                warehouse_code=line.warehouse_code,
+                batch_id=line.batch_id,
+                detected_at=detected_at,
+                source="count",
+                book_qty=on_hand,
+                actual_qty=on_hand + diff_qty,
+                diff_qty=diff_qty,
+                diff_amount=(abs(diff_qty) * unit_cost).quantize(Decimal("0.01")),
+                currency=line.currency or "USD",
+                duration_days=days,
+                # 可信度与"差多少"挂钩，不是随手写个常数：
+                # 闭环的那张回到 0.99，未闭环的两张低一档
+                trust_score=Decimal("0.94") if status != "closed" else Decimal("0.99"),
+                status=status,
+                resolution=note if status == "closed" else None,
+                run_id=None,
+                snapshot_version=version,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        created += 1
+    session.flush()
+    return {"discrepancies": created}
 
 
 def seed_service_tickets(session, clock) -> dict[str, int]:
