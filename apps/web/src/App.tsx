@@ -11,32 +11,45 @@ import {
   Space,
   Spin,
   Tag,
+  Tooltip,
   Typography,
 } from "antd";
 import {
   AlertOutlined,
   ApartmentOutlined,
   AuditOutlined,
+  BookOutlined,
   ClusterOutlined,
   DashboardOutlined,
   ExperimentOutlined,
   HomeOutlined,
   InboxOutlined,
   LogoutOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   MonitorOutlined,
   OneToOneOutlined,
+  QuestionCircleOutlined,
   ReconciliationOutlined,
+  RobotOutlined,
   RollbackOutlined,
   SafetyCertificateOutlined,
   SafetyOutlined,
+  SearchOutlined,
   ShoppingOutlined,
   TeamOutlined,
   UserOutlined,
 } from "@ant-design/icons";
 import { api } from "./api/client";
 import { AuthProvider, useAuth } from "./auth/AuthProvider";
+import AppTabs, { type AppTab } from "./components/AppTabs";
+import AssistantDrawer from "./components/AssistantDrawer";
 import ErrorBoundary from "./components/ErrorBoundary";
 import ForcePassword from "./components/ForcePassword";
+import GlobalSearch from "./components/GlobalSearch";
+import OnboardingTour, { markTourDone, resetTour, tourDone } from "./components/OnboardingTour";
+import PageHelp from "./components/PageHelp";
+import TodoCenter from "./components/TodoCenter";
 import Login from "./pages/Login";
 import P0Company from "./pages/P0Company";
 import DeptWorkbench from "./pages/DeptWorkbench";
@@ -57,6 +70,7 @@ import P14Service from "./pages/P14Service";
 import P15Finance from "./pages/P15Finance";
 import P16Logistics from "./pages/P16Logistics";
 import P17InboundQc from "./pages/P17InboundQc";
+import P18Help from "./pages/P18Help";
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
@@ -80,14 +94,15 @@ type PageKey =
   | "p14"
   | "p15"
   | "p16"
-  | "p17";
+  | "p17"
+  | "p18";
 
 type Nav = (key: string) => void;
 
 type PageDef = {
   key: PageKey;
-  /** 菜单分组。同一组的项会被 antd 渲染成带标题的一段。 */
-  group: string;
+  /** 一级模块。同一个 module 的页面会出现在左侧二级菜单里。 */
+  module: string;
   label: string;
   icon: React.ReactNode;
   /** 进入该页所需的权限点。这是菜单可见性的唯一依据，不写任何角色名。 */
@@ -102,11 +117,15 @@ type PageDef = {
  * 关键约束：**这里的 permission 必须与 tests/test_auth.py 的 MENU_PERMISSION 一致**。
  * 不一致的后果是"菜单能点开但接口 403"，或者更糟——"接口能访问但菜单看不到"，
  * 后者在前端表现为功能凭空消失，排查起来非常费劲。
+ *
+ * 结构上对齐领星那类 ERP 的两级导航：`module` 是一级（顶部横排），
+ * 页面是二级（左侧纵列）。一级模块不单独配权限——模块内的页面全被过滤掉时，
+ * 模块自然消失，不需要为模块再维护一份权限。
  */
 const PAGES: PageDef[] = [
   {
     key: "home",
-    group: "我的工作台",
+    module: "我的工作台",
     label: "部门工作台",
     icon: <HomeOutlined />,
     permission: "workbench:view",
@@ -117,7 +136,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p0",
-    group: "我的工作台",
+    module: "我的工作台",
     label: "全公司总览",
     icon: <ApartmentOutlined />,
     permission: "workbench:cross",
@@ -126,18 +145,16 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p1",
-    group: "我的工作台",
+    module: "我的工作台",
     label: "全局概览",
     icon: <DashboardOutlined />,
-    // 原来是 workbench:view，等于所有部门都能看到全公司库存金额与断货清单。
-    // 部门工作台已经回答了"我该看什么"，这一页是给管理员/管理层的仓储纵深视图。
     permission: "workbench:cross",
     desc: "库存、断货、审批的总览",
-    render: (nav) => <P1Workbench onNavigate={nav} />,
+    render: () => <P1Workbench />,
   },
   {
     key: "p2",
-    group: "仓储作业",
+    module: "仓储作业",
     label: "补货与断货",
     icon: <AlertOutlined />,
     permission: "replenishment:read",
@@ -146,7 +163,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p3",
-    group: "仓储作业",
+    module: "仓储作业",
     label: "账实差异",
     icon: <ReconciliationOutlined />,
     permission: "discrepancy:read",
@@ -155,7 +172,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p4",
-    group: "仓储作业",
+    module: "仓储作业",
     label: "库龄与处置",
     icon: <InboxOutlined />,
     permission: "aging:read",
@@ -164,7 +181,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p5",
-    group: "仓储作业",
+    module: "仓储作业",
     label: "退货分级",
     icon: <RollbackOutlined />,
     permission: "returns:read",
@@ -175,7 +192,7 @@ const PAGES: PageDef[] = [
     // 卡点排在仓储作业首页之后：它是这批货"能不能算库存"的前置条件，
     // 排在补货后面会让人以为补货建议已经把在检的货算进去了。
     key: "p17",
-    group: "仓储作业",
+    module: "仓储作业",
     label: "入库质检",
     icon: <SafetyCertificateOutlined />,
     permission: "inbound:read",
@@ -184,7 +201,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p6",
-    group: "决策与审计",
+    module: "决策与审计",
     label: "审批与审计",
     icon: <AuditOutlined />,
     permission: "approval:read",
@@ -193,7 +210,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p12",
-    group: "采购与物流",
+    module: "采购与物流",
     label: "采购管理",
     icon: <ShoppingOutlined />,
     permission: "purchase:read",
@@ -202,7 +219,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p16",
-    group: "采购与物流",
+    module: "采购与物流",
     label: "在途与入仓",
     icon: <OneToOneOutlined />,
     permission: "logistics:read",
@@ -211,7 +228,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p13",
-    group: "运营与客服",
+    module: "运营与客服",
     label: "促销与页面",
     icon: <ExperimentOutlined />,
     permission: "promotion:read",
@@ -220,7 +237,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p14",
-    group: "运营与客服",
+    module: "运营与客服",
     label: "客服工单",
     icon: <TeamOutlined />,
     permission: "service:read",
@@ -229,7 +246,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p15",
-    group: "财务与成本",
+    module: "财务与成本",
     label: "资金与成本",
     icon: <ReconciliationOutlined />,
     permission: "finance:read",
@@ -238,7 +255,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p9",
-    group: "组织与系统",
+    module: "组织与系统",
     label: "账号管理",
     icon: <TeamOutlined />,
     permission: "user:manage",
@@ -247,7 +264,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p10",
-    group: "组织与系统",
+    module: "组织与系统",
     label: "角色权限",
     icon: <SafetyOutlined />,
     permission: "role:manage",
@@ -256,7 +273,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p7",
-    group: "组织与系统",
+    module: "组织与系统",
     label: "仿真控制台",
     icon: <ExperimentOutlined />,
     permission: "mock:manage",
@@ -265,7 +282,7 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p8",
-    group: "组织与系统",
+    module: "组织与系统",
     label: "运行监控",
     icon: <MonitorOutlined />,
     permission: "observability:read",
@@ -274,20 +291,30 @@ const PAGES: PageDef[] = [
   },
   {
     key: "p11",
-    group: "组织与系统",
+    module: "组织与系统",
     label: "我的账号",
     icon: <UserOutlined />,
     permission: "profile:view",
     desc: "身份、权限清单、改密",
     render: () => <P11Profile />,
   },
+  {
+    // 帮助中心放在最后且只要求 profile:view：所有人都有，它不该是需要争取的权限。
+    key: "p18",
+    module: "组织与系统",
+    label: "使用说明",
+    icon: <BookOutlined />,
+    permission: "profile:view",
+    desc: "分模块说明 / 术语 / 常见问题",
+    render: (nav) => <P18Help onNavigate={nav} />,
+  },
 ];
 
 const PAGE_BY_KEY = new Map(PAGES.map((item) => [item.key, item]));
 const KEYS = PAGES.map((item) => item.key);
 
-/** 一级分组的图标。分组是导航结构不是页面，图标只起视觉锚点作用。 */
-const GROUP_ICONS: Record<string, React.ReactNode> = {
+/** 一级模块的图标。模块是导航结构不是页面，图标只起视觉锚点作用。 */
+const MODULE_ICONS: Record<string, React.ReactNode> = {
   我的工作台: <HomeOutlined />,
   仓储作业: <InboxOutlined />,
   决策与审计: <AuditOutlined />,
@@ -296,13 +323,6 @@ const GROUP_ICONS: Record<string, React.ReactNode> = {
   财务与成本: <ReconciliationOutlined />,
   组织与系统: <SafetyOutlined />,
 };
-
-const groupKeyOf = (group: string) => `group:${group}`;
-
-function groupOfPage(key: PageKey): string {
-  const group = PAGE_BY_KEY.get(key)?.group;
-  return group ? groupKeyOf(group) : "";
-}
 
 function isPageKey(value: string): value is PageKey {
   return (KEYS as string[]).includes(value);
@@ -326,6 +346,18 @@ function routeFromHash(): Route {
   return { page: "home" };
 }
 
+function tabIdOf(route: Route): string {
+  return route.dept ? `${route.page}/${route.dept}` : route.page;
+}
+
+/** 正在输入框里打字时，单键快捷键（?）不该抢走按键。 */
+function isTyping(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  if (!element) return false;
+  const tag = element.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || element.isContentEditable;
+}
+
 function AppShell() {
   const { profile, ready, has, signOut } = useAuth();
   // 用 App.useApp() 而不是 antd 静态 message：静态版本拿不到 ConfigProvider 的
@@ -333,35 +365,44 @@ function AppShell() {
   const { message } = AntApp.useApp();
   const [route, setRouteState] = useState<Route>(routeFromHash);
   const page = route.page;
+  const activeTabId = tabIdOf(route);
+
   const [health, setHealth] = useState<any>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [helpPage, setHelpPage] = useState<string>(page);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tabs, setTabs] = useState<AppTab[]>([]);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
-  /** 当前账号能看到的页面。菜单、路由、标题全部从这一个列表推导。 */
+  /** 当前账号能看到的页面。菜单、路由、标题、搜索全部从这一个列表推导。 */
   const visiblePages = useMemo(() => PAGES.filter((item) => has(item.permission)), [has]);
+  const allowedKeys = useMemo(() => new Set(visiblePages.map((item) => item.key)), [visiblePages]);
 
-  // 分级菜单：一级 = 模块分组（可折叠），二级 = 组内页面。
-  // 组本身不配权限点——组内页面全部被权限过滤掉时组自然消失，
-  // "财务角色看不到仓储组"就是这句话的直接结果，不需要为组再写一份权限。
-  const menuItems = useMemo(() => {
-    const groups = Array.from(new Set(visiblePages.map((item) => item.group)));
-    return groups.map((group) => ({
-      key: `group:${group}`,
-      icon: GROUP_ICONS[group],
-      label: group,
-      children: visiblePages
-        .filter((item) => item.group === group)
-        .map((item) => ({ key: item.key, icon: item.icon, label: item.label })),
-    }));
+  /** 一级模块：按注册顺序去重，只留有可见页面的模块。 */
+  const modules = useMemo(() => {
+    const seen: { name: string; icon: React.ReactNode; first: PageKey; count: number }[] = [];
+    for (const item of visiblePages) {
+      const existing = seen.find((group) => group.name === item.module);
+      if (existing) existing.count += 1;
+      else seen.push({ name: item.module, icon: MODULE_ICONS[item.module], first: item.key, count: 1 });
+    }
+    return seen;
   }, [visiblePages]);
 
-  // 当前页所在分组自动展开；手动收起的分组保持收起，不跟页面切换抢状态。
-  const [openGroups, setOpenGroups] = useState<string[]>(() => [groupOfPage(route.page)]);
-  useEffect(() => {
-    const target = groupOfPage(page);
-    setOpenGroups((prev) => (prev.includes(target) ? prev : [...prev, target]));
-  }, [page]);
+  const currentModule = PAGE_BY_KEY.get(page)?.module || modules[0]?.name || "";
+  const modulePages = useMemo(() => visiblePages.filter((item) => item.module === currentModule), [visiblePages, currentModule]);
 
-  const canAccess = useCallback((key: PageKey) => visiblePages.some((item) => item.key === key), [visiblePages]);
+  // 记住每个模块上次停留的页面：来回切模块时回到原处，而不是永远跳第一页。
+  const [lastPageByModule, setLastPageByModule] = useState<Record<string, string>>({});
+  useEffect(() => {
+    setLastPageByModule((prev) => (prev[currentModule] === page ? prev : { ...prev, [currentModule]: page }));
+  }, [page, currentModule]);
+
+  const canAccess = useCallback((key: string) => allowedKeys.has(key as PageKey), [allowedKeys]);
 
   const setPage = useCallback((key: string) => {
     const [pageKey, sub] = key.split("/");
@@ -371,6 +412,56 @@ function AppShell() {
     const hash = dept ? `#${pageKey}/${dept}` : `#${pageKey}`;
     if (window.location.hash !== hash) window.location.hash = hash;
   }, []);
+
+  const openHelp = useCallback((key: string) => {
+    setHelpPage(key);
+    setHelpOpen(true);
+  }, []);
+
+  // 路由 → 页签：从菜单、搜索、AI 助手、外部链接进来的页面都要有对应页签，
+  // 否则会出现"内容变了但页签栏没变"的错位。
+  useEffect(() => {
+    const def = PAGE_BY_KEY.get(page);
+    if (!def) return;
+    const id = activeTabId;
+    setTabs((prev) => {
+      if (prev.some((tab) => tab.id === id)) return prev;
+      const label = route.dept ? `${def.label} · ${route.dept}` : def.label;
+      // 只有「本部门工作台」这一个页签常驻，全关掉之后内容区会空白，用户会以为系统挂了。
+      // 注意判定用的是 tab id 而不是 page key：从全公司总览点进来的 `home/WH`
+      // 也算 home 页，但它必须能关——否则逛完八个部门会留下八个关不掉的页签。
+      return [...prev, { id, label, closable: id !== "home" }];
+    });
+  }, [page, route.dept, activeTabId]);
+
+  /** 关闭页签后要落到哪个页签：优先右邻，其次左邻。 */
+  const closeTab = useCallback(
+    (id: string) => {
+      const index = tabs.findIndex((tab) => tab.id === id);
+      if (index < 0) return;
+      const target = tabs[index + 1] || tabs[index - 1];
+      const next = tabs.filter((tab) => tab.id !== id);
+      setTabs(next);
+      if (id === activeTabId && target) setPage(target.id);
+    },
+    [tabs, activeTabId, setPage],
+  );
+
+  const closeOthers = useCallback(
+    (id: string) => {
+      const keep = tabs.filter((tab) => tab.id === id || !tab.closable);
+      setTabs(keep);
+      setPage(id);
+    },
+    [tabs, setPage],
+  );
+
+  const closeAll = useCallback(() => {
+    const keep = tabs.filter((tab) => !tab.closable);
+    setTabs(keep);
+    const fallback = keep[keep.length - 1]?.id || visiblePages[0]?.key || "home";
+    setPage(fallback);
+  }, [tabs, setPage, visiblePages]);
 
   useEffect(() => {
     const onHashChange = () => setRouteState(routeFromHash());
@@ -389,12 +480,38 @@ function AppShell() {
         setPage(fallback);
       }
     }
-  }, [ready, profile, page, canAccess, visiblePages, setPage]);
+  }, [ready, profile, page, canAccess, visiblePages, setPage, message]);
 
   useEffect(() => {
     const current = PAGE_BY_KEY.get(page);
     document.title = current ? `${current.label} · 智能电商管理平台` : "智能电商管理平台";
   }, [page]);
+
+  // 首次进入自动播一遍引导。放在 profile 就绪之后，否则高亮的目标元素还没渲染出来。
+  useEffect(() => {
+    if (profile && !tourDone()) setTourOpen(true);
+  }, [profile]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const meta = event.ctrlKey || event.metaKey;
+      if (meta && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setSearchOpen(true);
+      } else if (meta && event.key.toLowerCase() === "j") {
+        event.preventDefault();
+        setAssistantOpen(true);
+      } else if (meta && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        setCollapsed((prev) => !prev);
+      } else if (event.key === "?" && !isTyping(event.target)) {
+        event.preventDefault();
+        openHelp(page);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [page, openHelp]);
 
   const probe = useCallback(() => {
     api
@@ -443,109 +560,244 @@ function AppShell() {
   const dept = profile.dept;
 
   return (
-    <Layout style={{ minHeight: "100vh" }}>
-      <Sider width={216} theme="dark" breakpoint="lg" collapsedWidth={0}>
-        <div className="brand">
-          <div className="brand-title">智能电商平台</div>
-          <div className="brand-sub">
-            {dept.short_name} · {profile.role.name}
-          </div>
-        </div>
-        <Menu
-          theme="dark"
-          mode="inline"
-          aria-label="页面导航"
-          selectedKeys={[page]}
-          openKeys={openGroups}
-          onOpenChange={(keys) => setOpenGroups(keys as string[])}
-          onClick={(info) => setPage(info.key)}
-          items={menuItems}
-        />
-        <div className="sider-foot">
-          <div className="sider-foot-line">
-            <ClusterOutlined /> {dept.name}
-          </div>
-          <div className="sider-foot-line sider-foot-muted">
-            {profile.permissions.length} 项权限 · 菜单按权限分级展示
-          </div>
-        </div>
-      </Sider>
-      <Layout>
-        <Header className="topbar">
-          <Space size={10} wrap>
-            <Text strong>{current?.label}</Text>
-            <Text type="secondary">{current?.desc}</Text>
-          </Space>
-          <Space size={10} wrap>
-            {health ? (
-              <>
-                <Tag color={health.snapshot_version ? "blue" : "default"}>快照 {health.snapshot_version || "—"}</Tag>
-                <Tag color={health.auth_mode === "jwt" ? "green" : "orange"}>
-                  {health.auth_mode === "jwt" ? "令牌登录" : `${health.auth_mode} 鉴权`}
-                </Tag>
-                <Tag color={health.mock_mode === "mock" ? "geekblue" : "green"}>数据源 {health.mock_mode}</Tag>
-                <Badge
-                  status={health.llm_mode === "live" ? "success" : "warning"}
-                  text={health.llm_mode === "live" ? "LLM 在线" : "LLM 降级"}
-                />
-              </>
-            ) : (
-              <Tag color={healthError ? "red" : "default"}>{healthError ? "后端断开" : "连接中…"}</Tag>
-            )}
-            <Dropdown
-              menu={{
-                items: [
-                  {
-                    key: "profile",
-                    icon: <UserOutlined />,
-                    label: "我的账号与权限",
-                    onClick: () => setPage("p11"),
-                  },
-                  { type: "divider" },
-                  {
-                    key: "logout",
-                    icon: <LogoutOutlined />,
-                    danger: true,
-                    label: "退出登录",
-                    onClick: () => signOut(),
-                  },
-                ],
-              }}
-              placement="bottomRight"
-            >
-              <Button type="text" size="small" className="user-chip">
-                <Space size={6}>
-                  <Avatar size={22} style={{ backgroundColor: "#1f5fbf", fontSize: 12 }}>
-                    {profile.display_name.slice(0, 1)}
-                  </Avatar>
-                  <span>{profile.display_name}</span>
-                  <Tag bordered={false} className="user-chip-dept">
-                    {dept.short_name}
-                  </Tag>
-                </Space>
-              </Button>
-            </Dropdown>
-          </Space>
-        </Header>
-        {healthError ? (
-          <Alert
-            banner
-            type="error"
-            showIcon
-            message={`后端不可达：${healthError}`}
-            action={
-              <Button size="small" onClick={probe}>
-                重新探测
-              </Button>
-            }
+    <Layout className="app-shell">
+      <Header className="topbar-v2">
+        <div className="topbar-left">
+          <Button
+            type="text"
+            size="small"
+            className="topbar-icon-btn topbar-collapse"
+            onClick={() => setCollapsed((prev) => !prev)}
+            icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            aria-label={collapsed ? "展开菜单" : "收起菜单"}
           />
-        ) : null}
-        <Content className="content">
-          <ErrorBoundary key={page} scope={current?.label || "页面"}>
-            {current ? current.render(setPage, route.dept) : <Alert type="warning" message="当前账号没有可访问的页面" />}
-          </ErrorBoundary>
-        </Content>
+          <div className="brand-inline">
+            <span className="brand-inline-mark">WH</span>
+            <span className="brand-inline-text">智能电商平台</span>
+          </div>
+          <nav className="module-nav" data-tour="module-nav" aria-label="一级模块">
+            {modules.map((group) => (
+              <button
+                key={group.name}
+                type="button"
+                className={`module-tab${group.name === currentModule ? " is-active" : ""}`}
+                onClick={() => setPage(lastPageByModule[group.name] || group.first)}
+                title={`${group.name}（${group.count} 个页面）`}
+              >
+                <span className="module-tab-icon">{group.icon}</span>
+                <span>{group.name}</span>
+              </button>
+            ))}
+          </nav>
+        </div>
+
+        <div className="topbar-tools">
+          <Button className="topbar-search" onClick={() => setSearchOpen(true)} aria-label="全局搜索">
+            <SearchOutlined />
+            <span className="topbar-search-text">搜索</span>
+            <kbd className="topbar-kbd">Ctrl K</kbd>
+          </Button>
+          <TodoCenter onNavigate={setPage} />
+          <Dropdown
+            placement="bottomRight"
+            menu={{
+              items: [
+                {
+                  key: "page-help",
+                  icon: <QuestionCircleOutlined />,
+                  label: `本页说明：${current?.label || ""}`,
+                  onClick: () => openHelp(page),
+                },
+                { key: "center", icon: <BookOutlined />, label: "使用说明中心", onClick: () => setPage("p18") },
+                { key: "tour", icon: <RobotOutlined />, label: "重看新手引导", onClick: () => { resetTour(); setTourOpen(true); } },
+                { type: "divider" },
+                {
+                  key: "shortcut",
+                  label: <Text type="secondary" style={{ fontSize: 12 }}>Ctrl K 搜索 · Ctrl J 助手 · ? 本页说明</Text>,
+                  disabled: true,
+                },
+              ],
+            }}
+          >
+            <Button
+              type="text"
+              size="small"
+              className="topbar-icon-btn"
+              data-tour="page-help"
+              icon={<QuestionCircleOutlined style={{ fontSize: 16 }} />}
+              aria-label="帮助"
+            />
+          </Dropdown>
+          <Tooltip title="AI 助手（Ctrl J）">
+            <Button
+              type="text"
+              size="small"
+              className="topbar-icon-btn topbar-ai"
+              data-tour="assistant"
+              onClick={() => setAssistantOpen(true)}
+              icon={<RobotOutlined style={{ fontSize: 16 }} />}
+              aria-label="AI 助手"
+            />
+          </Tooltip>
+          <Dropdown
+            menu={{
+              items: [
+                {
+                  key: "profile",
+                  icon: <UserOutlined />,
+                  label: "我的账号与权限",
+                  onClick: () => setPage("p11"),
+                },
+                { key: "help", icon: <BookOutlined />, label: "使用说明", onClick: () => setPage("p18") },
+                { type: "divider" },
+                {
+                  key: "logout",
+                  icon: <LogoutOutlined />,
+                  danger: true,
+                  label: "退出登录",
+                  onClick: () => signOut(),
+                },
+              ],
+            }}
+            placement="bottomRight"
+          >
+            <Button type="text" size="small" className="user-chip">
+              <Space size={6}>
+                <Avatar size={22} style={{ backgroundColor: "#1f5fbf", fontSize: 12 }}>
+                  {profile.display_name.slice(0, 1)}
+                </Avatar>
+                <span>{profile.display_name}</span>
+                <Tag bordered={false} className="user-chip-dept">
+                  {dept.short_name}
+                </Tag>
+              </Space>
+            </Button>
+          </Dropdown>
+        </div>
+      </Header>
+
+      <Layout>
+        <Sider
+          width={200}
+          theme="dark"
+          collapsedWidth={0}
+          collapsed={collapsed}
+          trigger={null}
+          className="side-v2"
+        >
+          <div className="side-head" data-tour="side-menu">
+            <div className="side-head-title">{currentModule}</div>
+            <div className="side-head-sub">{modulePages.length} 个页面</div>
+          </div>
+          <Menu
+            theme="dark"
+            mode="inline"
+            aria-label="二级菜单"
+            selectedKeys={[page]}
+            onClick={(info) => setPage(info.key)}
+            items={modulePages.map((item) => ({ key: item.key, icon: item.icon, label: item.label }))}
+          />
+          <div className="sider-foot">
+            <div className="sider-foot-line">
+              <ClusterOutlined /> {dept.name} · {profile.role.name}
+            </div>
+            <div className="sider-foot-line sider-foot-muted">{profile.permissions.length} 项权限 · 菜单按权限渲染</div>
+            <div className="sider-foot-line sider-foot-muted">
+              {health ? (
+                <Space size={6} wrap>
+                  <Tag bordered={false} color="blue">
+                    快照 {health.snapshot_version || "—"}
+                  </Tag>
+                  <Badge
+                    status={health.llm_mode === "live" ? "success" : "warning"}
+                    text={<span style={{ fontSize: 11 }}>{health.llm_mode === "live" ? "LLM 在线" : "LLM 降级"}</span>}
+                  />
+                </Space>
+              ) : (
+                <Tag bordered={false} color={healthError ? "red" : "default"}>
+                  {healthError ? "后端断开" : "连接中…"}
+                </Tag>
+              )}
+            </div>
+          </div>
+        </Sider>
+
+        <Layout>
+          {healthError ? (
+            <Alert
+              banner
+              type="error"
+              showIcon
+              message={`后端不可达：${healthError}`}
+              action={
+                <Button size="small" onClick={probe}>
+                  重新探测
+                </Button>
+              }
+            />
+          ) : null}
+          <div className="workspace-bar">
+            <AppTabs
+              tabs={tabs}
+              active={activeTabId}
+              onChange={setPage}
+              onClose={closeTab}
+              onCloseOthers={closeOthers}
+              onCloseAll={closeAll}
+              onReload={() => setReloadNonce((prev) => prev + 1)}
+            />
+            <Space size={8} className="workspace-actions">
+              <Button
+                size="small"
+                type="text"
+                icon={<QuestionCircleOutlined />}
+                onClick={() => openHelp(page)}
+                className="workspace-help"
+              >
+                本页说明
+              </Button>
+              <Tag bordered={false} className="workspace-desc" title={current?.desc}>
+                {current?.desc}
+              </Tag>
+            </Space>
+          </div>
+          <Content className="content">
+            <ErrorBoundary key={`${page}-${reloadNonce}`} scope={current?.label || "页面"}>
+              {current ? current.render(setPage, route.dept) : <Alert type="warning" message="当前账号没有可访问的页面" />}
+            </ErrorBoundary>
+          </Content>
+        </Layout>
       </Layout>
+
+      <GlobalSearch
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onNavigate={setPage}
+        onOpenHelp={openHelp}
+        pages={visiblePages.map((item) => ({ key: item.key, label: item.label, desc: item.desc, group: item.module }))}
+        allowedPages={allowedKeys}
+      />
+      <AssistantDrawer
+        open={assistantOpen}
+        onClose={() => setAssistantOpen(false)}
+        onNavigate={setPage}
+        onOpenPageHelp={openHelp}
+        currentPage={page}
+        canAccess={canAccess}
+      />
+      <PageHelp
+        pageKey={helpPage}
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        onNavigate={setPage}
+      />
+      <OnboardingTour
+        open={tourOpen}
+        onClose={() => {
+          markTourDone();
+          setTourOpen(false);
+        }}
+      />
     </Layout>
   );
 }
