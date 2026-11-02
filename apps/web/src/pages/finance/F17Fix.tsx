@@ -17,7 +17,9 @@ const { Text, Paragraph } = Typography;
  * ① **入口是缺口清单，不是"一张空表 + 新建按钮"。** 人说不出"我要改哪张单"，
  *    但看得懂"这张采购单没有请款单"。所以每一行缺口都预填好了要补的内容。
  * ② **改前改后并排显示。** 只写"改过了"的日志在被追问时回答不了任何问题。
- * ③ **提交后立刻回显对账结果。** 改完这条等式还成不成立，当场给答案，不留到月底结账才发现。
+ * ③ **修正不是"改完就算"，要过审批。** 补录是从无到有，提交即生效；修正改的是
+ *    已经进过报表的数，所以这一页只负责"提交"，真正落库发生在管理层点通过的那一刻。
+ *    页面因此必须把"在审"这个中间态显示出来——否则用户会以为没提交成功，重复提交。
  */
 
 type Field = {
@@ -113,6 +115,46 @@ type PatchResult = {
   verify: { label: string; ok: boolean; detail: string }[];
   warning: string | null;
   audit_by: string;
+  /** 修正走审批：提交只产生申请单 + 审批单，数据在批准那一刻才变。 */
+  request_no?: string;
+  approval_no?: string;
+  approval_id?: string;
+  approver_role?: string;
+  note?: string;
+};
+
+/** 一笔修正申请的现状：提交了、卡在谁那儿、最后生效没有。 */
+type FixRequest = {
+  request_no: string;
+  entity: string;
+  entity_label: string;
+  key: string;
+  status: string;
+  status_label: string;
+  reason: string;
+  changes: Change[];
+  warning: string | null;
+  approval_no: string | null;
+  approval_id: string | null;
+  requested_by: string;
+  requested_at: string | null;
+  applied_by: string | null;
+  applied_at: string | null;
+  result_note: string | null;
+};
+
+type FixRequestPayload = {
+  items: FixRequest[];
+  totals: { count: number; by_status: Record<string, number> };
+  approver_role: string;
+  note: string;
+};
+
+const REQUEST_COLOR: Record<string, string> = {
+  pending: "gold",
+  applied: "green",
+  rejected: "red",
+  expired: "default",
 };
 
 /** 缺口 code → 人话。缺口的 code 是给程序看的，页面上要给人看的话。 */
@@ -152,6 +194,9 @@ export default function F17Fix() {
   const gaps = useFin<GapPayload>(`/finance/fix/gaps${query}`, [severity]);
   const schema = useFin<Schema>("/finance/fix/schema", []);
   const history = useFin<HistoryPayload>("/finance/fix/history?limit=30", []);
+  // 在审的修正单独一份数据：留痕表只记"已经发生的改动"，而审批中那笔
+  // 既没改库、也不在留痕里，没有这张表它就从页面上消失了。
+  const requests = useFin<FixRequestPayload>("/finance/fix/requests?limit=20", []);
 
   const [active, setActive] = useState<{ gap: Gap; mode: "patch" | "create" } | null>(null);
   const [detail, setDetail] = useState<EntityDetail | null>(null);
@@ -255,7 +300,11 @@ export default function F17Fix() {
       if (active.mode === "patch") {
         const res = await api.patch<PatchResult>(`/finance/fix/${active.gap.entity}/${active.gap.target}`, payload);
         setResult(res.data);
-        message.success(`${res.data.entity_label} ${res.data.key} 已修正 ${res.data.changes.length} 个字段，已写入审计`);
+        // 提交≠生效：这句提示必须把"还没写库"说出来，否则用户关掉抽屉就走了，
+        // 三天后回来看见单据没变，会以为系统吞了他的操作。
+        message.success(
+          `修正已提交审批（${res.data.request_no} / ${res.data.approval_no}），管理层批准后才写入，单据现在仍是原值`,
+        );
       } else {
         const res = await api.post<PatchResult>(`/finance/fix/${active.gap.entity}`, payload);
         setResult(res.data);
@@ -266,6 +315,7 @@ export default function F17Fix() {
       }
       gaps.reload();
       history.reload();
+      requests.reload();
     } catch (caught: any) {
       // 后端拒绝的理由本身就是给人看的（"已关账""超过采购金额"），原样显示比"保存失败"有用得多
       message.error(caught.message || "提交失败");
@@ -488,8 +538,19 @@ export default function F17Fix() {
               tone={(gaps.data.totals.by_severity.high || 0) > 0 ? "danger" : "normal"}
               hint="请款超采购 / 差额无原因 / 关账后未决"
             />
-            <KpiCard title="累计修正" value={history.data?.totals.patch || 0} suffix="笔" hint="改过历史数字，全部留痕" />
-            <KpiCard title="累计补录" value={history.data?.totals.create || 0} suffix="笔" hint="补进来的单据一律是草稿" />
+            <KpiCard
+              title="待审批修正"
+              value={requests.data?.totals.by_status.pending || 0}
+              suffix="笔"
+              tone={(requests.data?.totals.by_status.pending || 0) > 0 ? "warn" : "normal"}
+              hint="批准前数据不动，仍显示原值"
+            />
+            <KpiCard
+              title="累计改动"
+              value={(history.data?.totals.patch || 0) + (history.data?.totals.create || 0)}
+              suffix="笔"
+              hint={`修正 ${history.data?.totals.patch || 0} + 补录 ${history.data?.totals.create || 0}`}
+            />
           </KpiGrid>
 
           <Card
@@ -511,6 +572,79 @@ export default function F17Fix() {
           >
             {manualBar()}
             {gapTable()}
+          </Card>
+
+          <Card
+            size="small"
+            title="修正申请"
+            style={{ marginTop: 12 }}
+            extra={<Text type="secondary" style={{ fontSize: 12 }}>提交后由管理层（exec）批准，批准那一刻才写库</Text>}
+          >
+            <Table
+              rowKey="request_no"
+              size="small"
+              dataSource={requests.data?.items || []}
+              pagination={{ pageSize: 6, showSizeChanger: false, hideOnSinglePage: true }}
+              locale={{ emptyText: "还没有修正申请：这里只放「等审批」和「批过/驳回过」的单" }}
+              columns={[
+                {
+                  title: "申请号",
+                  width: 190,
+                  render: (_: unknown, row: FixRequest) => (
+                    <Space direction="vertical" size={0}>
+                      <Text code>{row.request_no}</Text>
+                      <Text type="secondary" style={{ fontSize: 11 }}>
+                        {row.approval_no || "—"}
+                      </Text>
+                    </Space>
+                  ),
+                },
+                {
+                  title: "单据",
+                  width: 170,
+                  render: (_: unknown, row: FixRequest) => (
+                    <Text>
+                      {row.entity_label} <Text code>{row.key}</Text>
+                    </Text>
+                  ),
+                },
+                {
+                  title: "要改成什么",
+                  render: (_: unknown, row: FixRequest) => (
+                    <Space size={4} wrap>
+                      {row.changes.map((change) => (
+                        <Text key={change.field} style={{ fontSize: 12 }}>
+                          <Text type="secondary">{change.label || change.field}</Text> {String(change.before ?? "—")} →{" "}
+                          {String(change.after ?? "—")}
+                        </Text>
+                      ))}
+                    </Space>
+                  ),
+                },
+                {
+                  title: "状态",
+                  dataIndex: "status",
+                  width: 96,
+                  render: (value: string, row: FixRequest) => <Tag color={REQUEST_COLOR[value]}>{row.status_label}</Tag>,
+                },
+                {
+                  title: "谁提的 / 结果",
+                  width: 220,
+                  render: (_: unknown, row: FixRequest) => (
+                    <Space direction="vertical" size={0}>
+                      <Text style={{ fontSize: 12 }}>
+                        {row.requested_by} · {row.requested_at ? row.requested_at.slice(0, 16).replace("T", " ") : "—"}
+                      </Text>
+                      <Text type="secondary" style={{ fontSize: 11 }}>
+                        {row.status === "applied"
+                          ? `${row.applied_by || ""} 批准，已生效`
+                          : row.result_note || "等管理层批复"}
+                      </Text>
+                    </Space>
+                  ),
+                },
+              ]}
+            />
           </Card>
 
           <Card size="small" title="修正留痕" style={{ marginTop: 12 }} extra={<Text type="secondary" style={{ fontSize: 12 }}>与审计页（P6）读同一份 action_log</Text>}>
@@ -677,20 +811,41 @@ export default function F17Fix() {
                   </div>
                 </Space>
 
-                <Space style={{ marginTop: 16 }}>
+                <Space style={{ marginTop: 16 }} wrap>
                   <Button type="primary" loading={busy} disabled={!canFix || Boolean(detail?.period_closed)} onClick={submit}>
-                    提交
+                    {active.mode === "patch" ? "提交审批" : "提交"}
                   </Button>
                   <Button onClick={() => setActive(null)}>取消</Button>
                   {active.mode === "patch" ? (
                     <Text type="secondary" style={{ fontSize: 12 }}>
-                      将提交 {Object.keys(diff()).length} 个字段
+                      将提交 {Object.keys(diff()).length} 个字段，经管理层批准后生效
                     </Text>
-                  ) : null}
+                  ) : (
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      补录是新增单据，提交即写入
+                    </Text>
+                  )}
                 </Space>
 
                 {result ? (
-                  <Card size="small" title="已写入" style={{ marginTop: 16 }}>
+                  <Card size="small" title={active.mode === "patch" ? "已提交审批（数据尚未变更）" : "已写入"} style={{ marginTop: 16 }}>
+                    {result.request_no ? (
+                      <Descriptions size="small" column={2} style={{ marginBottom: 8 }}>
+                        <Descriptions.Item label="申请号">{result.request_no}</Descriptions.Item>
+                        <Descriptions.Item label="审批单">{result.approval_no || "—"}</Descriptions.Item>
+                        <Descriptions.Item label="单据">
+                          {result.entity_label} <Text code>{result.key}</Text>
+                        </Descriptions.Item>
+                        <Descriptions.Item label="状态">
+                          <Tag color="gold">待审批</Tag>
+                        </Descriptions.Item>
+                        <Descriptions.Item label="接下来" span={2}>
+                          <Text type="secondary" style={{ fontSize: 12 }}>
+                            {result.note || "管理层批准后才会真正写入，审批期间单据保持原值。可在审批页（P6）按单号查进度。"}
+                          </Text>
+                        </Descriptions.Item>
+                      </Descriptions>
+                    ) : null}
                     {result.values ? (
                       <Descriptions size="small" column={2} style={{ marginBottom: 8 }}>
                         <Descriptions.Item label="单号">{result.key}</Descriptions.Item>

@@ -30,7 +30,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -51,8 +51,10 @@ from apps.api.routers.finance_ops import (
 )
 from core.db.models import (
     ActionLog,
+    Approval,
     Batch,
     FinExpense,
+    FinFixRequest,
     FinInvoice,
     FinLedgerEntry,
     FinPartner,
@@ -64,7 +66,9 @@ from core.db.models import (
     InboundOrderLine,
 )
 from core.db.sequence import next_code
+from core.domain import snapshot as snapshot_service
 from core.errors import duplicate, invalid_argument, not_found, state_conflict
+from core.gate import approval as approval_gate
 from core.ids import ulid
 
 router = APIRouter(prefix="/finance", tags=["finance"], dependencies=[Depends(require_any("finance:read"))])
@@ -87,6 +91,10 @@ SETTLE_FEE_FIELDS = ("gross_sales", "platform_fee", "ad_fee", "refund_amount", "
 # 这里只引用，避免某一个 router 里手写字符串写错一个字就产生一类查不到的日志。
 DECISION_PATCH = "finance_data_corrected"
 DECISION_CREATE = "finance_data_backfilled"
+# 修正的"前半程"：提交申请 / 被驳回。不记这两条的话，审计里只看得见通过的，
+# 看不见"某天有人试图改一笔、被驳回了"——而那恰恰是最该被看见的部分。
+DECISION_REQUESTED = "finance_fix_requested"
+DECISION_REJECTED = "finance_fix_rejected"
 
 
 # ---------------------------------------------------------------------------
@@ -809,6 +817,104 @@ def fix_history(ctx: Ctx, limit: int = Query(50, ge=1, le=200)) -> dict:
     )
 
 
+REQUEST_STATUS = {
+    "pending": "待审批",
+    "applied": "已生效",
+    "rejected": "已驳回",
+    "expired": "已过期",
+}
+
+
+def _expire_stale_requests(session, now) -> int:
+    """把审批单已经过期/驳回的申请单同步成对应状态。
+
+    不这么做的话，那些申请会永远停在「待审批」：审批单 24 小时自动过期，
+    而申请单没人去动它。页面上就会出现一张"三天前提交、还在等审批"的单，
+    实际上它早就批不了了——这种"看起来还能等"的假象比直接标过期更费人。
+    """
+    rows = (
+        session.execute(select(FinFixRequest).where(FinFixRequest.status == "pending")).scalars().all()
+    )
+    changed = 0
+    for request in rows:
+        approval = session.get(Approval, request.approval_id) if request.approval_id else None
+        if approval is None:
+            request.status = "expired"
+            request.result_note = "审批单不存在"
+            changed += 1
+            continue
+        if approval.status == "rejected":
+            request.status = "rejected"
+            request.result_note = (approval.reject_reason or "")[:200]
+            request.applied_at = now
+            changed += 1
+            continue
+        expires_at = (
+            approval.expires_at if approval.expires_at.tzinfo else approval.expires_at.replace(tzinfo=UTC)
+        )
+        if approval.status == "expired" or expires_at <= now:
+            request.status = "expired"
+            request.result_note = "审批超时未处理（默认 24 小时），需要重新提交"
+            request.applied_at = now
+            changed += 1
+    if changed:
+        session.flush()
+    return changed
+
+
+@router.get("/fix/requests")
+def fix_requests(ctx: Ctx, status: str | None = None, limit: int = Query(50, ge=1, le=200)) -> dict:
+    """修正申请列表：谁提的、要改什么、现在卡在谁那里、最后有没有生效。
+
+    只有留痕表（`/fix/history`）的时候，一笔修正从提交到生效之间的等待是看不见的
+    ——页面上只有"没变"和"变了"两个状态，而审批恰恰是中间那段。
+    """
+    session = ctx.session
+    _expire_stale_requests(session, ctx.clock.now())
+    stmt = select(FinFixRequest).order_by(FinFixRequest.requested_at.desc()).limit(limit)
+    if status:
+        stmt = stmt.where(FinFixRequest.status == status)
+    rows = list(session.execute(stmt).scalars())
+    items = []
+    for row in rows:
+        spec = ENTITIES.get(row.entity, {})
+        items.append(
+            {
+                "request_no": row.request_no,
+                "entity": row.entity,
+                "entity_label": spec.get("label", row.entity),
+                "key": row.entity_key,
+                "status": row.status,
+                "status_label": REQUEST_STATUS.get(row.status, row.status),
+                "reason": row.reason,
+                "changes": row.changes or [],
+                "warning": row.warning,
+                "approval_no": row.approval_no,
+                "approval_id": row.approval_id,
+                "requested_by": row.requested_by,
+                "requested_at": row.requested_at.isoformat() if row.requested_at else None,
+                "applied_by": row.applied_by,
+                "applied_at": row.applied_at.isoformat() if row.applied_at else None,
+                "result_note": row.result_note,
+            }
+        )
+    counts: dict[str, int] = {}
+    for item in items:
+        counts[item["status"]] = counts.get(item["status"], 0) + 1
+    return respond(
+        ctx,
+        {
+            "items": items,
+            "totals": {"count": len(items), "by_status": counts},
+            "approver_role": "exec",
+            "note": (
+                "修正必须先审批：提交后数据不会立刻变，管理层批准的那一刻才写库并留痕。"
+                "审批期间单据保持原值——这是「先看清楚再改」与「改完再说」的区别。"
+            ),
+        },
+    )
+
+
 def _next_free_code(session, spec: dict[str, Any], sequence: str, prefix: str) -> str:
     """分配一个真正没被占用的单号。
 
@@ -982,12 +1088,17 @@ def backfill_entity(ctx: Ctx, entity: str, payload: dict) -> dict:
 
 @router.patch("/fix/{entity}/{key}")
 def patch_entity(ctx: Ctx, entity: str, key: str, payload: dict) -> dict:
-    """修正一张单据上的若干字段。
+    """提交一笔修正（**不直接落库**，先走审批）。
 
     与补录的三点不同，每一点都是"因为这张单已经存在"：
     ① 要算清改前改后（审计要能对照）；
     ② 已关账的期间不许动（这笔数已经进过报表）；
     ③ 改完要复核与本单相关的等式，不成立就整笔拒绝，不给"先改坏再补"的机会。
+
+    第④点是这一轮加的：**修正本身要被审**。提交这个接口只产生两张单
+    （修正申请 + 审批单），数据真正变更发生在管理层批准的那一刻。
+    为什么不在提交时先写、驳回再撤回：撤回会留下"改过又改回来"的两条历史，
+    而报表在中间那段时间读到的是错数——先改后审，等于把风险窗口打开。
     """
     ctx.require_perm("finance:fix")
     spec = _spec(entity)
@@ -1059,18 +1170,245 @@ def patch_entity(ctx: Ctx, entity: str, key: str, payload: dict) -> dict:
     # 报表就已经读到一个错数了。
     warning = _precheck(session, entity, row, new_values)
 
+    # 同一张单据同时只允许有一笔在审的修正。两笔并行的话，第二笔执行时改前值
+    # 一定对不上，用户看到的会是"审批通过了但没生效"——那种失败最难解释。
+    pending = session.execute(
+        select(FinFixRequest).where(
+            FinFixRequest.entity == entity,
+            FinFixRequest.entity_key == key,
+            FinFixRequest.status == "pending",
+        )
+    ).scalar_one_or_none()
+    if pending is not None:
+        raise state_conflict(
+            f"这张单已有一笔待审批的修正（{pending.request_no}），等它批完再提新的",
+            request_no=pending.request_no,
+        )
+
+    now = ctx.clock.now()
+    request_no = _next_free_request_no(session)
+    approval_no, approval = _create_fix_approval(ctx, request_no=request_no)
+    request = FinFixRequest(
+        id=ulid(),
+        request_no=request_no,
+        entity=entity,
+        entity_key=key,
+        status="pending",
+        reason=reason,
+        changes=changes,
+        warning=warning,
+        approval_id=approval.id,
+        approval_no=approval_no,
+        requested_by=ctx.actor,
+        requested_at=now,
+        created_at=now,
+    )
+    session.add(request)
+    session.flush()
+
+    audit.record(
+        ctx,
+        DECISION_REQUESTED,
+        {
+            "entity": entity,
+            "entity_label": spec["label"],
+            "target": key,
+            "request_no": request_no,
+            "approval_no": approval_no,
+            "reason": reason,
+            "status": status,
+            "changes": changes,
+            "warning": warning,
+        },
+    )
+    # **注意这里不改库。** 修正必须过审批，所以这个接口只产生两张单：
+    # 修正申请单（FX-xxxx）与审批单（APR-...）。数据真正变更发生在审批通过的那一刻，
+    # 由 `apply_approved_fix()` 在同一个事务里执行——审批没过，单据一个字节都不会变。
+    return respond(
+        ctx,
+        {
+            "entity": entity,
+            "entity_label": spec["label"],
+            "key": key,
+            "request_no": request_no,
+            "approval_no": approval_no,
+            "approval_id": approval.id,
+            "status": "pending_approval",
+            "changes": changes,
+            "warning": warning,
+            "approver_role": "exec",
+            "note": "修正已提交审批：管理层（exec）批准后才会真正写库。审批期间单据保持原值。",
+            "requested_by": ctx.actor,
+        },
+        extra={"action": "submit", "request": request_no},
+    )
+
+
+def _next_free_request_no(session) -> str:
+    """FX-0001 起排，撞号就往后取。
+
+    与单号分配同一个理由：序列计数器不知道库里已经有哪些号，
+    重置后从 1 开始，撞上历史号就会让接口 500。
+    """
+    for _ in range(200):
+        candidate = next_code(session, "fin_fix_request", prefix="FX", width=4)
+        taken = session.execute(
+            select(FinFixRequest.id).where(FinFixRequest.request_no == candidate)
+        ).first()
+        if taken is None:
+            return candidate
+    raise duplicate("修正申请号段已被占满，无法分配单号")
+
+
+def _create_fix_approval(ctx: Ctx, *, request_no: str) -> tuple[str, Any]:
+    """为修正申请开一张审批单，并展开级次。
+
+    级次按 `approval_rule` 里的 `finance_fix` 规则展开，阈值 0、审批人 `exec`。
+    **不用单级审批**：单级路径没有"发起人不能批自己"的校验，而这里恰恰最需要
+    ——提交人就是财务主管，如果他能自己点通过，这道审批等于不存在。
+    """
+    session = ctx.session
+    approval_no = ""
+    for _ in range(200):
+        approval_no = next_code(
+            session, "approval", prefix="APR", width=4, middle=ctx.clock.today().strftime("%Y%m%d")
+        )
+        if session.execute(select(Approval.id).where(Approval.approval_no == approval_no)).first() is None:
+            break
+    else:
+        raise duplicate("审批单号分配失败，请稍后重试")
+
+    version = snapshot_service.current_version(session) or "unknown"
+    approval = approval_gate.create_approval(
+        session,
+        approval_no=approval_no,
+        biz_type="finance_fix",
+        biz_id=request_no,
+        requested_by=ctx.actor,
+        snapshot_version=version,
+        now=ctx.clock.now(),
+    )
+    # 传 0 而不是金额：修正的"金额"没有意义（可能改的是供应商或发票号），
+    # 但必须让 `expand_steps` 展开出一条级次，才能拿到分级审批的
+    # 「发起人不能批自己」与「必须是本级角色」两道校验。
+    steps = approval_gate.expand_steps(session, approval, Z, now=ctx.clock.now())
+    if not steps:
+        # 规则表被删空时会走到这里。宁可提交失败，也不要"提交成功但没人能批"。
+        raise invalid_argument(
+            "审批链缺少 finance_fix 规则，无法确定谁该批这笔修正；请管理员在审批规则里补一条",
+            biz_type="finance_fix",
+        )
+    return approval_no, approval
+
+
+def apply_approved_fix(ctx: Ctx, approval_id: str) -> dict[str, Any] | None:
+    """审批单落定后处理对应的修正申请：通过则执行，驳回则作废。
+
+    由审批决定接口在同一个事务里调用。**执行失败必须整笔抛错**：那样审批决定
+    也会一起回滚，审批单仍是待批状态——比"审批通过了但数据没改"更好解释，
+    因为后者会让审批人以为自己批的东西生效了。
+
+    三道检查在审批期间可能全部失效，所以这里全部重跑一遍：
+    ① 单据是否被挪进了已关账的期间；
+    ② 单据状态是否变了（已付款金额就锁在状态上）；
+    ③ 改前值是否还是提交时的那个值（被别人改过的，这笔修正已经过期）。
+    """
+    session = ctx.session
+    request = session.execute(
+        select(FinFixRequest).where(FinFixRequest.approval_id == approval_id)
+    ).scalar_one_or_none()
+    if request is None:
+        return None
+    approval = session.get(Approval, approval_id)
+    if approval is None:
+        return None
+
+    now = ctx.clock.now()
+    if approval.status == "rejected":
+        request.status = "rejected"
+        request.result_note = (approval.reject_reason or "")[:200]
+        request.applied_by = ctx.actor
+        request.applied_at = now
+        session.flush()
+        audit.record(
+            ctx,
+            DECISION_REJECTED,
+            {
+                "entity": request.entity,
+                "target": request.entity_key,
+                "request_no": request.request_no,
+                "approval_no": request.approval_no,
+                "reason": request.reason,
+                "changes": request.changes or [],
+                "reject_reason": approval.reject_reason,
+            },
+        )
+        return {"request_no": request.request_no, "status": "rejected", "reject_reason": approval.reject_reason}
+
+    if approval.status != "approved" or request.status != "pending":
+        # partially_approved：还有上一级没签，什么都不该发生
+        return None
+
+    spec = ENTITIES[request.entity]
+    model = spec["model"]
+    row = session.execute(select(model).where(getattr(model, spec["key"]) == request.entity_key)).scalar_one_or_none()
+    if row is None:
+        raise not_found(spec["label"], request.entity_key)
+
+    closed = _closed_periods(session)
+    _guard_period(spec, _period_of(spec, row), closed, verb="修正")
+    status = str(getattr(row, spec["status_field"]) or "")
+
+    new_values: dict[str, Any] = {}
+    stale: list[dict[str, Any]] = []
+    for change in request.changes or []:
+        field = _field(spec, change["field"])
+        if field is None:
+            raise invalid_argument(f"修正申请里出现不认识的字段：{change['field']}")
+        allowed_status = field["editable_in"] or list(spec["status_map"])
+        if status not in allowed_status:
+            raise state_conflict(
+                f"审批期间单据状态变成了「{spec['status_map'].get(status, status)}」，"
+                f"这个状态下不能再改「{field['label']}」，这笔修正已失效",
+                field=change["field"],
+                status=status,
+            )
+        current = getattr(row, change["field"])
+        if _json_safe(current) != change["before"]:
+            stale.append(
+                {
+                    "field": change["field"],
+                    "label": field["label"],
+                    "expect": change["before"],
+                    "current": _json_safe(current),
+                }
+            )
+            continue
+        new_values[change["field"]] = _coerce(session, spec, field, change["after"])
+    if stale:
+        raise state_conflict(
+            "单据在审批期间被改过，这笔修正的内容已经过期：改前值不再是提交时的值。"
+            "请让申请人核对现状后重新提交——直接按旧对照表写进去会把别人刚改对的数覆盖掉",
+            stale=stale,
+        )
+
+    period_field = spec["period_field"]
+    if period_field in new_values:
+        period_value = new_values[period_field]
+        period = period_value if isinstance(period_value, str) else period_value.strftime("%Y-%m")
+        _guard_period(spec, period, closed, verb="把单据挪进")
+
+    _precheck(session, request.entity, row, new_values)
+
     for name, value in new_values.items():
         setattr(row, name, value)
-    now = ctx.clock.now()
     if hasattr(row, "updated_at"):
         row.updated_at = now
 
     derived: list[dict[str, Any]] = []
-    if entity == "settlement" and any(name in new_values for name in SETTLE_FEE_FIELDS):
+    if request.entity == "settlement" and any(name in new_values for name in SETTLE_FEE_FIELDS):
         derived.append(_recalc_settlement(row))
-    if entity == "invoice" and ("amount" in new_values or "tax_rate" in new_values):
-        # 税额是金额乘税率，不单独手填。手填的税额迟早与金额×税率对不上，
-        # 而税务口径要的是"能从金额和税率算出来"。
+    if request.entity == "invoice" and ("amount" in new_values or "tax_rate" in new_values):
         tax_before = d(row.tax_amount)
         row.tax_amount = (d(row.amount) * d(row.tax_rate)).quantize(Q2)
         derived.append({"field": "tax_amount", "before": f"{tax_before.quantize(Q2)}", "after": f"{row.tax_amount}"})
@@ -1078,37 +1416,43 @@ def patch_entity(ctx: Ctx, entity: str, key: str, payload: dict) -> dict:
         derived.append({"field": "ledger_resynced", "before": None, "after": _resync_ledger(session, row.partner_id)})
 
     session.flush()
-    verify = _verify_after(session, entity, row)
+    verify = _verify_after(session, request.entity, row)
+
+    request.status = "applied"
+    request.applied_by = ctx.actor
+    request.applied_at = now
+    request.result_note = "审批通过，已生效"
+    session.flush()
 
     audit.record(
         ctx,
         DECISION_PATCH,
         {
-            "entity": entity,
+            "entity": request.entity,
             "entity_label": spec["label"],
-            "target": key,
-            "reason": reason,
+            "target": request.entity_key,
+            "request_no": request.request_no,
+            "approval_no": request.approval_no,
+            "reason": request.reason,
+            "requested_by": request.requested_by,
+            "approved_by": ctx.actor,
             "status": status,
-            "changes": changes,
+            "changes": request.changes or [],
             "derived": derived,
             "verify": verify,
-            "warning": warning,
+            "warning": request.warning,
         },
     )
-    return respond(
-        ctx,
-        {
-            "entity": entity,
-            "entity_label": spec["label"],
-            "key": key,
-            "changes": changes,
-            "derived": derived,
-            "verify": verify,
-            "warning": warning,
-            "audit_by": ctx.actor,
-        },
-        extra={"action": "correct"},
-    )
+    return {
+        "request_no": request.request_no,
+        "approval_no": request.approval_no,
+        "status": "applied",
+        "entity": request.entity,
+        "key": request.entity_key,
+        "changes": request.changes or [],
+        "derived": derived,
+        "verify": verify,
+    }
 
 
 def _precheck(session, entity: str, row: Any, new_values: dict[str, Any]) -> str | None:

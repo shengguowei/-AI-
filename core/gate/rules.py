@@ -57,6 +57,10 @@ ACTION_TYPE_ROLES = {
     "review_ticket": {"approver", "admin", "wh_manager", "exec"},
     # 回写可售是唯一会改变库存真实值的动作，只留主管以上
     "write_back_sellable": {"approver", "admin", "wh_manager", "exec"},
+    # 财务数据修正：改的是已经进过报表的数字，审批人放在财务之外（管理层）。
+    # 没登记这一条，`can_decide` 会按"未知类型一律拒绝"处理——
+    # 于是修正申请提交成功、但永远没人能批，只能等 24 小时过期。
+    "finance_fix": {"admin", "exec"},
 }
 
 

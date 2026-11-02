@@ -20,7 +20,7 @@ from core.auth import rbac, service
 from core.auth.password import validate_password_strength
 from core.auth.token import revoke_all_tokens
 from core.config import get_settings
-from core.errors import invalid_argument
+from core.errors import ApiError, invalid_argument
 from core.ids import ulid
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -66,16 +66,23 @@ def login(
     session: Annotated[Session, Depends(get_db)],
 ) -> dict:
     settings = get_settings()
-    result = service.authenticate(
-        session,
-        username=payload.username,
-        password=payload.password,
-        secret=settings.auth_secret,
-        dept_code=payload.dept_code,
-        ip=_client_ip(request),
-        user_agent=request.headers.get("user-agent", ""),
-        ttl_seconds=settings.token_ttl_seconds,
-    )
+    try:
+        result = service.authenticate(
+            session,
+            username=payload.username,
+            password=payload.password,
+            secret=settings.auth_secret,
+            dept_code=payload.dept_code,
+            ip=_client_ip(request),
+            user_agent=request.headers.get("user-agent", ""),
+            ttl_seconds=settings.token_ttl_seconds,
+        )
+    except ApiError:
+        # 登录失败要留痕，但失败响应会让整个请求回滚（见 deps.finalize_request）。
+        # 「谁在什么时候用哪个 IP 试了哪个账号」恰恰是安全审计最该留下的东西，
+        # 所以这里单独提交一次——本次请求除了这条审计与失败计数，没有别的写入。
+        session.commit()
+        raise
     trace_id = getattr(request.state, "trace_id", None) or ulid()
     return ok(
         {

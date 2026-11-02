@@ -31,6 +31,7 @@ from core.db.models import (
     EvidenceItem,
     FinChannelOrder,
     FinExpense,
+    FinFixRequest,
     FinFxRate,
     FinInvoice,
     FinLedgerEntry,
@@ -135,6 +136,9 @@ WIPE_ORDER = [
     FinPeriod,
     FinFxRate,
     FinPartner,
+    # 修正申请单要清在单据之后：它按 `entity_key` 指向请款/结算等单据，
+    # 留着不清会让下一次演示一提交就撞上「这张单已有一笔待审批的修正」。
+    FinFixRequest,
     # 计数器最后清零：重置后单号从 0001 重新开始，演示时看着干净
     SequenceCounter,
 ]

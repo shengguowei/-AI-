@@ -74,6 +74,29 @@ def _open_settlements(client) -> list[dict]:
     return rows
 
 
+# 修正一律先提交、再由管理层批。这三个小工具把"两步"写短，
+# 让每个用例仍然只断言自己关心的那件事。
+def _submit(client, entity: str, key: str, patch: dict, reason: str) -> dict:
+    response = client.patch(f"{FIN}/fix/{entity}/{key}", json={"patch": patch, "reason": reason})
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["status"] == "pending_approval", data
+    return data
+
+
+def _decide(client, approval_id: str, decision: str = "approve", *, actor: str = "zhangwei", role: str = "exec", reason: str = "") -> dict:
+    response = client.post(
+        f"/api/v1/approvals/{approval_id}/decide",
+        json={"decision": decision, "reason": reason},
+        headers={"X-Role": role, "X-Actor-Id": actor},
+    )
+    return response
+
+
+def _row_values(client, entity: str, key: str) -> dict:
+    return _get(client, f"{FIN}/fix/entity/{entity}/{key}")["values"]
+
+
 # ---------------------------------------------------------------------------
 # 白名单：前端与后端用的是同一份定义
 # ---------------------------------------------------------------------------
@@ -163,11 +186,21 @@ def test_gap_closes_after_marking_invoice_received(fix):
     )
     assert target is not None, "发票缺口全都落在已关账期间，闭环没法验证"
 
-    response = fix.patch(
-        f"{FIN}/fix/payment_request/{target}",
-        json={"patch": {"invoice_status": "received"}, "reason": "供应商补开发票已收到原件，按发票核销"},
+    submitted = _submit(
+        fix,
+        "payment_request",
+        target,
+        {"invoice_status": "received"},
+        "供应商补开发票已收到原件，按发票核销",
     )
-    assert response.status_code == 200, response.text
+    # 提交后、审批前，缺口【不应该】减少：数据还没变。这一条是审批制的核心——
+    # 如果这里就少了，说明"先改后审"，审批只是形式。
+    still = [item for item in _get(fix, f"{FIN}/fix/gaps")["items"] if item["code"] == "INVOICE_MISSING"]
+    assert len(still) == len(before), "审批还没过，缺口不该变化"
+
+    approved = _decide(fix, submitted["approval_id"])
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["data"]["finance_fix"]["status"] == "applied"
 
     after = [item for item in _get(fix, f"{FIN}/fix/gaps")["items"] if item["code"] == "INVOICE_MISSING"]
     assert len(after) == len(before) - 1, "核销了发票，缺口没有减少"
@@ -179,18 +212,120 @@ def test_gap_closes_after_marking_invoice_received(fix):
 
 
 def test_patch_records_before_and_after(fix):
+    """改前改后必须成对留下，且**批准之后**才写进库里。"""
     row = _needs_invoice(fix)
-    response = fix.patch(
-        f"{FIN}/fix/payment_request/{row['req_no']}",
-        json={"patch": {"invoice_status": "received"}, "reason": "供应商补开发票已收到原件，按发票核销"},
+    data = _submit(
+        fix, "payment_request", row["req_no"], {"invoice_status": "received"}, "供应商补开发票已收到原件，按发票核销"
     )
-    assert response.status_code == 200, response.text
-    data = response.json()["data"]
     assert data["key"] == row["req_no"]
     change = next(item for item in data["changes"] if item["field"] == "invoice_status")
     assert change["before"] == "missing"
     assert change["after"] == "received"
-    assert data["audit_by"]
+    assert data["request_no"].startswith("FX-")
+    assert data["approval_no"].startswith("APR")
+
+    # 提交完，单据本身还是原值
+    assert _row_values(fix, "payment_request", row["req_no"])["invoice_status"] == "missing"
+
+    approved = _decide(fix, data["approval_id"])
+    assert approved.status_code == 200, approved.text
+    body = approved.json()["data"]
+    assert body["status"] == "approved"
+    assert body["finance_fix"]["request_no"] == data["request_no"]
+
+    # 批准后，数据真的变了，且留痕里能看到是谁批的
+    assert _row_values(fix, "payment_request", row["req_no"])["invoice_status"] == "received"
+    logs = _get(fix, "/api/v1/audit/action-logs?decision=finance_data_corrected")
+    latest = logs[0]
+    # 列表只带摘要，改前改后与审批单号在明细里——审计页点开就是为了看这个
+    evidence = _get(fix, f"/api/v1/audit/action-logs/{latest['log_id']}")["evidence"]
+    assert evidence["approval_no"] == data["approval_no"]
+    assert evidence["requested_by"]
+    assert latest["decision_by"] == "zhangwei", "留痕要记在真正批准的人头上，不是提交人"
+
+
+def test_patch_cannot_be_approved_by_submitter(fix, as_role):
+    """提交人不能批自己提交的修正。
+
+    这是"财务主管 + 管理层"分两道的全部意义：如果陈静能自己点通过，
+    审批就退化成一次点击，而她本来就有 `finance:fix`——多这一道等于没加。
+    """
+    row = _needs_invoice(fix)
+    as_role("fin_controller", "chenjing")
+    data = _submit(
+        fix, "payment_request", row["req_no"], {"invoice_status": "received"}, "供应商补开发票已收到原件"
+    )
+    # 陈静没有 approval:decide，第一道就挡住
+    denied = _decide(fix, data["approval_id"], actor="chenjing", role="fin_controller")
+    assert denied.status_code == 403, denied.text
+    assert _row_values(fix, "payment_request", row["req_no"])["invoice_status"] == "missing"
+
+
+def test_patch_rejected_keeps_data_and_leaves_trace(fix):
+    """驳回 = 什么都没发生，但审计里必须看得见"有人试过"。
+
+    只记通过的修正，审计上就变成"凡有记录都已生效"，那些被压下去的改动反而查不到。
+    """
+    row = _needs_invoice(fix)
+    data = _submit(
+        fix, "payment_request", row["req_no"], {"invoice_status": "received"}, "供应商说发票已寄出待核对单号"
+    )
+    rejected = _decide(fix, data["approval_id"], "reject", reason="发票号与供应商提供的清单对不上，先核实")
+    assert rejected.status_code == 200, rejected.text
+
+    assert _row_values(fix, "payment_request", row["req_no"])["invoice_status"] == "missing"
+    requests = _get(fix, f"{FIN}/fix/requests")["items"]
+    item = next(entry for entry in requests if entry["request_no"] == data["request_no"])
+    assert item["status"] == "rejected"
+    assert "对不上" in (item["result_note"] or "")
+
+    logs = _get(fix, "/api/v1/audit/action-logs?decision=finance_fix_rejected")
+    assert any(
+        _get(fix, f"/api/v1/audit/action-logs/{entry['log_id']}")["evidence"]["request_no"] == data["request_no"]
+        for entry in logs
+    )
+
+
+def test_patch_conflict_when_row_changed_during_approval(fix):
+    """审批期间单据被别人改过，这笔修正必须整笔作废。
+
+    不做这个检查，执行时会把别人刚改对的数直接覆盖掉——而且看起来完全合法：
+    审批过了、原因也写了。这类"合法覆盖"是最难在事后发现的错。
+    """
+    row = _needs_invoice(fix)
+    data = _submit(
+        fix, "payment_request", row["req_no"], {"invoice_status": "received"}, "供应商补开发票已收到原件"
+    )
+    # 模拟"审批期间另一个人动了这张单"
+    from sqlalchemy import select as sa_select
+
+    from core.db.models import FinPaymentRequest
+    from core.db.session import session_scope
+
+    with session_scope() as session:
+        target = session.execute(
+            sa_select(FinPaymentRequest).where(FinPaymentRequest.req_no == row["req_no"])
+        ).scalar_one()
+        target.invoice_status = "pending"
+
+    stale = _decide(fix, data["approval_id"])
+    assert stale.status_code == 409, stale.text
+    assert "过期" in stale.text
+    # 整笔回滚：审批单仍是待批，没人能说"批过了"
+    approvals = _get(fix, "/api/v1/approvals?status=pending")
+    assert any(item["approval_no"] == data["approval_no"] for item in approvals["items"])
+
+
+def test_only_one_pending_request_per_document(fix):
+    """同一张单同时只允许一笔在审的修正，否则第二笔注定在执行时失败。"""
+    row = _needs_invoice(fix)
+    _submit(fix, "payment_request", row["req_no"], {"invoice_status": "received"}, "供应商补开发票已收到原件")
+    again = fix.patch(
+        f"{FIN}/fix/payment_request/{row['req_no']}",
+        json={"patch": {"title": "第二次提交"}, "reason": "验证同一张单不允许两笔待审批的修正"},
+    )
+    assert again.status_code == 409, again.text
+    assert "待审批" in again.text
 
 
 def test_patch_rejects_short_reason(fix):
@@ -296,15 +431,17 @@ def test_patch_settlement_recalculates_net(fix):
     values = _get(fix, f"{FIN}/fix/entity/settlement/{row['settle_no']}")["values"]
     new_gross = f"{float(values['gross_sales']) + 100:.2f}"
 
-    response = fix.patch(
-        f"{FIN}/fix/settlement/{row['settle_no']}",
-        json={
-            "patch": {"gross_sales": new_gross, "diff_reason": "平台账单补录一条销售，已核对"},
-            "reason": "平台账单新增一笔未入账销售额，按对方对账单补录",
-        },
+    submitted = _submit(
+        fix,
+        "settlement",
+        row["settle_no"],
+        {"gross_sales": new_gross, "diff_reason": "平台账单补录一条销售，已核对"},
+        "平台账单新增一笔未入账销售额，按对方对账单补录",
     )
-    assert response.status_code == 200, response.text
-    data = response.json()["data"]
+
+    approved = _decide(fix, submitted["approval_id"])
+    assert approved.status_code == 200, approved.text
+    data = approved.json()["data"]["finance_fix"]
     derived = {item["field"]: item for item in data["derived"]}
     assert "net_amount" in derived, data["derived"]
     assert float(derived["net_amount"]["after"]) == pytest.approx(float(derived["net_amount"]["before"]) + 100, abs=0.01)
@@ -447,13 +584,10 @@ def test_backfill_settlement_is_refused(fix):
 
 def test_history_records_patch_and_backfill(fix):
     row = _needs_invoice(fix)
-    assert (
-        fix.patch(
-            f"{FIN}/fix/payment_request/{row['req_no']}",
-            json={"patch": {"invoice_status": "received"}, "reason": "供应商补开发票已收到原件，按发票核销"},
-        ).status_code
-        == 200
+    submitted = _submit(
+        fix, "payment_request", row["req_no"], {"invoice_status": "received"}, "供应商补开发票已收到原件，按发票核销"
     )
+    assert _decide(fix, submitted["approval_id"]).status_code == 200
 
     partner = _get(fix, f"{FIN}/fix/schema")["partners"][0]
     assert (
@@ -488,10 +622,10 @@ def test_history_records_patch_and_backfill(fix):
 def test_history_visible_in_audit_page(fix):
     """修正记录同时要能在审计页（P6）被筛到 —— 两处读的是同一份 action_log。"""
     row = _needs_invoice(fix)
-    fix.patch(
-        f"{FIN}/fix/payment_request/{row['req_no']}",
-        json={"patch": {"invoice_status": "received"}, "reason": "验证修正动作会同时进入审计动作日志"},
+    submitted = _submit(
+        fix, "payment_request", row["req_no"], {"invoice_status": "received"}, "验证修正动作会同时进入审计动作日志"
     )
+    assert _decide(fix, submitted["approval_id"]).status_code == 200
     logs = _get(fix, "/api/v1/audit/action-logs?decision=finance_data_corrected")
     assert logs, "审计页筛不到修正记录"
     assert logs[0]["decision_by"]

@@ -107,6 +107,12 @@ def get_db(request: Request) -> Session:
     request.state.db = session
     try:
         yield session
+    except BaseException:
+        # 路由抛异常时会先被 throw 进这里。**必须在这里记一笔**：收尾时拿不到
+        # 响应状态码（没有 response 对象），如果只看"有没有状态码"就会把
+        # 半截业务写入当成成功提交——比如审批已置为 approved、而落库那步刚拒绝。
+        request.state.db_failed = True
+        raise
     finally:
         # 正常路径下中间件已经提交并释放了；这里只兜底（异常路径、静态资源等）
         finalize_request(request)
@@ -128,7 +134,13 @@ def finalize_request(request: Request, status_code: int | None = None) -> None:
 
     committed = False
     try:
-        if status_code is None or status_code < 400:
+        # `db_failed` 是"路由抛过异常"的记录。此时即使没有状态码（依赖收尾这条
+        # 兜底路径），也只能回滚：把抛异常前的半截写入提交上去，等于让一次
+        # 失败的请求留下一半生效的数据——审批已通过、数据却没改，事后没人能解释。
+        if status_code is None and not getattr(request.state, "db_failed", False):
+            session.commit()
+            committed = True
+        elif status_code is not None and status_code < 400:
             session.commit()
             committed = True
         else:

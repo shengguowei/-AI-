@@ -55,6 +55,10 @@ DECISIONS: dict[str, str] = {
     # 还是"这张单被改过"——而后者才是审计真正要盯的事。
     "finance_data_backfilled": "财务数据补录",
     "finance_data_corrected": "财务数据修正",
+    # 修正的前半程：提交申请与被驳回。只留"通过了的那几笔"，审计上就变成
+    # "凡有记录都已生效"，而那笔被驳回的、被压下去的改动反而查不到。
+    "finance_fix_requested": "财务修正提交审批",
+    "finance_fix_rejected": "财务修正被驳回",
 }
 
 

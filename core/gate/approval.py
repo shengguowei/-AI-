@@ -37,6 +37,10 @@ DEFAULT_RULES: tuple[tuple[str, int, str, str, Decimal], ...] = (
     ("purchase_request", 1, "pur_manager", "采购主管", Decimal("0")),
     ("purchase_request", 2, "pur_head", "采购负责人", Decimal("5000")),
     ("purchase_request", 3, "exec", "管理层", Decimal("20000")),
+    # 财务数据修正。审批人刻意是管理层而不是财务自己人：提交人是财务主管
+    # （`fin_controller`），同组再设一道只是"同事互批"，而这道审批要回答的是
+    # "改历史数字这件事，部门之外有人知道并同意了吗"。
+    ("finance_fix", 1, "exec", "管理层", Decimal("0")),
 )
 
 

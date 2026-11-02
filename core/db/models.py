@@ -1355,6 +1355,47 @@ class FinChannelOrder(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class FinFixRequest(Base):
+    """一次「人工修正财务数据」的申请单。**审批通过才算数**。
+
+    为什么要有这张表，而不是把改动塞进审批单的字段里：修正的内容是一组
+    「字段 → 改前 / 改后」，审批人必须看到完整对照才能判断"该不该这么改"；
+    `approval` 只回答"谁在什么时候批了什么类型的事"，装不下这张对照表。
+    塞进 `biz_id` 更不行——那是外键语义，塞了 JSON 之后业务对象就查不到了。
+
+    为什么只有修正、没有补录：补录是从无到有，不改变任何已有数字；
+    修正改的是**已经进过报表的数**，所以必须有人签字。这条边界写进
+    `04_数据修正与补录.md`，不靠读代码猜。
+
+    `changes` 存的是提交时刻的改前/改后快照。执行时必须重新比对改前值：
+    审批期间单据可能被别人动过，那时"把 A 改成 B"已经不成立了，只能拒掉重提。
+    """
+
+    __tablename__ = "fin_fix_request"
+    __table_args__ = (Index("ix_fin_fix_status", "status"),)
+
+    id: Mapped[str] = _id()
+    request_no: Mapped[str] = mapped_column(String(32), unique=True)
+    # 与 finance_fix.ENTITIES 的 key 同名：payment_request / receipt / expense / invoice / settlement
+    entity: Mapped[str] = mapped_column(String(32))
+    entity_key: Mapped[str] = mapped_column(String(64))
+    # pending 待审批 / applied 已生效 / rejected 已驳回 / canceled 已撤回
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    reason: Mapped[str] = mapped_column(Text)
+    # [{"field": "amount", "label": "金额", "before": "100.00", "after": "120.00"}, ...]
+    changes: Mapped[list | None] = mapped_column(JSONType)
+    warning: Mapped[str | None] = mapped_column(String(200))
+    approval_id: Mapped[str | None] = mapped_column(String(32))
+    approval_no: Mapped[str | None] = mapped_column(String(48))
+    requested_by: Mapped[str] = mapped_column(String(64))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    applied_by: Mapped[str | None] = mapped_column(String(64))
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 驳回原因 / 执行失败原因：一笔申请最后为什么没生效，必须能一句话说清
+    result_note: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 # ===========================================================================
 # 货源域（选品 / 上架）
 #

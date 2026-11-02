@@ -9,6 +9,7 @@ from sqlalchemy import select
 from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
+from apps.api.routers import finance_fix
 from core.auth import rbac
 from core.db.models import (
     OPEN_APPROVAL_STATUSES,
@@ -55,8 +56,32 @@ def _biz_view(session, biz_type: str, biz_id: str | None) -> dict | None:
     可以拼出"内容"列；但采购审批的 `biz_id` 指向 `inbound_order`，走同一套读取
     就会得到 None，前端渲染成 `undefined × undefined @undefined`。这里把采购单的
     关键信息按单据类型单独取出来，前端不必再为一个类型去猜 payload 的键。
+
+    财务数据修正（`finance_fix`）尤其不能省：审批人要点的那个"同意"，
+    依据就是这张单上的「改前 → 改后 + 原因」。摘要里没有它，审批就退化成
+    "看到一个单号就点通过"。
     """
-    if biz_type != "purchase_request" or not biz_id:
+    if not biz_id:
+        return None
+    if biz_type == "finance_fix":
+        from core.db.models import FinFixRequest
+
+        request = session.execute(
+            select(FinFixRequest).where(FinFixRequest.request_no == biz_id)
+        ).scalar_one_or_none()
+        if request is None:
+            return None
+        return {
+            "biz_no": request.request_no,
+            "entity": request.entity,
+            "entity_key": request.entity_key,
+            "reason": request.reason,
+            "changes": request.changes or [],
+            "warning": request.warning,
+            "request_status": request.status,
+            "requested_by_name": request.requested_by,
+        }
+    if biz_type != "purchase_request":
         return None
     order = session.get(InboundOrder, biz_id)
     if order is None:
@@ -321,4 +346,11 @@ def decide(ctx: Ctx, approval_id: str, payload: DecideRequest) -> dict:
     result = service.decide(
         approval_id, payload.decision, actor=ctx.actor, role=ctx.role, reason=payload.reason
     )
+    # 财务数据修正是"审批通过才算数"的一类：这里在**同一个事务**里执行落库。
+    # 执行失败会抛 4xx，整个请求随之中止——审批决定也一起回滚，审批单仍停在待批。
+    # 这是刻意选的失败方向：让人看到"这笔没批成、得重新核对"，而不是
+    # "批都批了、数却还是老的"。后者会让审批人以为自己批过的东西已经生效。
+    fixed = finance_fix.apply_approved_fix(ctx, approval_id)
+    if fixed is not None:
+        result = {**result, "finance_fix": fixed}
     return respond(ctx, result)

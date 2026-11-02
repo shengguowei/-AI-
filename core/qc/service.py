@@ -579,6 +579,7 @@ def release(
     line.qc_state = G.STATE_SELLABLE
     line.updated_at = now
     session.flush()
+    po = sync_po_received(session, line, now=now)
     return {
         "qc_state": line.qc_state,
         "qc_state_label": G.STATE_LABELS[line.qc_state],
@@ -589,5 +590,62 @@ def release(
             "created": created,
             "quality_status": batch.quality_status,
         },
+        "po": po,
         "progress": progress(session, line),
+    }
+
+
+def sync_po_received(session: Session, line: InboundOrderLine, *, now: datetime) -> dict[str, Any]:
+    """把批次的已入库量回写到采购行，让"单据上的到货"与"仓里的实物"是同一个数。
+
+    为什么必须在 `release()` 里做，而不是等定时任务或事后修补：转可售是**货真的到了**
+    的唯一开关，批次就是这一刻产生的。这一刻不回写，页面上立刻出现三行互相矛盾的数——
+    批次说在库 70 件、采购行说已到货 0 件、单头状态还停在"在途"。这类矛盾没法靠
+    "口径说明"糊过去：评审打开溯源页看到的第一个数字就是错的。
+
+    回写规则与 `mock/world/chain_seed.sync_po_received`（历史数据补救）同源：
+    - 到货量 = 该采购行关联批次的入库合计，**封顶到下单量**（`qty_open` 是计算列，
+      超到会让它变成负数，而负的在途数量在页面上没法解释）；
+    - 到齐 → 行 `received`，部分到 → 行 `in_transit`；
+    - 单头还是 `draft` 但货已到仓 → 推进到 `in_transit`（草稿单 + 已到货 70 件，同样自相矛盾）。
+
+    只在值真的变了的时候写库并返回 `changed=True`：重复调用不该产生第二次副作用，
+    也不该在审计里留下两条"什么都没变"的记录。
+    """
+    ordered = int(line.qty_ordered or 0)
+    arrived = sum(
+        int(batch.qty_received or 0)
+        for batch in session.execute(
+            select(Batch).where(
+                Batch.inbound_order_id == line.inbound_order_id, Batch.sku == line.sku
+            )
+        )
+        .scalars()
+        .all()
+    )
+    arrived = min(arrived, ordered) if ordered else arrived
+    before = int(line.qty_received or 0)
+    target_status = line.status
+    if ordered and arrived >= ordered:
+        target_status = "received"
+    elif arrived > 0:
+        target_status = "in_transit"
+    changed = arrived != before or target_status != line.status
+    if changed:
+        line.qty_received = arrived
+        line.qty_shipped = max(int(line.qty_shipped or 0), arrived)
+        line.status = target_status
+        line.updated_at = now
+        order = session.get(InboundOrder, line.inbound_order_id)
+        if arrived > 0 and order is not None and order.status == "draft":
+            order.status = "in_transit"
+            order.updated_at = now
+        session.flush()
+    return {
+        "order_no": line.inbound_order_id,
+        "qty_ordered": ordered,
+        "qty_received_before": before,
+        "qty_received": arrived,
+        "line_status": line.status,
+        "changed": changed,
     }

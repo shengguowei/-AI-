@@ -169,6 +169,75 @@ def test_release_requires_all_eight_gates_and_creates_batch(wh):
     assert again.status_code == 409
 
 
+def test_release_backfills_arrived_qty_to_purchase_line(wh):
+    """转可售必须把到货量回写到采购行：否则"批次有 90 件在库、采购行到货 0 件"。
+
+    这条守的是**同一件事只能有一个数**。批次是转可售这个动作的产物，采购行的
+    `qty_received` 是单据侧的同一个事实；两边不一致时，溯源页上的
+    「采购 600 / 到仓 0 / 在库 90」三行会自相矛盾，而这种矛盾没法用口径说明糊过去。
+    """
+    from core.db.models import Batch, InboundOrderLine
+    from core.ids import ulid
+
+    line_id = _seed_line(qty=120, qty_shipped=0)
+    # 历史数据：批次已经在仓里，采购行却还写着到货 0（老库常见的断链形态）
+    with session_scope() as session:
+        line = session.get(InboundOrderLine, line_id)
+        assert line is not None
+        session.add(
+            Batch(
+                id=ulid(),
+                batch_no=f"B-STALE-{ulid()[:6]}",
+                sku=line.sku,
+                warehouse_code="WH-A",
+                first_received_at=datetime.now(UTC),
+                qty_received=90,
+                qty_remaining=90,
+                unit_cost=12,
+                currency="USD",
+                inbound_order_id=line.inbound_order_id,
+                quality_status="good",
+                created_at=datetime.now(UTC),
+                updated_at=datetime.now(UTC),
+            )
+        )
+
+    _pass_all(wh, line_id, PRE_SHIP)
+    assert wh.post(f"/api/v1/inbound-qc/lines/{line_id}/ship", json={}).status_code == 200
+    assert wh.post(f"/api/v1/inbound-qc/lines/{line_id}/receive", json={}).status_code == 200
+    _pass_all(wh, line_id, RECEIVING)
+    data = wh.post(f"/api/v1/inbound-qc/lines/{line_id}/release", json={}).json()["data"]
+    assert data["po"]["qty_received_before"] == 0
+    assert data["po"]["qty_received"] == 90
+    assert data["po"]["qty_ordered"] == 120
+    assert data["po"]["changed"] is True
+    assert data["po"]["line_status"] == "in_transit", "部分到货应停在在途，不能直接算到齐"
+
+    with session_scope() as session:
+        line = session.get(InboundOrderLine, line_id)
+        assert int(line.qty_received or 0) == 90, "采购行的已到货量必须与批次一致"
+
+
+def test_release_marks_line_received_when_arrived_in_full(wh):
+    line_id = _seed_line(qty=120, qty_shipped=120)
+    _pass_all(wh, line_id, PRE_SHIP)
+    wh.post(f"/api/v1/inbound-qc/lines/{line_id}/ship", json={})
+    wh.post(f"/api/v1/inbound-qc/lines/{line_id}/receive", json={})
+    _pass_all(wh, line_id, RECEIVING)
+    data = wh.post(f"/api/v1/inbound-qc/lines/{line_id}/release", json={}).json()["data"]
+    assert data["po"]["qty_received"] == 120
+    assert data["po"]["line_status"] == "received"
+
+    from core.db.models import InboundOrder, InboundOrderLine
+
+    with session_scope() as session:
+        line = session.get(InboundOrderLine, line_id)
+        order = session.get(InboundOrder, line.inbound_order_id)
+        assert int(line.qty_received or 0) == 120
+        # 单头若还停在草稿，页面上就是"草稿单 + 已到货 120 件"，同样说不通
+        assert order.status != "draft"
+
+
 def test_check_after_release_is_rejected(wh):
     line_id = _seed_line(qty_shipped=60)
     _pass_all(wh, line_id, PRE_SHIP)
