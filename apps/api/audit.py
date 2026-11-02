@@ -50,6 +50,11 @@ DECISIONS: dict[str, str] = {
     "inbound_received": "到仓签收",
     "inbound_released": "转可售上架",
     "inbound_qc_case_resolved": "卡点异常关闭",
+    # 财务数据的人工补录与修正。这两条**必须分开**：补录是"本来没有、现在有"，
+    # 修正是"本来是 A、现在是 B"。合成一条就看不出"这张单是补救进来的"
+    # 还是"这张单被改过"——而后者才是审计真正要盯的事。
+    "finance_data_backfilled": "财务数据补录",
+    "finance_data_corrected": "财务数据修正",
 }
 
 

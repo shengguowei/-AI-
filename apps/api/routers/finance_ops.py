@@ -86,7 +86,17 @@ EXPENSE_LABEL = {
     "other": "其他",
 }
 RECEIPT_STATUS = {"pending": "待到账", "confirmed": "已到账", "unmatched": "已到账未匹配"}
-INVOICE_STATUS = {"received": "已收票", "verified": "已认证", "missing": "已付未收票"}
+# 发票状态与付款状态正交，取值也不是三个而是五个：一张单可以"还没开票"（none）、
+# "票开了在路上"（pending）、"票到了"（received）、"票认证过"（verified）、
+# "钱付了票还没到"（missing）。原来的字典只有后三个，导致库里明明存着
+# none / pending 两种值，页面上却显示成裸字符串——枚举不完整比没有枚举更难发现。
+INVOICE_STATUS = {
+    "none": "未开票",
+    "pending": "开票中",
+    "received": "已收票",
+    "verified": "已认证",
+    "missing": "已付未收票",
+}
 SETTLE_STATUS = {"pending": "待确认", "confirmed": "已确认", "closed": "已关账"}
 
 

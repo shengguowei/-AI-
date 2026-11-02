@@ -144,6 +144,17 @@ PERMISSIONS: list[dict[str, Any]] = [
     {"code": "finance:read", "name": "资金与成本", "group": "财务", "description": "查看请款、收款、结算、往来流水与全部财务报表", "sort": 600},
     {"code": "finance:draft", "name": "请款与收款录入", "group": "财务", "description": "新建/提交请款单、录入收款单", "sort": 610},
     {"code": "finance:settle", "name": "结算与关账", "group": "财务", "description": "确认结算单、确认到账、关账、核销发票", "sort": 620},
+    # 单独一个权限点，而不是并进 :draft，是因为这两件事的风险不同：
+    # :draft 是"把没录过的单据录进来"，错了顶多是多一条草稿；
+    # :fix 是"改已经进了报表的历史数字"，错了会让上个月的利润悄悄变掉。
+    # 所以录入归财务分析，改写归财务主管，中间隔一道人。
+    {
+        "code": "finance:fix",
+        "name": "数据修正与补录",
+        "group": "财务",
+        "description": "补录缺失单据、修正错误字段、查看修正留痕（关账期间与已付款金额仍锁定）",
+        "sort": 630,
+    },
     # —— 物流 ——
     {"code": "logistics:read", "name": "在途与入仓", "group": "物流", "description": "查看在途批次、ETA 与入仓异常", "sort": 700},
     {"code": "logistics:track", "name": "更新运输跟踪", "group": "物流", "description": "登记 ETA 变更与到货异常", "sort": 710},
@@ -359,6 +370,32 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             # 与存货口径的只读是两件事——财务必须能推进单据，但永远不能改库存数字。
             "finance:draft",
             "finance:settle",
+            "approval:read",
+        ],
+    },
+    {
+        "code": "fin_controller",
+        "name": "财务主管",
+        "dept": "FIN",
+        "description": (
+            "在财务分析的全部职责之上，独有「数据修正与补录」：录入错了、历史单据漏了，由这个角色改。"
+            "刻意与 fin_analyst 分成两个人——录单的人不该有权改自己录错的历史数字，"
+            "否则报表一旦出错，没有任何一道痕迹能指向是谁在什么时候改的。"
+        ),
+        "perms": [
+            "workbench:view",
+            "profile:view",
+            "inventory:read",
+            "aging:read",
+            "purchase:read",
+            "finance:read",
+            "finance:draft",
+            "finance:settle",
+            # 唯一的差异就是这一条。
+            "finance:fix",
+            # 内控要看得到自己改了什么，所以给审计读。注意 audit:read 是只读，
+            # 不含 approve 之类的决定权，避免"改数据的人还能改审计"。
+            "audit:read",
             "approval:read",
         ],
     },

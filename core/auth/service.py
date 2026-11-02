@@ -70,6 +70,10 @@ DEMO_USERS: list[dict[str, str]] = [
     {"username": "zhaomin", "display_name": "赵敏", "dept": "OPS", "role": "ops_specialist", "email": "zhaomin@demo.local"},
     {"username": "sunli", "display_name": "孙丽", "dept": "CS", "role": "cs_agent", "email": "sunli@demo.local"},
     {"username": "zhouqiang", "display_name": "周强", "dept": "FIN", "role": "fin_analyst", "email": "zhouqiang@demo.local"},
+    # 财务主管与财务分析是两个人，不是一个账号的两种权限：录单的人（周强）
+    # 不该能改自己录错的历史数字，否则"改过"这件事就没有任何一道痕迹可指。
+    # 演示"人工修正"时必须换成这个账号登录，403 才看得见。
+    {"username": "chenjing", "display_name": "陈静", "dept": "FIN", "role": "fin_controller", "email": "chenjing@demo.local"},
     {"username": "wujun", "display_name": "吴军", "dept": "LOG", "role": "log_coordinator", "email": "wujun@demo.local"},
 ]
 

@@ -580,6 +580,26 @@ def ensure_prepayments(session, clock) -> int:
                 updated_at=paid_at,
             )
         )
+        # 光有请款单不够：钱是从银行出去的，往来流水里必须有这一笔。
+        # 少了它，页面上「已付供应商 30,257」和往来流水页的支出合计对不上，
+        # 而两张表都是财务自己会同时打开的——这种不一致比数字错更难解释。
+        if partner is not None:
+            session.add(
+                FinLedgerEntry(
+                    id=ulid(),
+                    entry_no=next_code(session, "fin_ledger", prefix="GL"),
+                    partner_id=partner.id,
+                    direction="out",
+                    amount=prepay,
+                    currency=order.currency,
+                    occurred_at=paid_at,
+                    biz_type="payment",
+                    ref_no=req_no,
+                    balance_after=Z,
+                    remark=f"{order.po_no} 采购预付款 30%",
+                    created_at=paid_at,
+                )
+            )
         seen.add(order.po_no)
         created += 1
 

@@ -102,6 +102,7 @@ import F13ChannelOrders from "./pages/finance/F13ChannelOrders";
 import F14Tax from "./pages/finance/F14Tax";
 import F15Fx from "./pages/finance/F15Fx";
 import F16Chain from "./pages/finance/F16Chain";
+import F17Fix from "./pages/finance/F17Fix";
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
@@ -143,7 +144,8 @@ type PageKey =
   | "f13"
   | "f14"
   | "f15"
-  | "f16";
+  | "f16"
+  | "f17";
 
 type Nav = (key: string) => void;
 
@@ -399,6 +401,18 @@ const PAGES: PageDef[] = [
     permission: "finance:read",
     desc: "从哪定的货 / 到哪个海外仓 / 卖了多少 / 回了多少钱",
     render: () => <F16Chain />,
+  },
+  {
+    key: "f17",
+    module: "财务与成本",
+    group: "数据治理",
+    label: "补录与修正",
+    icon: <SafetyCertificateOutlined />,
+    // 菜单按 read 权限渲染：看得见缺口 ≠ 能改。真正的写操作由页面内的
+    // can_fix 与后端的 finance:fix 双重把关，财务分析能看到清单但按钮是灰的。
+    permission: "finance:read",
+    desc: "漏录的补进来 / 录错的改过来 / 每笔都留改前改后",
+    render: () => <F17Fix />,
   },
   {
     key: "f8",

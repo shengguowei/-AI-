@@ -30,6 +30,11 @@ ROLE_CAPABILITIES: dict[str, set[str]] = {
     "cs_agent": {"read", "run_agent", "draft", "ack_alert"},
     # 财务只读：能看资金占用与成本口径，但"看"不等于"改"，不参与任何业务写操作
     "fin_analyst": {"read", "ack_alert"},
+    # 财务主管 = 财务分析 + 数据修正。这张表只描述"能对 Agent 动作做什么"，
+    # 真正的判定仍在 role_permission 里的权限点上；这里补 decide/audit，
+    # 是为了让审批页的 can_execute / can_decide 与它实际握有的 finance:settle 对齐，
+    # 不出现"菜单点得进、按钮却是灰的"这种自相矛盾。
+    "fin_controller": {"read", "draft", "decide", "audit", "ack_alert"},
     "log_coordinator": {"read", "run_agent", "draft", "ack_alert"},
 }
 
