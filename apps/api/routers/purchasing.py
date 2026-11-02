@@ -33,7 +33,9 @@ from core.db.models import (
     Batch,
     InboundOrder,
     InboundOrderLine,
+    ProductMapping,
     Supplier,
+    SupplierQuote,
 )
 from core.db.sequence import next_code
 from core.domain import snapshot as snapshot_service
@@ -67,22 +69,57 @@ class DraftRequest(BaseModel):
     # 给了但不合法（过期 / 起订量不够 / 非本 SKU）时**不用它**，也不报错——
     # 采购单金额宁可退回保守口径，也不能挂一个供应商并不承认的价格。
     quote_no: str | None = None
+    # 手工建单：不从「采购建议」那一行点进来的单，净需求可能本来就是 0
+    # （主动备货、给新品打首批、给活动备货）。这类单子必须能被区分出来——
+    # 否则月底复盘"为什么订了 500 件却只卖 80 件"时，系统无法说明它不是系统建议的。
+    manual: bool = False
 
 
-def _unit_cost(session, sku: str) -> tuple[Decimal, str]:
+def _unit_cost(session, sku: str, today: date | None = None) -> tuple[Decimal, str]:
+    """计价口径：历史批次成本优先，没有批次则回落到有效期内的报价。
+
+    为什么批次优先：批次成本是已经付过的钱，是"真实发生"的；报价只是承诺。
+    但新 SKU 一定没有批次，若此时返回 0，就会造出一张金额为 0 的采购单——
+    比报错更糟，因为它看起来是成功的。所以第二档必须是有效报价。
+    """
     row = session.execute(
         select(Batch.unit_cost, Batch.currency)
         .where(Batch.sku == sku)
         .order_by(Batch.first_received_at.desc())
         .limit(1)
     ).first()
-    if row is None:
-        return Decimal("0"), "USD"
-    return Decimal(str(row[0] or 0)), row[1] or "USD"
+    if row is not None and Decimal(str(row[0] or 0)) > 0:
+        return Decimal(str(row[0] or 0)), row[1] or "USD"
+    day = today or date.today()
+    quote = session.execute(
+        select(SupplierQuote)
+        .where(
+            SupplierQuote.sku == sku,
+            SupplierQuote.valid_from <= day,
+            (SupplierQuote.valid_to.is_(None)) | (SupplierQuote.valid_to >= day),
+        )
+        .order_by(SupplierQuote.unit_price)
+        .limit(1)
+    ).scalar_one_or_none()
+    if quote is not None:
+        return Decimal(str(quote.unit_price)), quote.currency
+    return Decimal("0"), "USD"
 
 
 def _last_supplier(session, sku: str) -> Supplier | None:
-    """按最近一次入库的批次反查供应商，作为下单默认值。"""
+    """下单默认供应商：先看报价，再看最近入库批次，最后才是兜底。
+
+    顺序很重要。新品建档后还没有历史批次，如果按批次反查就会一路兜底成
+    "第一个供应商"——报价写着向 A 家买，单子却下给 B 家；老品则可能沿着
+    一条早已换掉的供应商继续买。
+    """
+    quote = session.execute(
+        select(SupplierQuote).where(SupplierQuote.sku == sku).order_by(SupplierQuote.valid_from.desc()).limit(1)
+    ).scalar_one_or_none()
+    if quote is not None:
+        supplier = session.get(Supplier, quote.supplier_id)
+        if supplier is not None:
+            return supplier
     row = session.execute(
         select(Batch.supplier_id)
         .where(Batch.sku == sku, Batch.supplier_id.is_not(None))
@@ -341,6 +378,16 @@ def create_order(ctx: Ctx, payload: DraftRequest, idempotency_key: str | None = 
         if record.response:
             return respond(ctx, record.response, extra={"idempotent_replay": True})
 
+    # 只允许为档案里的 SKU 下单。采购一个系统里不存在的品，意味着单价、MOQ、
+    # 交期全都无从查起（下面会退化成 0 元、首个供应商），这种单子进了在途，
+    # 到货时没人能把它和任何一张选品决策对上。
+    built = ctx.session.execute(select(ProductMapping.id).where(ProductMapping.sku == payload.sku)).first()
+    if built is None:
+        raise invalid_argument(
+            "该 SKU 还没有商品档案，无法下单：请先在「选品与建档」里建档（建档会同时录入首笔报价）",
+            sku=payload.sku,
+        )
+
     tool_ctx = ToolContext(session=ctx.session, clock=ctx.clock, settings=ctx.settings)
     leadtime, _ = query_tools.get_supplier_leadtime(tool_ctx, payload.sku)
     supplier = _last_supplier(ctx.session, payload.sku)
@@ -361,7 +408,12 @@ def create_order(ctx: Ctx, payload: DraftRequest, idempotency_key: str | None = 
 
     mean_days = int(round(float(leadtime.get("mean_days") or 0)))
     eta = payload.expected_arrival_date or (ctx.clock.today() + timedelta(days=mean_days or 30))
-    unit_cost, currency = _unit_cost(ctx.session, payload.sku)
+    unit_cost, currency = _unit_cost(ctx.session, payload.sku, ctx.clock.today())
+    if unit_cost <= 0:
+        raise invalid_argument(
+            "该 SKU 没有可用单价（既无有效报价、也无历史批次成本），先补一张供应商报价再下单",
+            sku=payload.sku,
+        )
     # 指定了报价就用报价价；报价不合法返回 None → 退回批次成本口径。
     # 供应商随之变更：用谁的价就得向谁买，沿用"最近一次入库的供应商"会出现
     # "按 A 家的价、向 B 家下单"，这在结算时是没法解释的。
@@ -428,6 +480,9 @@ def create_order(ctx: Ctx, payload: DraftRequest, idempotency_key: str | None = 
             # 决定了这笔金额能不能被供应商承认。
             "cost_source": cost_source,
             "quote_no": quote.quote_no if quote else None,
+            # 手工建单与建议建单要能分开统计：净需求为 0 还下的单，是"主动备货"，
+            # 不是系统算错了。没有这个标记，这批单在复盘时会被当成建议失准的证据。
+            "manual": payload.manual,
         },
     )
     response = {
@@ -445,6 +500,7 @@ def create_order(ctx: Ctx, payload: DraftRequest, idempotency_key: str | None = 
         "cost_source": cost_source,
         "quote_no": quote.quote_no if quote else None,
         "quote_applied": quote is not None,
+        "manual": payload.manual,
         "conflicts": conflicts,
         "next": "调用 POST /purchasing/orders/{po_no}/submit 提交审批",
     }

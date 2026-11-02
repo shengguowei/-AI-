@@ -59,6 +59,12 @@ DECISIONS: dict[str, str] = {
     # "凡有记录都已生效"，而那笔被驳回的、被压下去的改动反而查不到。
     "finance_fix_requested": "财务修正提交审批",
     "finance_fix_rejected": "财务修正被驳回",
+    # 商品建档与选品：新品从哪里来、谁决定做的、谁放弃的。
+    # 建档这一条记的是"这个 SKU 从哪一天起可以被采购"，是整条链的起点；
+    # 选品决策记的是"为什么做/为什么不做"，半年后被追问时唯一能回答的东西。
+    "product_created": "新品建档",
+    "sourcing_created": "选品候选新建",
+    "sourcing_decided": "选品决策",
 }
 
 

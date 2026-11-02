@@ -85,6 +85,7 @@ import P15Finance from "./pages/P15Finance";
 import P16Logistics from "./pages/P16Logistics";
 import P17InboundQc from "./pages/P17InboundQc";
 import P18Help from "./pages/P18Help";
+import P19Sourcing from "./pages/P19Sourcing";
 import F0Overview from "./pages/finance/F0Overview";
 import F1PayPool from "./pages/finance/F1PayPool";
 import F2Payments from "./pages/finance/F2Payments";
@@ -128,6 +129,7 @@ type PageKey =
   | "p16"
   | "p17"
   | "p18"
+  | "p19"
   | "f0"
   | "f1"
   | "f2"
@@ -265,6 +267,15 @@ const PAGES: PageDef[] = [
     permission: "approval:read",
     desc: "闸门 / 回放",
     render: () => <P6Audit />,
+  },
+  {
+    key: "p19",
+    module: "采购与物流",
+    label: "选品与建档",
+    icon: <AppstoreOutlined />,
+    permission: "purchase:read",
+    desc: "选品立项 / 新品建档 / 首笔报价",
+    render: () => <P19Sourcing />,
   },
   {
     key: "p12",

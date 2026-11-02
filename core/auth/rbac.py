@@ -133,6 +133,16 @@ PERMISSIONS: list[dict[str, Any]] = [
     {"code": "purchase:read", "name": "采购建议与采购单", "group": "采购", "description": "查看净需求、MOQ、供应商交期与采购单", "sort": 300},
     {"code": "purchase:draft", "name": "生成采购单", "group": "采购", "description": "把净需求落成采购单草稿", "sort": 310},
     {"code": "purchase:submit", "name": "提交采购审批", "group": "采购", "description": "把采购单草稿提交审批，进入闸门", "sort": 320},
+    # 选品与建档写在一起：建档要同时写首笔报价，否则新 SKU 在采购侧根本下不了单。
+    # 这个点不给运营——运营可以对"做什么品"提意见（promotion:read 能看到档案），
+    # 但商品主数据与供应商报价属于采购域，两边都能改就会互相覆盖。
+    {
+        "code": "catalog:write",
+        "name": "选品与商品建档",
+        "group": "采购",
+        "description": "新建选品候选、推进/放弃立项、给新 SKU 建档并录入首笔报价",
+        "sort": 330,
+    },
     # —— 运营 ——
     {"code": "promotion:read", "name": "促销与清货", "group": "运营", "description": "查看促销方案、清货候选与让利测算", "sort": 400},
     {"code": "promotion:draft", "name": "制定促销方案", "group": "运营", "description": "新建促销方案并推进状态", "sort": 410},
@@ -276,6 +286,7 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "purchase:read",
             "purchase:draft",
             "purchase:submit",
+            "catalog:write",
             "logistics:read",
             "approval:read",
         ],
@@ -293,6 +304,7 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "purchase:read",
             "purchase:draft",
             "purchase:submit",
+            "catalog:write",
             "logistics:read",
             "approval:read",
             "approval:decide",
@@ -315,6 +327,7 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "purchase:read",
             "purchase:draft",
             "purchase:submit",
+            "catalog:write",
             "logistics:read",
             "approval:read",
             "approval:decide",

@@ -6,10 +6,12 @@ import {
   Checkbox,
   Col,
   DatePicker,
+  Input,
   InputNumber,
   Modal,
   Radio,
   Row,
+  Select,
   Space,
   Table,
   Tabs,
@@ -18,7 +20,7 @@ import {
   Typography,
   message,
 } from "antd";
-import { ShoppingCartOutlined } from "@ant-design/icons";
+import { PlusOutlined, ShoppingCartOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { api } from "../api/client";
 import { PageTitle } from "../components/AgentOutput";
@@ -154,6 +156,18 @@ type SupplierRow = {
   stability: number;
 };
 
+/** SKU 档案（/catalog/products）：新建采购单只能从已建档的 SKU 里选。 */
+type SkuOption = {
+  sku: string;
+  title_cn: string | null;
+  warehouse_code: string;
+  supplier: { code: string | null; name: string | null };
+  unit_price: string | null;
+  moq: number | null;
+  leadtime_days: number | null;
+  purchasable: boolean;
+};
+
 const STATUS_LABELS: Record<string, { label: string; color: string }> = {
   draft: { label: "草稿", color: "default" },
   pending_approval: { label: "待审批", color: "orange" },
@@ -172,12 +186,18 @@ export default function P12Purchasing() {
   const canSubmit = has("purchase:submit");
 
   const { data, error, loading, reload } = useAsync(async () => {
-    const [suggestions, orders, suppliers] = await Promise.all([
+    const [suggestions, orders, suppliers, products] = await Promise.all([
       api.get<SuggestionPayload>("/purchasing/suggestions"),
       api.get<{ items: OrderRow[] }>("/purchasing/orders"),
       api.get<{ items: SupplierRow[] }>("/purchasing/suppliers"),
+      api.get<{ items: SkuOption[] }>("/catalog/products"),
     ]);
-    return { suggestions: suggestions.data, orders: orders.data.items, suppliers: suppliers.data.items };
+    return {
+      suggestions: suggestions.data,
+      orders: orders.data.items,
+      suppliers: suppliers.data.items,
+      products: products.data.items,
+    };
   }, []);
 
   const [target, setTarget] = useState<Suggestion | null>(null);
@@ -188,6 +208,16 @@ export default function P12Purchasing() {
   // 因为"按 A 家的价却向 B 家下单"在结算时没法解释。
   const [quoteNo, setQuoteNo] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+
+  // 手工建单：不从建议行点进来的单（主动备货、给新品打首批）。
+  // 它必须能存在，否则"建议里没有但确实要买"的货只能在线下 Excel 里下单——
+  // 那正是这套系统要消灭的东西。区别只在于：这类单会被标记 manual 并进审计。
+  const [manualOpen, setManualOpen] = useState(false);
+  const [mSku, setMSku] = useState<string | undefined>();
+  const [mQty, setMQty] = useState<number>(1);
+  const [mWarehouse, setMWarehouse] = useState("WH-A");
+  const [mEta, setMEta] = useState<string | null>(null);
+  const [mNote, setMNote] = useState("");
 
   const openDraft = (row: Suggestion) => {
     setTarget(row);
@@ -227,6 +257,38 @@ export default function P12Purchasing() {
     }
   };
 
+  const submitManual = async () => {
+    if (!mSku) {
+      message.warning("先选一个已建档的 SKU：没有档案的品没有单价与供应商，下不了单");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.post<{ po_no: string; supplier: { name: string }; unit_cost: string; manual: boolean }>(
+        "/purchasing/orders",
+        {
+          sku: mSku,
+          warehouse_code: mWarehouse,
+          qty: mQty,
+          expected_arrival_date: mEta,
+          note: mNote,
+          manual: true,
+        },
+      );
+      message.success(
+        `已生成采购单 ${res.data.po_no}（手工建单，已进审计）· 向 ${res.data.supplier.name} 采购 · 单价 ${Number(res.data.unit_cost).toFixed(2)}`,
+      );
+      setManualOpen(false);
+      setMSku(undefined);
+      setMNote("");
+      reload();
+    } catch (caught: any) {
+      message.error(caught.message || "建单失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const submitApproval = async (poNo: string) => {
     setBusy(true);
     try {
@@ -248,7 +310,7 @@ export default function P12Purchasing() {
   if (error) return <ErrorState error={error} onRetry={reload} />;
   if (!data) return null;
 
-  const { suggestions, orders, suppliers } = data;
+  const { suggestions, orders, suppliers, products } = data;
 
   const suggestionTable = (
     <Table<Suggestion>
@@ -697,6 +759,28 @@ export default function P12Purchasing() {
         desc="净需求按覆盖 45 天现算，扣在途、按 MOQ 取整；下单落草稿，提交后才进审批闸门。冲突项不阻断，但要人明确点「强制」。"
       />
 
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: -8, marginBottom: 10 }}>
+        <Space>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            建议里没有、但确实要买的货（主动备货 / 新品首批）走这里
+          </Text>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            disabled={!canDraft}
+            onClick={() => {
+              setMSku(undefined);
+              setMQty(1);
+              setMEta(null);
+              setMNote("");
+              setManualOpen(true);
+            }}
+          >
+            新建采购单
+          </Button>
+        </Space>
+      </div>
+
       <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
         <Col xs={12} md={6}>
           <KpiCard title="需下单 SKU" value={suggestions.summary.need_order} suffix="个" hint={`共 ${suggestions.summary.sku_count} 个 SKU×仓`} />
@@ -866,6 +950,120 @@ export default function P12Purchasing() {
             </Space>
           </div>
         ) : null}
+      </Modal>
+
+      {/* 手工建单：给「建议里没有但确实要买」的货一条正路 */}
+      <Modal
+        open={manualOpen}
+        title="新建采购单"
+        onCancel={() => setManualOpen(false)}
+        onOk={submitManual}
+        confirmLoading={busy}
+        okText="生成草稿"
+        okButtonProps={{ disabled: !mSku }}
+        width={580}
+      >
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          <div>
+            <div style={{ marginBottom: 4 }}>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                采购哪个 SKU（只能选已建档的；新品的档案在「选品与建档」里建）
+              </Text>
+            </div>
+            <Select
+              showSearch
+              style={{ width: "100%" }}
+              value={mSku}
+              placeholder="输入 SKU 或品名搜索"
+              onChange={(value) => {
+                setMSku(value);
+                const picked = products.find((item) => item.sku === value);
+                if (picked) {
+                  setMWarehouse(picked.warehouse_code || "WH-A");
+                  setMQty(picked.moq && picked.moq > 0 ? picked.moq : 1);
+                }
+              }}
+              options={products.map((item) => ({
+                value: item.sku,
+                label: `${item.sku} · ${item.title_cn || ""}${item.purchasable ? "" : "（缺报价，先补报价）"}`,
+                disabled: !item.purchasable,
+              }))}
+            />
+          </div>
+          {(() => {
+            const picked = products.find((item) => item.sku === mSku);
+            if (!picked) return null;
+            // 净需求取自与建议同一份数据：为 0 不是错误，但必须让人看见
+            // "这一单不是系统建议的"，否则月底复盘会被当成建议失准。
+            const need = suggestions.items.find(
+              (item) => item.sku === picked.sku && item.warehouse_code === mWarehouse,
+            );
+            const netNeed = need ? need.net_need : 0;
+            return (
+              <Alert
+                type={netNeed > 0 ? "info" : "warning"}
+                showIcon
+                message={
+                  netNeed > 0
+                    ? `该 SKU 当前净需求 ${netNeed} 件（系统建议下单 ${need?.order_qty ?? netNeed}）`
+                    : "该 SKU 当前净需求为 0：这属于主动备货，单据会标记为「手工建单」并进审计"
+                }
+                description={
+                  <Text style={{ fontSize: 12 }}>
+                    供应商 {picked.supplier.name || "—"} · 单价{" "}
+                    {picked.unit_price ? Number(picked.unit_price).toFixed(2) : "—"} · MOQ {picked.moq ?? "—"} ·
+                    交期 {picked.leadtime_days ?? "—"} 天
+                  </Text>
+                }
+              />
+            );
+          })()}
+          <Row gutter={10}>
+            <Col span={12}>
+              <div style={{ marginBottom: 4 }}>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  数量
+                </Text>
+              </div>
+              <InputNumber min={1} style={{ width: "100%" }} value={mQty} onChange={(value) => setMQty(Number(value || 1))} />
+            </Col>
+            <Col span={12}>
+              <div style={{ marginBottom: 4 }}>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  目的仓
+                </Text>
+              </div>
+              <Select
+                style={{ width: "100%" }}
+                value={mWarehouse}
+                onChange={setMWarehouse}
+                options={[
+                  { value: "WH-A", label: "WH-A 美西主仓" },
+                  { value: "WH-B", label: "WH-B 美东备仓" },
+                ]}
+              />
+            </Col>
+          </Row>
+          <div>
+            <div style={{ marginBottom: 4 }}>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                预计到货日（不填按报价交期推）
+              </Text>
+            </div>
+            <DatePicker
+              value={mEta ? dayjs(mEta) : null}
+              onChange={(value) => setMEta(value ? value.format("YYYY-MM-DD") : null)}
+            />
+          </div>
+          <div>
+            <div style={{ marginBottom: 4 }}>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                备注（进审计：为什么手工建这一单）
+              </Text>
+            </div>
+            <Input value={mNote} onChange={(event) => setMNote(event.target.value)} placeholder="例：黑五备货，按运营预估额外补 500 件" maxLength={200} />
+          </div>
+        </Space>
       </Modal>
     </div>
   );
