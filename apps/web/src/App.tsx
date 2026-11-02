@@ -27,6 +27,7 @@ import {
   OneToOneOutlined,
   ReconciliationOutlined,
   RollbackOutlined,
+  SafetyCertificateOutlined,
   SafetyOutlined,
   ShoppingOutlined,
   TeamOutlined,
@@ -55,6 +56,7 @@ import P13Operations from "./pages/P13Operations";
 import P14Service from "./pages/P14Service";
 import P15Finance from "./pages/P15Finance";
 import P16Logistics from "./pages/P16Logistics";
+import P17InboundQc from "./pages/P17InboundQc";
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
@@ -77,7 +79,8 @@ type PageKey =
   | "p13"
   | "p14"
   | "p15"
-  | "p16";
+  | "p16"
+  | "p17";
 
 type Nav = (key: string) => void;
 
@@ -167,6 +170,17 @@ const PAGES: PageDef[] = [
     permission: "returns:read",
     desc: "A4 退货定级",
     render: () => <P5Returns />,
+  },
+  {
+    // 卡点排在仓储作业首页之后：它是这批货"能不能算库存"的前置条件，
+    // 排在补货后面会让人以为补货建议已经把在检的货算进去了。
+    key: "p17",
+    group: "仓储作业",
+    label: "入库质检",
+    icon: <SafetyCertificateOutlined />,
+    permission: "inbound:read",
+    desc: "八道卡点 / 异常回流",
+    render: () => <P17InboundQc />,
   },
   {
     key: "p6",
