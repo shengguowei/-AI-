@@ -16,7 +16,7 @@ import {
   Typography,
   message,
 } from "antd";
-import { api, idempotencyKey, runAgent, type AgentOutput, type Evidence, type Envelope } from "../api/client";
+import { api, idempotencyKey, runAgent, type AgentOutput, type Evidence, type Envelope, type RiskRow } from "../api/client";
 import { AgentOutputView, PageTitle } from "../components/AgentOutput";
 import { ErrorState } from "../components/StateViews";
 import { useRevision } from "../components/useRevision";
@@ -35,16 +35,21 @@ export default function P2Replenishment() {
   const [runError, setRunError] = useState<unknown | null>(null);
   const revision = useRevision(result, setResult);
   const [evidence, setEvidence] = useState<{ claim: string; payload: any } | null>(null);
+  // 风险清单是这页的"现状"，运行 A1 是"动作"。两者互不依赖：
+  // 原先清单只在运行结果里出现，没跑过就只剩一条提示，页面看着是空的。
+  const [risks, setRisks] = useState<RiskRow[]>([]);
 
-  useEffect(() => {
+  const loadRisks = () => {
     api
-      .get<{ items: { sku: string; warehouse_code: string }[] }>("/replenishment/risks")
+      .get<{ items: RiskRow[] }>("/replenishment/risks")
       .then((res) => {
-        const list = res.data.items.map((item) => item.sku);
-        setSkus(Array.from(new Set(list)));
+        setRisks(res.data.items);
+        setSkus(Array.from(new Set(res.data.items.map((item) => item.sku))));
       })
       .catch(() => undefined);
-  }, []);
+  };
+
+  useEffect(loadRisks, []);
 
   const run = async () => {
     setLoading(true);
@@ -93,6 +98,26 @@ export default function P2Replenishment() {
 
   const optionRows = [...(extra.options?.feasible || []), ...(extra.options?.infeasible || [])];
 
+  // 汇总按"现在就需要注意的"算：红灯是已进入缺口窗口，黄灯是覆盖不足 30 天
+  const riskStats = useMemo(() => {
+    const reds = risks.filter((row) => row.level === "red");
+    const yellows = risks.filter((row) => row.level === "yellow");
+    const covers = risks.map((row) => row.coverage_days).filter((value): value is number => value !== null);
+    const soonest = risks
+      .map((row) => row.gap_date)
+      .filter((value): value is string => Boolean(value))
+      .sort()[0];
+    return {
+      red: reds.length,
+      yellow: yellows.length,
+      minCoverage: covers.length ? Math.min(...covers) : null,
+      soonest: soonest || "—",
+      // 件数是整数，但 gap_qty 由日均 × 天数算出来带小数；直接累加会得到
+      // 203.14000000000001 这种数字。舍入只在这一处做，展示层不再二次处理。
+      gapQty: Math.round(reds.reduce((sum, row) => sum + (row.gap_qty || 0), 0)),
+    };
+  }, [risks]);
+
   return (
     <div>
       <PageTitle
@@ -137,6 +162,157 @@ export default function P2Replenishment() {
       </Card>
 
       {runError ? <ErrorState error={runError} onRetry={run} /> : null}
+
+      {/* 现状先于动作：没跑推演也应该知道"哪几个 SKU 快断了"。
+          原先清单只存在于运行结果里，首屏就只剩一条提示 —— 用户进来不知道系统里有什么。 */}
+      <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
+        <Col xs={12} md={6}>
+          <KpiCard
+            title="断货风险（红）"
+            value={riskStats.red}
+            suffix="个 SKU"
+            tone={riskStats.red ? "danger" : "normal"}
+            hint="覆盖 ≤ 14 天，已进入缺口窗口"
+          />
+        </Col>
+        <Col xs={12} md={6}>
+          <KpiCard
+            title="需要关注（黄）"
+            value={riskStats.yellow}
+            suffix="个 SKU"
+            tone={riskStats.yellow ? "warn" : "normal"}
+            hint="覆盖 15–30 天，还来得及补"
+          />
+        </Col>
+        <Col xs={12} md={6}>
+          <KpiCard
+            title="最短覆盖"
+            value={
+              riskStats.minCoverage === null
+                ? "—"
+                : riskStats.minCoverage <= 0
+                  ? "已断货"
+                  : riskStats.minCoverage.toFixed(1)
+            }
+            suffix={riskStats.minCoverage === null || riskStats.minCoverage <= 0 ? "" : "天"}
+            tone={riskStats.minCoverage !== null && riskStats.minCoverage <= 14 ? "danger" : "normal"}
+            hint="按有货日口径剔除缺货日"
+          />
+        </Col>
+        <Col xs={12} md={6}>
+          <KpiCard
+            title="最早缺口日"
+            value={riskStats.soonest}
+            tone={riskStats.red ? "danger" : "normal"}
+            hint={`红灯合计缺口 ${riskStats.gapQty} 件`}
+          />
+        </Col>
+      </Row>
+
+      <Card
+        size="small"
+        title="断货风险清单"
+        style={{ marginBottom: 12 }}
+        styles={{ body: { padding: 0 } }}
+        extra={
+          <Space size={8}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              按覆盖天数升序
+            </Text>
+            <Button size="small" onClick={loadRisks}>
+              刷新
+            </Button>
+          </Space>
+        }
+      >
+        <Table<RiskRow>
+          size="small"
+          rowKey={(row) => `${row.sku}-${row.warehouse_code}`}
+          dataSource={risks}
+          pagination={false}
+          locale={{
+            emptyText:
+              "当前没有 SKU 进入缺口窗口：所有 SKU 的覆盖天数都在安全线以上。可以跑一次 A1 看未来 60 天的推演。",
+          }}
+          columns={[
+            { title: "等级", dataIndex: "level", width: 96, render: (value: string) => <LevelTag level={value} /> },
+            { title: "SKU", dataIndex: "sku", width: 90, className: "mono" },
+            { title: "仓", dataIndex: "warehouse_code", width: 66 },
+            {
+              title: "可用",
+              dataIndex: "available_qty",
+              width: 80,
+              align: "right",
+              className: "money-cell",
+              render: (value: number) => (value ?? 0).toLocaleString("en-US"),
+            },
+            {
+              title: "在途",
+              dataIndex: "in_transit_qty",
+              width: 76,
+              align: "right",
+              className: "money-cell",
+              render: (value: number) => (value ?? 0).toLocaleString("en-US"),
+            },
+            {
+              title: "日均",
+              dataIndex: "daily_qty",
+              width: 72,
+              align: "right",
+              className: "money-cell",
+              render: (value: number) => (value ? `${Number(value).toFixed(2)}` : "0"),
+            },
+            {
+              title: "覆盖天数",
+              dataIndex: "coverage_days",
+              width: 96,
+              align: "right",
+              className: "money-cell",
+              sorter: (a, b) => (a.coverage_days ?? 9999) - (b.coverage_days ?? 9999),
+              render: (value: number | null, row) =>
+                value === null ? (
+                  <Text type="secondary">无销量</Text>
+                ) : value <= 0 ? (
+                  <Text type="danger">已断货</Text>
+                ) : (
+                  // 颜色跟着等级走，不按绝对天数：14 天对快消是红线，对慢销未必
+                  <Text style={{ color: row.level === "red" ? "#cf1322" : row.level === "yellow" ? "#d46b08" : "#1f1f1f" }}>
+                    {value.toFixed(1)} 天
+                  </Text>
+                ),
+            },
+            {
+              title: "缺口日",
+              dataIndex: "gap_date",
+              width: 104,
+              render: (value: string | null) => value || "—",
+            },
+            {
+              title: "首日缺口",
+              dataIndex: "gap_qty",
+              width: 90,
+              align: "right",
+              className: "money-cell",
+              render: (value: number) => (value ? `${Math.round(value)} 件` : "—"),
+            },
+            {
+              title: "操作",
+              width: 74,
+              render: (_: unknown, row: RiskRow) => (
+                <a
+                  onClick={() => {
+                    setSku(row.sku);
+                    setWarehouse(row.warehouse_code);
+                    message.info(`已填入 ${row.sku} @ ${row.warehouse_code}，点「运行 A1」开始推演`);
+                  }}
+                >
+                  分析
+                </a>
+              ),
+            },
+          ]}
+        />
+      </Card>
 
       {result ? (
         <>

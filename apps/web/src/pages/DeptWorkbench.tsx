@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Card, Col, Empty, Progress, Row, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Col, Collapse, Empty, Progress, Row, Select, Space, Table, Tag, Typography } from "antd";
 import {
   api,
   type ApprovalRow,
@@ -64,6 +64,35 @@ type ClusterData = {
   clusters: { reason_code: string; theme: string; count: number; qty: number; action: string }[];
 };
 
+/** 一条待办。不是"还有几张单"，是"这张单是什么、压了多久、值多少钱、去哪办"。 */
+type TodoItem = {
+  id: string;
+  kind: string;
+  title: string;
+  reason: string;
+  severity: "danger" | "warn" | "info";
+  wait: string;
+  blocking: boolean;
+  amount: string;
+  page: string;
+  action: string;
+};
+
+type TodoGroup = { key: string; title: string; hint: string; items: TodoItem[]; count: number };
+
+type TodosData = {
+  as_of: string | null;
+  business_time: string;
+  total: number;
+  groups: TodoGroup[];
+  suggestions: { label: string; page: string }[];
+  /** 因为没权限而完全看不到的模块。不写出来，用户会以为那边没事。 */
+  hidden_modules: string[];
+};
+
+/** /auth/permissions：权限点字典，把 `aging:read` 翻成"库龄与处置"。 */
+type PermDict = Record<string, { code: string; name: string; description: string }[]>;
+
 type Loaded = {
   overview: Overview;
   risks: RiskRow[];
@@ -72,6 +101,8 @@ type Loaded = {
   returns: ReturnCaseRow[];
   discrepancies: DiscrepancyRow[];
   clusters: ClusterData | null;
+  todos: TodosData | null;
+  permDict: PermDict;
 };
 
 type KpiKey = "sku" | "stock" | "age90" | "trust" | "approvals" | "returns" | "risks";
@@ -240,19 +271,26 @@ export default function DeptWorkbench({
   const load = useCallback(async (): Promise<Loaded> => {
     // 只请求有权限的接口。不是为了省流量，而是"请求了却 403"会在控制台留下
     // 一堆红字，运维看到会以为是故障；干净的网络面板本身就是一种可维护性。
-    const [overview, risks, approvals, aging, returns, discrepancies, clusters] = await Promise.all([
-      api.get<Overview>("/workbench/overview"),
-      has("replenishment:read")
-        ? api.get<{ items: RiskRow[] }>("/replenishment/risks")
-        : Promise.resolve(null),
-      has("approval:read")
-        ? api.get<ApprovalRow[]>("/approvals?status=pending")
-        : Promise.resolve(null),
-      has("aging:read") ? api.get<AgingMatrix>("/aging/matrix") : Promise.resolve(null),
-      has("returns:read") ? api.get<ReturnCaseRow[]>("/returns/cases?limit=8") : Promise.resolve(null),
-      has("discrepancy:read") ? api.get<DiscrepancyRow[]>("/discrepancies?limit=6") : Promise.resolve(null),
-      has("service:read") ? api.get<ClusterData>("/returns/reasons/clusters?days=30") : Promise.resolve(null),
-    ]);
+    const [overview, risks, approvals, aging, returns, discrepancies, clusters, todos, permDict] =
+      await Promise.all([
+        api.get<Overview>("/workbench/overview"),
+        has("replenishment:read")
+          ? api.get<{ items: RiskRow[] }>("/replenishment/risks")
+          : Promise.resolve(null),
+        has("approval:read")
+          ? api.get<ApprovalRow[]>("/approvals?status=pending")
+          : Promise.resolve(null),
+        has("aging:read") ? api.get<AgingMatrix>("/aging/matrix") : Promise.resolve(null),
+        has("returns:read") ? api.get<ReturnCaseRow[]>("/returns/cases?limit=8") : Promise.resolve(null),
+        has("discrepancy:read") ? api.get<DiscrepancyRow[]>("/discrepancies?limit=6") : Promise.resolve(null),
+        has("service:read") ? api.get<ClusterData>("/returns/reasons/clusters?days=30") : Promise.resolve(null),
+        // 待办由后端逐条拼好，前端只负责渲染。放在前端拼会多请求四五个接口，
+        // 且"哪条算今天必须做"这种口径会分散到两个语言里，慢慢就不一致。
+        api.get<TodosData>("/workbench/todos"),
+        // 权限字典是全局只读字典，任何登录用户都能取——没有它，权限清单只能显示
+        // `aging:read` 这种代码，等于没写。
+        api.get<PermDict>("/auth/permissions"),
+      ]);
     return {
       overview: overview.data,
       risks: risks?.data.items || [],
@@ -261,6 +299,8 @@ export default function DeptWorkbench({
       returns: returns?.data || [],
       discrepancies: discrepancies?.data || [],
       clusters: clusters?.data || null,
+      todos: todos?.data || null,
+      permDict: permDict?.data || {},
     };
   }, [has]);
 
@@ -277,46 +317,32 @@ export default function DeptWorkbench({
     return profile?.dept as DeptInfo;
   }, [canCross, deptCode, depts, profile?.dept]);
 
-  const todos = useMemo(() => {
-    if (!data) return [];
-    const overview = data.overview;
-    return [
-      {
-        key: "stockout",
-        permission: "replenishment:read",
-        label: "断货风险",
-        count: overview.risks.filter((item) => item.level === "red").length,
-        target: "p2",
-        tone: "danger" as const,
-      },
-      {
-        key: "approval",
-        permission: "approval:read",
-        // 只有真正有审批权的人才能看到"待我审批"。采购专员能看到审批单，
-        // 但单据不是等他批的——写成"待我审批"会让他去点一个必然 403 的按钮。
-        label: has("approval:decide") ? "待我审批" : "在途审批单",
-        count: overview.pending_approvals,
-        target: "p6",
-        tone: "warn" as const,
-      },
-      {
-        key: "return",
-        permission: "returns:read",
-        label: "回仓待质检",
-        count: overview.pending_returns,
-        target: "p5",
-        tone: "warn" as const,
-      },
-      {
-        key: "discrepancy",
-        permission: "discrepancy:read",
-        label: "未结差异单",
-        count: data.discrepancies.filter((item) => item.status !== "closed").length,
-        target: "p3",
-        tone: "warn" as const,
-      },
-    ].filter((item) => has(item.permission) && item.count > 0);
-  }, [data, has]);
+  const todos = data?.todos || null;
+  const todoGroups = todos?.groups?.filter((group) => group.count > 0) || [];
+  const todoTotal = todos?.total ?? 0;
+
+  // 权限清单必须翻成中文能力名再显示。`aging:read` 这种代码对使用者等于空白——
+  // 他既不知道这能做什么，也不知道缺了哪一项该去找谁开。
+  // 注意这个 useMemo 也要在所有提前 return 之前，理由同上面的 dept。
+  const permView = useMemo(() => {
+    const dict = data?.permDict || {};
+    const owned = new Set(profile?.permissions || []);
+    const granted: { group: string; items: { code: string; name: string; description: string }[] }[] = [];
+    const denied: { group: string; items: { code: string; name: string; description: string }[] }[] = [];
+    for (const [group, items] of Object.entries(dict)) {
+      const mine = items.filter((item) => owned.has(item.code));
+      const rest = items.filter((item) => !owned.has(item.code));
+      if (mine.length) granted.push({ group, items: mine });
+      if (rest.length) denied.push({ group, items: rest });
+    }
+    return {
+      granted,
+      denied,
+      grantedCount: owned.size,
+      totalCount: Object.values(dict).reduce((sum, items) => sum + items.length, 0),
+      deniedCount: denied.reduce((sum, group) => sum + group.items.length, 0),
+    };
+  }, [data?.permDict, profile?.permissions]);
 
   if (loading) return <LoadingState tip="正在加载部门工作台…" />;
   if (error) return <ErrorState error={error} onRetry={reload} />;
@@ -324,6 +350,12 @@ export default function DeptWorkbench({
 
   const cards = kpiCards(DEPT_KPI[dept.code] || DEPT_KPI.EXEC, data.overview);
   const maxBucket = Math.max(1, ...(data.aging?.buckets || []).map((item) => item.qty));
+  // 金额按库龄桶拆开给财务看。右栏那个是件数结构，财务真正要报的是钱：
+  // 同一个"1,540 件"在 0-30 天和 90+ 天里，对资金的意义完全相反。
+  const agingAmountTotal = (data.aging?.buckets || []).reduce(
+    (sum, bucket) => sum + Number(bucket.amount || 0),
+    0,
+  );
   const viewingOther = canCross && dept.code !== profile.dept.code;
 
   return (
@@ -363,7 +395,12 @@ export default function DeptWorkbench({
             />
           ) : null}
           <span className="dept-perm-count">{profile.permissions.length}</span>
-          <Text type="secondary">项权限 · 数据截至 {data.overview.as_of?.slice(0, 10) || "—"}</Text>
+          <Text type="secondary">项权限</Text>
+          <div style={{ marginTop: 2 }}>
+            <Text type="secondary" style={{ fontSize: 11.5 }}>
+              业务日期 {data.overview.as_of?.slice(0, 10) || "—"}（演示时钟，可在「组织与系统」调整）
+            </Text>
+          </div>
         </div>
       </div>
 
@@ -377,30 +414,170 @@ export default function DeptWorkbench({
 
       <Row gutter={[12, 12]} style={{ marginTop: 12 }}>
         <Col xs={24} lg={15}>
-          {todos.length ? (
-            <Card size="small" title="需要我今天处理" className="dept-card">
-              <div className="todo-grid">
-                {todos.map((todo) => (
+          {/* 待办不是"还有几张单"。每一条都要说清：什么事、值多少钱、压了多久、
+              去哪办。只给计数的话，用户点进去之前不知道自己在处理什么。 */}
+          <Card
+            size="small"
+            className="dept-card"
+            title={
+              <Space size={8}>
+                <span>需要我今天处理</span>
+                <Tag bordered={false} color={todoTotal ? "red" : "default"}>
+                  {todoTotal} 项
+                </Tag>
+              </Space>
+            }
+            extra={
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                只统计你有权限的模块
+              </Text>
+            }
+          >
+            {todoGroups.map((group) => (
+              <div key={group.key} className="todo-block">
+                <div className="todo-block-head">
+                  <span className={`todo-block-dot todo-block-${group.key}`} />
+                  <Text strong style={{ fontSize: 13 }}>
+                    {group.title}
+                  </Text>
+                  <Tag bordered={false} style={{ marginInlineEnd: 0 }}>
+                    {group.count}
+                  </Tag>
+                  <Text type="secondary" style={{ fontSize: 11.5 }}>
+                    {group.hint}
+                  </Text>
+                </div>
+                {group.items.map((item) => (
                   <button
-                    key={todo.key}
                     type="button"
-                    className={`todo-item todo-${todo.tone}`}
-                    onClick={() => onNavigate?.(todo.target)}
+                    key={item.id}
+                    className="todo-line"
+                    onClick={() => onNavigate?.(item.page)}
                   >
-                    <span className="todo-count">{todo.count}</span>
-                    <span className="todo-label">{todo.label}</span>
+                    <span className={`todo-bar todo-bar-${item.severity}`} />
+                    <span className="todo-line-body">
+                      <span className="todo-line-title">
+                        {item.title}
+                        {item.blocking ? (
+                          <Tag color="red" bordered={false} style={{ marginInlineStart: 6 }}>
+                            阻塞下游
+                          </Tag>
+                        ) : null}
+                      </span>
+                      <span className="todo-line-reason">{item.reason}</span>
+                    </span>
+                    <span className="todo-line-side">
+                      {item.wait ? <span className="todo-line-wait">{item.wait}</span> : null}
+                      <span className="todo-line-go">{item.action} →</span>
+                    </span>
                   </button>
                 ))}
               </div>
-            </Card>
-          ) : (
-            <Card size="small" title="需要我今天处理" className="dept-card">
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description="当前没有落在你权限范围内的待办"
+            ))}
+
+            {todoTotal === 0 ? (
+              <div className="todo-empty">
+                <Text type="secondary">
+                  {todos
+                    ? "当前没有到期或阻塞中的待办。"
+                    : "待办数据没有取到，刷新页面重试。"}
+                </Text>
+                {todos?.hidden_modules.length ? (
+                  <Text type="secondary" style={{ display: "block", fontSize: 12, marginTop: 4 }}>
+                    以下模块不在你的权限范围内，它们的待办不会出现在这里：
+                    {todos.hidden_modules.join("、")}。
+                  </Text>
+                ) : null}
+                {todos?.suggestions.length ? (
+                  <div className="todo-empty-suggest">
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      可以主动做的事：
+                    </Text>
+                    {todos.suggestions.map((item) => (
+                      <Button
+                        key={item.page}
+                        size="small"
+                        type="link"
+                        style={{ paddingInline: 4 }}
+                        onClick={() => onNavigate?.(item.page)}
+                      >
+                        {item.label} →
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </Card>
+
+          {has("finance:read") && data.aging ? (
+            <Card
+              size="small"
+              title="资金占用拆解"
+              className="dept-card"
+              style={{ marginTop: 12 }}
+              extra={
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  单位 {data.aging.totals.amount.currency}
+                </Text>
+              }
+            >
+              <Table
+                size="small"
+                rowKey="key"
+                dataSource={data.aging.buckets}
+                pagination={false}
+                columns={[
+                  { title: "库龄", dataIndex: "key", width: 84 },
+                  {
+                    title: "件数",
+                    dataIndex: "qty",
+                    width: 80,
+                    align: "right",
+                    className: "money-cell",
+                    render: (value: number) => value.toLocaleString("en-US"),
+                  },
+                  {
+                    title: "占用金额",
+                    dataIndex: "amount",
+                    align: "right",
+                    className: "money-cell",
+                    render: (value: string) =>
+                      Number(value || 0).toLocaleString("en-US", { maximumFractionDigits: 0 }),
+                  },
+                  {
+                    title: "占比",
+                    dataIndex: "amount",
+                    width: 72,
+                    align: "right",
+                    className: "money-cell",
+                    render: (value: string) =>
+                      agingAmountTotal
+                        ? `${((Number(value || 0) / agingAmountTotal) * 100).toFixed(1)}%`
+                        : "—",
+                  },
+                ]}
+                summary={() => (
+                  <Table.Summary.Row>
+                    <Table.Summary.Cell index={0}>合计</Table.Summary.Cell>
+                    <Table.Summary.Cell index={1} align="right">
+                      {data.aging?.totals.on_hand_qty.toLocaleString("en-US")}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={2} align="right">
+                      {agingAmountTotal.toLocaleString("en-US", { maximumFractionDigits: 0 })}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={3} align="right">
+                      100%
+                    </Table.Summary.Cell>
+                  </Table.Summary.Row>
+                )}
               />
+              <Text type="secondary" style={{ display: "block", fontSize: 11.5, marginTop: 6 }}>
+                占用金额按批次单位成本累加，不等于采购金额：运费与关税不在批次成本里。
+                90 天以上这一档，除了资金还额外产生仓储与清货折价。
+              </Text>
             </Card>
-          )}
+          ) : null}
 
           {has("replenishment:read") || has("discrepancy:read") ? (
             <Card
@@ -496,23 +673,72 @@ export default function DeptWorkbench({
 
           <Card
             size="small"
-            title="我的权限边界"
+            title="我能做什么"
             className="dept-card"
             style={{ marginTop: 12 }}
-            extra={<Tag bordered={false}>{profile.role.code}</Tag>}
+            extra={
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {permView.grantedCount} / {permView.totalCount} 项
+              </Text>
+            }
           >
             <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
-              {profile.role.description}
+              {profile.role.name}·{dept.name}
+              {canCross ? "·可跨部门查看" : "·仅本部门数据"}。以下是这个角色被授予的能力，
+              没有列出的就是做不了——不是按钮藏起来了，是接口会拒绝。
             </Paragraph>
-            <div className="perm-chips">
-              {profile.permissions.map((permission) => (
-                <span key={permission} className="perm-chip">
-                  {permission}
-                </span>
-              ))}
-            </div>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              本部门之外的数据与操作不在你的权限范围内；越权调用会返回 403 并记入登录与操作审计。
+
+            {permView.granted.map((group) => (
+              <div key={group.group} className="perm-group">
+                <div className="perm-group-title">{group.group}</div>
+                {group.items.map((item) => (
+                  <div key={item.code} className="perm-item">
+                    <span className="perm-item-name">{item.name}</span>
+                    <span className="perm-item-desc">{item.description}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+
+            {permView.deniedCount ? (
+              <Collapse
+                ghost
+                size="small"
+                style={{ marginTop: 6 }}
+                items={[
+                  {
+                    key: "denied",
+                    label: (
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        另外 {permView.deniedCount} 项能力不在你的范围（点开看缺什么）
+                      </Text>
+                    ),
+                    children: (
+                      <div>
+                        {permView.denied.map((group) => (
+                          <div key={group.group} className="perm-group perm-group-denied">
+                            <div className="perm-group-title">{group.group}</div>
+                            <div className="perm-denied-list">
+                              {group.items.map((item) => (
+                                <span key={item.code} className="perm-denied-chip" title={item.description}>
+                                  {item.name}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                        <Text type="secondary" style={{ fontSize: 11.5 }}>
+                          需要其中某项能力，请联系系统管理员调整角色；调岗或临时授权都会记入审计。
+                        </Text>
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            ) : null}
+
+            <Text type="secondary" style={{ display: "block", fontSize: 11.5, marginTop: 8 }}>
+              越权调用会返回 403，并记入登录与操作审计。
             </Text>
           </Card>
 

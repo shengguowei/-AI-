@@ -705,8 +705,15 @@ function AppShell() {
             <div className="sider-foot-line sider-foot-muted">
               {health ? (
                 <Space size={6} wrap>
-                  <Tag bordered={false} color="blue">
-                    快照 {health.snapshot_version || "—"}
+                  {/* 版本号是 26 位的时间戳串，200px 的侧栏放不下，会换行把下面几行顶到重叠。
+                      这里只留尾部编号，完整值放 title，需要核对时悬停即可。 */}
+                  <Tag
+                    bordered={false}
+                    color="blue"
+                    title={`快照 ${health.snapshot_version || "—"}`}
+                    style={{ marginInlineEnd: 0 }}
+                  >
+                    快照 …{(health.snapshot_version || "").slice(-4) || "—"}
                   </Tag>
                   <Badge
                     status={health.llm_mode === "live" ? "success" : "warning"}

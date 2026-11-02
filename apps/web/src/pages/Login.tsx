@@ -84,7 +84,13 @@ export default function Login() {
     setError(null);
     try {
       const profile = await login(account, password, selected || undefined);
-      message.success(`欢迎，${profile.display_name} · ${profile.dept.name}`);
+      // 提示默认贴在视口顶端，正好压住一级模块导航——登录后第一眼看到的是被挡住的菜单。
+      // 下移到顶栏之下，并缩短停留时间：欢迎语不该比页面本身更抢眼。
+      message.success({
+        content: `欢迎，${profile.display_name} · ${profile.dept.name}`,
+        duration: 2,
+        style: { marginTop: 56 },
+      });
     } catch (caught) {
       const detail = caught as { message?: string };
       // 后端对「账号不存在」与「口令错误」统一返回同一句话，这里直接透传；

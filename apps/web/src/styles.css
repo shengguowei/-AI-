@@ -1109,6 +1109,11 @@ label.perm-item {
   font-size: 11.5px;
   color: rgba(255, 255, 255, 0.72);
   line-height: 1.7;
+  /* 侧栏只有 200px，部门名 + 角色名 + 快照版本任意一项变长都会换行，
+     把下面几行顶出容器、贴着裁切边显示成"叠字"。这里统一单行省略。 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sider-foot-muted {
@@ -1644,4 +1649,196 @@ label.perm-item {
   color: #8c8c8c;
   font-size: 12px;
   padding-inline: 4px;
+}
+
+/* ---------------- 待办清单（逐条） ----------------
+   原来是四个大数字的网格（断货 2 / 待审批 4 ……）。计数只说明"有事"，
+   不说明"什么事"，用户点进去之前不知道自己要去处理哪一张单。
+   改成逐条：左边一道严重度色条，中间事由 + 金额/原因，右边停留时长 + 去哪办。 */
+
+.todo-block {
+  margin-bottom: 10px;
+}
+
+.todo-block:last-child {
+  margin-bottom: 0;
+}
+
+.todo-block-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 6px;
+}
+
+.todo-block-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.todo-block-must_today {
+  background: #cf1322;
+}
+
+.todo-block-this_week {
+  background: #d46b08;
+}
+
+.todo-block-watch {
+  background: #1f5fbf;
+}
+
+.todo-line {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #eef0f4;
+  background: #fff;
+  margin-bottom: 6px;
+  font: inherit;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.todo-line:hover {
+  border-color: #c7dbfe;
+  background: #f7faff;
+}
+
+.todo-bar {
+  width: 3px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.todo-bar-danger {
+  background: #cf1322;
+}
+
+.todo-bar-warn {
+  background: #d46b08;
+}
+
+.todo-bar-info {
+  background: #1f5fbf;
+}
+
+.todo-line-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.todo-line-title {
+  font-size: 13px;
+  color: #1f1f1f;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  line-height: 1.5;
+}
+
+.todo-line-reason {
+  font-size: 11.5px;
+  color: #6b7a8d;
+  line-height: 1.55;
+}
+
+.todo-line-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  flex: none;
+}
+
+.todo-line-wait {
+  font-size: 11px;
+  color: #8c8c8c;
+  white-space: nowrap;
+}
+
+.todo-line-go {
+  font-size: 12px;
+  color: #1f5fbf;
+  white-space: nowrap;
+}
+
+.todo-empty {
+  padding: 4px 2px 2px;
+}
+
+.todo-empty-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin-top: 6px;
+}
+
+/* ---------------- 权限清单（人话版） ----------------
+   `aging:read` 对使用者等于空白：既不知道能做什么，也不知道缺哪项该找谁。 */
+
+.perm-group {
+  margin-bottom: 8px;
+}
+
+.perm-group-title {
+  font-size: 11px;
+  color: #8c8c8c;
+  letter-spacing: 0.3px;
+  margin-bottom: 3px;
+}
+
+.perm-item {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 2px 0;
+  line-height: 1.5;
+}
+
+.perm-item-name {
+  font-size: 12.5px;
+  color: #1f1f1f;
+  flex: none;
+  min-width: 92px;
+}
+
+.perm-item-desc {
+  font-size: 11.5px;
+  color: #6b7a8d;
+}
+
+.perm-denied-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.perm-denied-chip {
+  font-size: 11px;
+  color: #8c8c8c;
+  background: #f4f6fa;
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.perm-group-denied .perm-group-title {
+  color: #b0b7c3;
+}
+
+/* 金额拆解表：数字列右对齐，千分位不靠猜 */
+.money-cell {
+  font-variant-numeric: tabular-nums;
 }
