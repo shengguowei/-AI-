@@ -32,6 +32,8 @@ from core.db.models import (
     IdempotencyKey,
     InboundOrder,
     InboundOrderLine,
+    InboundQcCase,
+    InboundQcCheck,
     InventoryLedger,
     InventorySnapshot,
     InventorySnapshotLine,
@@ -89,6 +91,9 @@ WIPE_ORDER = [
     InventorySnapshot,
     InventoryLedger,
     EventInbox,
+    # 卡点记录与异常单引用 inbound_order_line：必须先清，否则成为指向已删行的孤儿
+    InboundQcCase,
+    InboundQcCheck,
     InboundOrderLine,
     InboundOrder,
     BatchSegment,

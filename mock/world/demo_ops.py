@@ -12,6 +12,7 @@ ActionRequest + Approval 行：金额、风险等级、快照版本、审批单�
 
 from __future__ import annotations
 
+from decimal import Decimal
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -187,3 +188,208 @@ def seed_promotions(session, clock) -> dict[str, int]:
         created += 1
     session.flush()
     return {"promotions": created}
+
+
+def seed_inbound_qc(session, clock, limit: int = 4) -> dict[str, int]:
+    """入库质检的演示基线：四种状态各一条，且全部走真实 service 产生。
+
+    为什么不用手写状态：手写出来的演示数据只能证明"页面能渲染这种状态"，
+    证明不了"这种状态是接口走得通的"。答辩时最容易被问的一句话是
+    "你点一下试试"——点不动就全盘皆输。
+
+    四种状态：
+    - 发货前质检中（两关已过，卡在包装合规）
+    - 返工中（标签不可扫）
+    - 调查中（到仓内物与 FNSKU 不一致）
+    - 待上架（八关全过，留给人现场点"转可售"）
+
+    存量行单独处理：它们在建库时就已经在途/已收货，用"推定通过"补记录并写明
+    依据，而不是假装它们是被卡点放行的。
+    """
+    from core.db.models import InboundOrder, InboundOrderLine, InboundQcCheck, Supplier
+    from core.ids import ulid
+    from core.qc import gates as G
+    from core.qc import service as qc
+
+    now = clock.now()
+    actor = "system:seed"
+    created: dict[str, int] = {"orders": 0, "checks": 0, "cases": 0, "legacy": 0}
+
+    def mark_legacy_passes(line: InboundOrderLine, codes: tuple[str, ...], note: str) -> None:
+        for code in codes:
+            gate = G.GATE_BY_CODE[code]
+            session.add(
+                InboundQcCheck(
+                    id=ulid(),
+                    line_id=line.id,
+                    inbound_order_id=line.inbound_order_id,
+                    sku=line.sku,
+                    phase=gate.phase,
+                    gate_code=gate.code,
+                    seq_no=gate.seq,
+                    cycle_no=line.qc_cycle,
+                    attempt_no=1,
+                    result=G.RESULT_PASS,
+                    evidence={"seeded": True, "basis": note},
+                    note=note,
+                    checked_by=actor,
+                    checked_at=now,
+                    created_at=now,
+                )
+            )
+            created["checks"] += 1
+
+    # —— 1. 存量行：状态按事实推定，不留"在途却未质检"的假象 ——
+    legacy = session.execute(select(InboundOrderLine)).scalars().all()
+    pre_ship_codes = tuple(gate.code for gate in G.gates_of(G.PHASE_PRE_SHIP))
+    all_codes = tuple(gate.code for gate in G.GATES)
+    for line in legacy:
+        if line.qc_state not in (None, "pre_ship_qc"):
+            continue
+        received = int(line.qty_received or 0)
+        if received > 0 or line.status == "received":
+            line.qc_state = G.STATE_SELLABLE
+            mark_legacy_passes(
+                line, all_codes, "历史批次：记录早于卡点上线，按已收货且已入账推定八关通过"
+            )
+        elif line.status in ("in_transit", "shipped") or int(line.qty_shipped or 0) > 0:
+            line.qc_state = G.STATE_IN_TRANSIT
+            mark_legacy_passes(
+                line, pre_ship_codes, "历史批次：记录早于卡点上线，按已发货推定发货前四关通过"
+            )
+        created["legacy"] += 1
+    session.flush()
+
+    # —— 2. 新建四张演示单 ——
+    supplier = session.execute(select(Supplier).limit(1)).scalar_one_or_none()
+    skus = [
+        row[0]
+        for row in session.execute(select(Batch.sku).distinct().order_by(Batch.sku)).all()
+    ]
+    if supplier is None or len(skus) < 3:
+        return created
+
+    def make_order(po_no: str, sku: str, qty: int, warehouse_code: str, line_status: str) -> InboundOrderLine:
+        existing = session.execute(
+            select(InboundOrder).where(InboundOrder.po_no == po_no)
+        ).scalars().first()
+        if existing is not None:
+            line = session.execute(
+                select(InboundOrderLine).where(InboundOrderLine.inbound_order_id == existing.id)
+            ).scalars().first()
+            return line
+        order = InboundOrder(
+            id=ulid(),
+            po_no=po_no,
+            supplier_id=supplier.id,
+            warehouse_code=warehouse_code,
+            status="open",
+            currency=supplier.currency or "USD",
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(order)
+        session.flush()
+        line = InboundOrderLine(
+            id=ulid(),
+            inbound_order_id=order.id,
+            sku=sku,
+            qty_ordered=qty,
+            qty_shipped=qty,
+            qty_received=0,
+            unit_cost=Decimal("24.00"),
+            expected_arrival_date=now.date(),
+            expected_sellable_date=now.date(),
+            mode="sea",
+            status=line_status,
+            qc_state=G.STATE_PRE_SHIP_QC,
+            qc_cycle=1,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(line)
+        session.flush()
+        created["orders"] += 1
+        return line
+
+    def qc_step(line: InboundOrderLine, gate_code: str, result: str = G.RESULT_PASS, **kwargs) -> None:
+        out = qc.check_gate(
+            session,
+            line,
+            gate_code=gate_code,
+            result=result,
+            note=kwargs.pop("note", None),
+            evidence=kwargs.pop("evidence", {"seeded": True}),
+            actor=actor,
+            now=now,
+            **kwargs,
+        )
+        if out.get("case"):
+            created["cases"] += 1
+
+    # A. 发货前质检中：前两关已过，卡在包装合规
+    line_a = make_order("PO-2026-1101", skus[0], 600, "WH-A", "draft")
+    if line_a.qc_cycle == 1 and line_a.qc_state == G.STATE_PRE_SHIP_QC:
+        qc_step(line_a, "eligibility", note="抽检 20 件，全新未开封，品类具备 FBA 权限")
+        qc_step(line_a, "label", evidence={"sample_size": 20, "scan_pass": 20}, note="FNSKU 覆盖 UPC，20/20 可扫")
+
+    # B. 标签不可扫 → 返工中
+    line_b = make_order("PO-2026-1102", skus[1], 400, "WH-A", "draft")
+    if line_b.qc_state == G.STATE_PRE_SHIP_QC:
+        qc_step(line_b, "eligibility", note="全新未开封")
+        if line_b.qc_state == G.STATE_PRE_SHIP_QC:
+            qc_step(
+                line_b,
+                "label",
+                result=G.RESULT_FAIL,
+                reason_code="label_unscannable",
+                detail="3 箱共 120 件的 FNSKU 覆膜起泡，扫码枪连续 5 次识别失败",
+                note="已通知工厂重贴标",
+            )
+
+    # C. 到仓内物不一致 → 调查中
+    line_c = make_order("PO-2026-1103", skus[2], 300, "WH-A", "in_transit")
+    if line_c.qc_state == G.STATE_PRE_SHIP_QC:
+        for code in pre_ship_codes:
+            qc_step(line_c, code)
+    if line_c.qc_state == G.STATE_READY_TO_SHIP:
+        qc.mark_shipped(session, line_c, actor=actor, now=now)
+    if line_c.qc_state == G.STATE_IN_TRANSIT:
+        qc.mark_received(session, line_c, actor=actor, now=now)
+    if line_c.qc_state == G.STATE_RECEIVING_QC:
+        qc_step(line_c, "receive_scan", evidence={"boxes": 12, "units_scanned": 300}, note="12 箱全部扫过，数量一致")
+        if line_c.qc_state == G.STATE_RECEIVING_QC:
+            qc_step(line_c, "carton_condition", note="12 箱外观完好，无水渍与变形")
+        if line_c.qc_state == G.STATE_RECEIVING_QC:
+            qc_step(
+                line_c,
+                "inner_consistency",
+                result=G.RESULT_FAIL,
+                reason_code="inner_mismatch",
+                detail="抽检 15 件中有 2 件为同系列另一 SKU，疑似工厂混装",
+                evidence={"sample_size": 15, "mismatch_qty": 2},
+                note="已拍照取证，货件置为 Closed 待调查",
+            )
+
+    # D. 八关全过 → 待上架（留给人现场点"转可售"）
+    line_d = make_order("PO-2026-1104", skus[0] if len(skus) < 4 else skus[3], 500, "WH-A", "in_transit")
+    if line_d.qc_state == G.STATE_PRE_SHIP_QC:
+        for code in pre_ship_codes:
+            qc_step(line_d, code)
+    if line_d.qc_state == G.STATE_READY_TO_SHIP:
+        qc.mark_shipped(session, line_d, actor=actor, now=now)
+    if line_d.qc_state == G.STATE_IN_TRANSIT:
+        qc.mark_received(session, line_d, actor=actor, now=now)
+    for code in ("receive_scan", "carton_condition", "inner_consistency"):
+        if line_d.qc_state == G.STATE_RECEIVING_QC:
+            qc_step(line_d, code)
+    if line_d.qc_state == G.STATE_RECEIVING_QC:
+        qc_step(
+            line_d,
+            "compliance",
+            evidence={"sample_size": 15, "shelf_life_months": 18},
+            note="抽检 15 件全部合格，保质期 18 个月",
+        )
+
+    session.flush()
+    return created

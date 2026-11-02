@@ -71,6 +71,9 @@ def list_cases(
                 "diff_amount": {"amount": f"{row.diff_amount:.4f}", "currency": row.currency},
                 "duration_days": row.duration_days,
                 "status": row.status,
+                # 来源要露出来：`inbound_qc` 表示这张单是入库卡点"数量不符"开出来的，
+                # 页面据此把入口指回入库质检，而不是让用户去盘点记录里找。
+                "source": row.source,
                 "trust_score": float(row.trust_score) if row.trust_score is not None else None,
                 "detected_at": row.detected_at.isoformat(),
                 "run_id": row.run_id,

@@ -273,6 +273,77 @@ class InboundOrderLine(Base):
     expected_sellable_date: Mapped[date | None] = mapped_column(Date)
     mode: Mapped[str] = mapped_column(String(16), default="sea")
     status: Mapped[str] = mapped_column(String(16), default="open")
+    # 入库质检卡点状态机（见 core/qc/gates.py）。
+    # 之所以挂在「入库行」而不是「批次」：发货前那四关发生时批次还不存在
+    # （货还在工厂），挂批次等于要求先有结果再有过程。
+    qc_state: Mapped[str] = mapped_column(String(24), default="pre_ship_qc")
+    # 第几轮质检。拒收转运返工后货件要重建，之前那一轮的检查结论不能继续算数
+    # （标签/包装可能已经换了），所以整轮作废、从第 1 关重新来。
+    # 用轮次而不是删旧记录：删了就查不出"上一轮到底哪一关没过"。
+    qc_cycle: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class InboundQcCheck(Base):
+    """一个卡点的一次检查记录。
+
+    保留 `attempt_no` 而不是覆盖写：返工后重检必须能和第一次的结论并存，
+    否则事后无法回答"这张标是谁判不合格、返工后是谁放行的"。
+    同一行同一卡点同一轮唯一，防止双击重复提交产生两条互相矛盾的结论。
+    """
+
+    __tablename__ = "inbound_qc_check"
+    __table_args__ = (
+        UniqueConstraint("line_id", "gate_code", "cycle_no", "attempt_no", name="uk_qc_check_line_gate_cycle_attempt"),
+        Index("ix_qc_check_line", "line_id"),
+    )
+    id: Mapped[str] = _id()
+    line_id: Mapped[str] = mapped_column(String(32), ForeignKey("inbound_order_line.id"))
+    inbound_order_id: Mapped[str] = mapped_column(String(32))
+    sku: Mapped[str] = mapped_column(String(64))
+    phase: Mapped[str] = mapped_column(String(16))  # pre_ship / receiving
+    gate_code: Mapped[str] = mapped_column(String(32))
+    seq_no: Mapped[int] = mapped_column(Integer, default=0)
+    cycle_no: Mapped[int] = mapped_column(Integer, default=1)
+    attempt_no: Mapped[int] = mapped_column(Integer, default=1)
+    result: Mapped[str] = mapped_column(String(8), default="pending")  # pass / fail / na
+    evidence: Mapped[Any] = mapped_column(JSONType, default=dict)
+    note: Mapped[str | None] = mapped_column(Text)
+    checked_by: Mapped[str] = mapped_column(String(48))
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class InboundQcCase(Base):
+    """卡点异常单：不合格之后必须有一条可追踪的处置线。
+
+    三条回流路径不是三种标签，而是三种不同的下一步：
+    - rework：自家能修（重贴标/换箱/补包装），修完回到同一卡点重检；
+    - investigation：自家修不了，要找平台/承运商（STN、EPOD、货件调查）；
+    - rejection：货进不去（拒收/严重破损），只能转运海外仓返工后重建货件。
+    """
+
+    __tablename__ = "inbound_qc_case"
+    __table_args__ = (Index("ix_qc_case_status", "status", "opened_at"),)
+    id: Mapped[str] = _id()
+    case_no: Mapped[str] = mapped_column(String(48), unique=True)
+    line_id: Mapped[str] = mapped_column(String(32), ForeignKey("inbound_order_line.id"))
+    sku: Mapped[str] = mapped_column(String(64))
+    phase: Mapped[str] = mapped_column(String(16))
+    gate_code: Mapped[str] = mapped_column(String(32))
+    route: Mapped[str] = mapped_column(String(16))  # rework / investigation / rejection
+    reason_code: Mapped[str] = mapped_column(String(32))
+    detail: Mapped[str] = mapped_column(Text)
+    # 返工/调查完成后回到哪个卡点重检。默认就是出错的那个卡点。
+    reopen_gate: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16), default="open")  # open / resolved
+    resolution: Mapped[str | None] = mapped_column(Text)
+    evidence: Mapped[Any] = mapped_column(JSONType, default=dict)
+    opened_by: Mapped[str] = mapped_column(String(48))
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    closed_by: Mapped[str | None] = mapped_column(String(48))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

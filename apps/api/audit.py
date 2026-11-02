@@ -42,6 +42,14 @@ DECISIONS: dict[str, str] = {
     # 超时退回不是人点的，但必须留痕：采购单从"待审批"回到"草稿"这件事，
     # 事后一定会有人问"谁撤的单"。decision_by 记为 system:timeout。
     "approval_expired": "审批超时退回",
+    # 入库质检：八道卡点每一道都要有人签字，签字本身是审计事件。
+    # 不合格不单开一个 decision——它是同一次检查的结论，记在 evidence.result 里，
+    # 否则审计页会把"检了一次且不合格"拆成两条，看不出是同一个动作。
+    "inbound_qc_checked": "入库卡点检查",
+    "inbound_shipped": "建货件/预约送仓",
+    "inbound_received": "到仓签收",
+    "inbound_released": "转可售上架",
+    "inbound_qc_case_resolved": "卡点异常关闭",
 }
 
 

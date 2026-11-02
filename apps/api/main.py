@@ -32,6 +32,7 @@ from apps.api.routers import (
     discrepancy,
     events,
     finance,
+    inbound_qc,
     inventory,
     logistics,
     meta,
@@ -336,6 +337,7 @@ def create_app() -> FastAPI:
         operations.router,
         service.router,
         finance.router,
+        inbound_qc.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

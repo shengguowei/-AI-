@@ -50,6 +50,14 @@ COLUMN_PATCHES: list[tuple[str, str, list[tuple[str, str, str]]]] = [
             ("task_ticket", "priority", "VARCHAR(8)"),
         ],
     ),
+    (
+        "2026.11.02-inbound-qc",
+        "入库质检卡点：inbound_order_line 增加 qc_state / qc_cycle（八道卡点的当前状态与轮次）",
+        [
+            ("inbound_order_line", "qc_state", "VARCHAR(24)"),
+            ("inbound_order_line", "qc_cycle", "INTEGER"),
+        ],
+    ),
 ]
 
 
@@ -135,10 +143,14 @@ def apply_migrations(engine: Engine, session: Session) -> dict[str, Any]:
     if backfilled_priority:
         log.warning("回填工单优先级 %s 行", backfilled_priority)
 
+    backfilled_qc = _backfill_inbound_qc_state(session)
+    if backfilled_qc:
+        log.warning("回填入库行质检状态 %s 行", backfilled_qc)
+
     return {
         "applied": added,
         "skipped": skipped,
-        "backfilled": backfilled + backfilled_priority,
+        "backfilled": backfilled + backfilled_priority + backfilled_qc,
         "indexes": created_indexes,
     }
 
@@ -154,6 +166,35 @@ def _ensure_indexes(session: Session) -> list[str]:
         except Exception:  # noqa: BLE001 - 表还不存在/方言不支持时跳过
             session.rollback()
     return created
+
+
+def _backfill_inbound_qc_state(session: Session) -> int:
+    """老库补列后回填：存量入库行一律视为「已可售」。
+
+    这是刻意的保守选择：历史行没有卡点记录，若默认成 `pre_ship_qc`，
+    系统一启动全部在库库存都会被判成"未过质检"，库存金额与可售量瞬间归零，
+    比"少拦一道"严重得多。卡点只对新入库行生效——规则从今天起算，不追溯。
+    """
+    try:
+        result = session.execute(
+            text(
+                "UPDATE inbound_order_line SET qc_state = 'sellable' WHERE qc_state IS NULL"
+            )
+        )
+        session.commit()
+        total = int(result.rowcount or 0)
+    except Exception:  # noqa: BLE001 - 表/列还不存在时跳过
+        session.rollback()
+        total = 0
+    try:
+        result = session.execute(
+            text("UPDATE inbound_order_line SET qc_cycle = 1 WHERE qc_cycle IS NULL")
+        )
+        session.commit()
+        total += int(result.rowcount or 0)
+    except Exception:  # noqa: BLE001
+        session.rollback()
+    return total
 
 
 def _backfill_ticket_priority(session: Session) -> int:

@@ -84,6 +84,7 @@ def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
             **demo_ops.seed_pending_approvals(ctx.session, ctx.clock),
             **demo_ops.seed_service_tickets(ctx.session, ctx.clock),
             **demo_ops.seed_promotions(ctx.session, ctx.clock),
+            **demo_ops.seed_inbound_qc(ctx.session, ctx.clock),
         }
     return respond(ctx, result)
 

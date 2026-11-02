@@ -121,6 +121,8 @@ PERMISSIONS: list[dict[str, Any]] = [
     {"code": "returns:read", "name": "退货分级", "group": "仓储", "description": "查看退货单与质检结论", "sort": 170},
     {"code": "returns:run", "name": "运行退货定级", "group": "仓储", "description": "触发退货分级 Agent", "sort": 180},
     {"code": "returns:grade", "name": "确认退货状态", "group": "仓储", "description": "把分级结论写回可售/冻结/残次", "sort": 190},
+    {"code": "inbound:read", "name": "入库质检", "group": "仓储", "description": "查看入库行八道卡点进度与卡点异常", "sort": 195},
+    {"code": "inbound:qc", "name": "执行入库卡点", "group": "仓储", "description": "逐关检查、判不合格、关闭异常单、转可售", "sort": 196},
     # —— 审批与审计 ——
     {"code": "approval:read", "name": "查看审批", "group": "审批", "description": "查看待办与历史审批单", "sort": 200},
     {"code": "approval:decide", "name": "审批与驳回", "group": "审批", "description": "对审批单做出通过或驳回决定", "sort": 210},
@@ -199,6 +201,7 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "finance:read",
             "logistics:read",
             "observability:read",
+            "inbound:read",
         ],
     },
     {
@@ -223,6 +226,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "approval:decide",
             "audit:read",
             "logistics:read",
+            "inbound:read",
+            "inbound:qc",
         ],
     },
     {
@@ -241,6 +246,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "returns:read",
             "returns:run",
             "approval:read",
+            "inbound:read",
+            "inbound:qc",
         ],
     },
     {
@@ -363,6 +370,7 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "purchase:read",
             "logistics:read",
             "logistics:track",
+            "inbound:read",
         ],
     },
 ]
