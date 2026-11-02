@@ -15,6 +15,21 @@
 
 from __future__ import annotations
 
+import pytest
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _demo_baseline(client):
+    """这组用例要的是**完整演示基线**（含 4 张待审批单）。
+
+    之前它们不重置、靠"上一个测试文件留下的状态"跑，一旦前面有人用单数据集
+    重置（/mock/reset 默认只装数据集、不补待审批等业务单），这里就变成空列表，
+    失败信息还指向完全无关的断言。基线必须由用例自己声明，不能靠运气。
+    """
+    response = client.post("/api/v1/mock/reset", json={"dataset": "all"})
+    assert response.status_code == 200, response.text
+    return response.json()["data"]
+
 
 def _todos(client) -> dict:
     response = client.get("/api/v1/workbench/todos")

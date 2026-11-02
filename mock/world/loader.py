@@ -22,6 +22,7 @@ from core.db.models import (
     AgentRun,
     AiEvalCaseResult,
     AiEvalRun,
+    AiOutcome,
     AlertEvent,
     Approval,
     ApprovalStep,
@@ -88,10 +89,11 @@ WIPE_ORDER = [
     AlertEvent,
     MetricPoint,
     EvidenceItem,
-    # 评测记录引用 run 与快照版本，重置数据集后旧评测报告指向不存在的快照，
-    # 留着会让"上次跑得怎么样"变成不可解释的历史。
+    # 评测与效果回流记录都引用 run 与快照版本，重置数据集后旧报告指向不存在的
+    # 快照与运行，留着会让"上次跑得怎么样 / 建议有没有用"变成不可解释的历史。
     AiEvalCaseResult,
     AiEvalRun,
+    AiOutcome,
     ToolCall,
     ActionLog,
     ActionRequest,

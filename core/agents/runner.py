@@ -6,7 +6,7 @@ Runner 不直接碰数据库模型以外的业务逻辑，保证四个 Agent 走
 from __future__ import annotations
 
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -22,12 +22,20 @@ from core.config import Settings
 from core.db.models import ActionLog, AgentRun, EvidenceItem
 from core.db.sequence import format_code, next_value
 from core.domain import snapshot as snapshot_service
-from core.errors import ApiError, ToolPermissionError, agent_disabled, internal, not_found
+from core.errors import ApiError, ToolPermissionError, agent_disabled, duplicate, internal, not_found
 from core.ids import ulid
 from core.obs.alerts import raise_alert
 from core.obs.metrics import record_metric
 from core.obs.tracer import record_span
 from core.tools.spec import ToolContext, ToolExecutor
+
+# 幂等键的有效期：过了这个窗口就当新任务。
+# 太短挡不住"用户连点两下"，太长会让"确实想重跑一次"变成做不到。
+IDEMPOTENCY_TTL_HOURS = 24
+
+# 默认超时预算（毫秒）。PDF 里那条"任务不能可靠重试/状态在内存重启丢失"，
+# 落到同步执行上能做的第一件事就是：超没超必须有据可查。
+DEFAULT_RUN_TIMEOUT_MS = 60_000
 
 
 class AgentRunner:
@@ -35,6 +43,12 @@ class AgentRunner:
         self.session = session
         self.clock = clock
         self.settings = settings
+
+    # 终态：进了这些状态就不需要再动，也不会被回收
+    TERMINAL = ("succeeded", "degraded", "failed", "cancelled", "timeout")
+    # 可重试：失败、超时、被取消——三种都是"这件事没做成"，而不是"做成了但结果不好"。
+    # degraded 不在此列：它是做成了、只是降级，再跑一次大概率还是降级（模型没配好）。
+    RETRYABLE = ("failed", "timeout", "cancelled")
 
     def run(
         self,
@@ -46,6 +60,11 @@ class AgentRunner:
         options: dict[str, Any] | None = None,
         trace_id: str | None = None,
         parent_span_id: str | None = None,
+        idempotency_key: str | None = None,
+        attempt_no: int = 1,
+        max_attempts: int = 3,
+        timeout_ms: int | None = None,
+        retry_of: str | None = None,
     ) -> dict[str, Any]:
         options = options or {}
         meta = get_agent_meta(agent_name)
@@ -53,6 +72,13 @@ class AgentRunner:
             raise not_found("Agent", agent_name)
         if not meta.enabled:
             raise agent_disabled(agent_name)
+
+        # 幂等：同一把 key 重复提交不该再花一次模型钱。
+        # 最典型的场景是事件重投——同一条盘点完成事件被推两次，
+        # 没有幂等就是两笔模型账单和两条互相矛盾的结论。
+        replay = self._replay_if_exists(idempotency_key, meta.name)
+        if replay is not None:
+            return replay
 
         snapshot = snapshot_service.ensure_snapshot(self.session, self.clock)
         run_id = ulid()
@@ -81,6 +107,12 @@ class AgentRunner:
             tokens_out=0,
             cost_usd=0,
             created_at=datetime.now(UTC),
+            idempotency_key=idempotency_key,
+            attempt_no=max(int(attempt_no), 1),
+            max_attempts=max(int(max_attempts), 1),
+            timeout_ms=int(timeout_ms) if timeout_ms else None,
+            cancel_requested=False,
+            retry_of=retry_of,
         )
         self.session.add(record)
         self.session.flush()
@@ -127,9 +159,17 @@ class AgentRunner:
 
         usage = getattr(agent, "usage", {}) or {}
         provenance = self._provenance(agent, meta, usage)
-        record.status = "degraded" if output.degraded else "succeeded"
+        duration_ms = max(int((time.perf_counter() - started_perf) * 1000), 0)
+        record.duration_ms = duration_ms
+        # 超时不改写结论，但状态必须是 timeout：SLA 违约要能被筛出来，
+        # 混在 succeeded 里只会让"全都成功了"看起来很漂亮。
+        timed_out = record.timeout_ms is not None and duration_ms > record.timeout_ms
+        if timed_out:
+            record.status = "timeout"
+            record.error_code = "WH-504-RUN_TIMEOUT"
+        else:
+            record.status = "degraded" if output.degraded else "succeeded"
         record.degraded = output.degraded
-        record.duration_ms = max(int((time.perf_counter() - started_perf) * 1000), 0)
         record.tokens_in = int(usage.get("tokens_in", 0))
         record.tokens_out = int(usage.get("tokens_out", 0))
         record.prompt_version = provenance["prompt_version"]
@@ -148,16 +188,33 @@ class AgentRunner:
         self._close_span(
             run_span,
             duration_ms=record.duration_ms,
-            status="degraded" if output.degraded else "ok",
+            status="timeout" if timed_out else ("degraded" if output.degraded else "ok"),
+            error_code="WH-504-RUN_TIMEOUT" if timed_out else None,
             attributes={
                 "evidence": len(output.evidence),
                 "actions": len(output.actions),
                 "tools": len(executor.calls),
                 "degraded": output.degraded,
+                "timed_out": timed_out,
             },
         )
         self._record_success_metrics(meta.name, record.duration_ms, output.degraded, run_id)
         self._record_llm_metrics(meta.name, provenance)
+        if timed_out:
+            raise_alert(
+                self.session,
+                code="RUN_TIMEOUT",
+                detail=f"{meta.name} 运行耗时 {record.duration_ms} ms，超过预算 {record.timeout_ms} ms（提示词 {record.prompt_version}）",
+                ref_type="run",
+                ref_id=run_id,
+                dedup_key=f"RUN_TIMEOUT:{meta.name}",
+            )
+            record_metric(
+                self.session,
+                name="run.count",
+                labels={"agent": meta.name, "status": "timeout"},
+                ok=False,
+            )
 
         return {
             "run_id": run_id,
@@ -181,7 +238,95 @@ class AgentRunner:
                 "cost_source": provenance["cost"]["cost_source"],
                 "attempts": provenance["attempts"],
             },
+            # 任务可靠性回执：调用方要能看出"这是第几次"和"有没有超时"
+            "reliability": {
+                "attempt_no": record.attempt_no,
+                "max_attempts": record.max_attempts,
+                "retry_of": record.retry_of,
+                "idempotency_key": record.idempotency_key,
+                "timeout_ms": record.timeout_ms,
+                "timed_out": timed_out,
+                "retryable": record.status in self.RETRYABLE,
+            },
         }
+
+    def _replay_if_exists(self, key: str | None, agent_name: str) -> dict[str, Any] | None:
+        """同一把幂等键已经跑过，就直接把上次结果还给调用方。
+
+        只回放"终态"：上次还在跑就回放，等于把半截结论当成结论发出去。
+        还在跑的情况抛 409——让调用方等或者换一把 key，而不是我们替它猜。
+        """
+        if not key:
+            return None
+        window_start = datetime.now(UTC) - timedelta(hours=IDEMPOTENCY_TTL_HOURS)
+        row = self.session.execute(
+            select(AgentRun)
+            .where(
+                AgentRun.idempotency_key == key,
+                AgentRun.agent == agent_name,
+                AgentRun.created_at >= window_start,
+            )
+            .order_by(AgentRun.created_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        if row.status not in self.TERMINAL:
+            raise duplicate(
+                f"幂等键 {key} 对应的上一次运行（{row.run_id}）还没有结束（{row.status}），请稍后重试或换一把键",
+                run_id=row.run_id,
+                status=row.status,
+            )
+        return {
+            "run_id": row.run_id,
+            "agent": row.agent,
+            "agent_version": row.agent_version,
+            "status": row.status,
+            "degraded": row.degraded,
+            "output": row.output or {},
+            "tool_trace": self._tool_trace(row.run_id),
+            "snapshot_version": row.snapshot_version,
+            "duration_ms": row.duration_ms or 0,
+            "trace_id": row.trace_id,
+            "provenance": {
+                "prompt_version": row.prompt_version,
+                "prompt_digest": row.prompt_digest,
+                "model": row.model,
+                "model_provider": row.model_provider,
+                "cost_usd": "0",
+                "cost_source": "replay",
+                "attempts": row.llm_attempts or [],
+            },
+            "reliability": {
+                "attempt_no": row.attempt_no,
+                "max_attempts": row.max_attempts,
+                "retry_of": row.retry_of,
+                "idempotency_key": row.idempotency_key,
+                "timeout_ms": row.timeout_ms,
+                "timed_out": row.status == "timeout",
+                "retryable": row.status in self.RETRYABLE,
+            },
+            # 重放就是重放：不标出来，看报表的人会以为这次又花了一份模型钱
+            "replayed": True,
+        }
+
+    def _tool_trace(self, run_id: str) -> list[dict[str, Any]]:
+        """重放时把工具轨迹也还原出来，否则回放的结果少一半证据。"""
+        from core.db.models import ToolCall
+
+        rows = self.session.execute(
+            select(ToolCall).where(ToolCall.run_id == run_id).order_by(ToolCall.seq)
+        ).scalars().all()
+        return [
+            {
+                "seq": row.seq,
+                "tool_name": row.tool_name,
+                "ok": row.ok,
+                "elapsed_ms": row.elapsed_ms,
+                "error_code": row.error_code,
+            }
+            for row in rows
+        ]
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------

@@ -87,7 +87,10 @@ def ingest(ctx: Ctx, payload: EventEnvelope) -> dict:
                 trigger="event",
                 actor="event:ingest",
                 options={"include_drafts": False},
-                )
+                # 事件可能重投（上游重试、网络重放）。没有这把键，
+                # 同一条盘点完成事件会触发两次诊断：两笔模型账单 + 两条互相矛盾的结论。
+                idempotency_key=f"event:{payload.event_id}",
+            )
             triggered.append(result["run_id"])
         except Exception:  # noqa: BLE001 - 事件触发失败不阻塞入口，状态留在 inbox
             event.status = "failed"

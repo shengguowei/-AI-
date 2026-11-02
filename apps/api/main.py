@@ -26,6 +26,7 @@ from apps.api.routers import (
     actions,
     agents,
     aging,
+    ai_feedback,
     ai_governance,
     approvals,
     assistant,
@@ -104,6 +105,29 @@ def bootstrap() -> None:
 
     _seed_identity()
     _seed_approval_rules()
+    _reap_orphan_runs()
+
+
+def _reap_orphan_runs() -> None:
+    """启动时把上次进程遗留的 running/queued 判死。
+
+    服务被杀那一刻，正在跑的那条记录永远停在 running。不回收的话：
+    前端一直转圈、成功率永远差一口气、用户以为任务还在跑。
+    判死后它进入可重试集合，用户能自己点重试。
+    """
+    from core.agents.reaper import reap_stale_runs
+    from core.clock import DbClock
+    from core.db.session import get_session
+
+    try:
+        with get_session() as session:
+            result = reap_stale_runs(session, DbClock(session))
+            session.commit()
+    except Exception as exc:  # noqa: BLE001 - 回收失败不能挡住启动
+        log.warning("孤儿任务回收失败：%s", exc)
+        return
+    if result["reaped"]:
+        log.warning("启动时回收卡死运行 %s 条：%s", result["reaped"], ", ".join(result["run_ids"][:5]))
 
 
 def _seed_approval_rules() -> None:
@@ -350,6 +374,7 @@ def create_app() -> FastAPI:
         finance_fix.router,
         catalog.router,
         ai_governance.router,
+        ai_feedback.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

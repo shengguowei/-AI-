@@ -1,4 +1,4 @@
-import { Alert, Button, Card, Col, Empty, Row, Space, Table, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Col, Empty, Form, Input, InputNumber, Modal, Row, Select, Space, Table, Tag, Tooltip, Typography, message } from "antd";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
 import { ErrorState } from "../components/StateViews";
@@ -55,6 +55,55 @@ type EvalCaseRow = {
   model: string | null;
 };
 
+type OutcomeRow = {
+  outcome_no: string;
+  run_id: string | null;
+  agent: string;
+  entity_type: string;
+  entity_key: string;
+  decision: string;
+  reason: string | null;
+  changes: { field: string; before: unknown; after: unknown }[];
+  baseline: { days_of_supply?: number; available_qty?: number } | null;
+  actual: { days_of_supply?: number; available_qty?: number } | null;
+  verdict: string;
+  verdict_note: string | null;
+  decided_by: string | null;
+  measured_at: string | null;
+};
+
+type RunRow = {
+  run_id: string;
+  agent: string;
+  status: string;
+  attempt_no: number;
+  max_attempts: number;
+  retry_of: string | null;
+  timeout_ms: number | null;
+  retryable: boolean;
+  duration_ms: number | null;
+};
+
+// 效果回流：采纳≠有效，未判定≠无效，两个维度分开着色
+const OUTCOME_COLOR: Record<string, string> = {
+  effective: "green",
+  ineffective: "red",
+  pending: "blue",
+  unknown: "default",
+};
+const OUTCOME_TEXT: Record<string, string> = {
+  effective: "有效",
+  ineffective: "未见效",
+  pending: "待复盘",
+  unknown: "无法归因",
+};
+const DECISION_TEXT: Record<string, string> = {
+  adopted: "照做",
+  modified: "改后采纳",
+  rejected: "拒绝",
+  expired: "过期未处理",
+};
+
 const VERDICT_COLOR: Record<string, string> = { pass: "green", warn: "orange", block: "red", unknown: "default" };
 const VERDICT_TEXT: Record<string, string> = {
   pass: "可上线",
@@ -72,6 +121,19 @@ export function P21AiGovernance() {
   const [runs, setRuns] = useState<EvalRunRow[]>([]);
   const [detail, setDetail] = useState<{ run_no: string; verdict: string; items: EvalCaseRow[]; provenance: Record<string, { prompt_version?: string; model?: string }> } | null>(null);
   const [compare, setCompare] = useState<{ verdict: string; reasons: string[]; regressions: { case_no: string }[]; cost: { delta_pct: number }; duration: { delta_pct: number } } | null>(null);
+  const [outcomes, setOutcomes] = useState<OutcomeRow[]>([]);
+  const [outcomeSummary, setOutcomeSummary] = useState<{
+    total: number;
+    adoption: { taken: number; rate: number | null; enough_sample: boolean };
+    effect: { measured: number; effective: number; rate: number | null; enough_sample: boolean; pending: number };
+    min_sample: number;
+  } | null>(null);
+  const [recentRuns, setRecentRuns] = useState<RunRow[]>([]);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedbackRun, setFeedbackRun] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [reaping, setReaping] = useState(false);
+  const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
   const [loadError, setLoadError] = useState<unknown | null>(null);
@@ -80,10 +142,18 @@ export function P21AiGovernance() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [promptRes, modelRes, runRes] = await Promise.all([
+      const [promptRes, modelRes, runRes, outcomeRes, summaryRes, runsRes] = await Promise.all([
         api.get<{ items: PromptRow[]; summary: { agents: number; with_meta: number; missing_meta: string[] } }>("/ai/prompts"),
         api.get<{ items: ModelRow[]; pricing: { model: string; in: number; out: number; source: string }[]; budget: { cost_budget_usd: number; token_budget: number; enabled: boolean } }>("/ai/models"),
         api.get<{ items: EvalRunRow[] }>("/ai/eval/runs?limit=20"),
+        api.get<OutcomeRow[]>("/ai/outcomes?limit=20"),
+        api.get<{
+          total: number;
+          adoption: { taken: number; rate: number | null; enough_sample: boolean };
+          effect: { measured: number; effective: number; rate: number | null; enough_sample: boolean; pending: number };
+          min_sample: number;
+        }>("/ai/outcomes/summary"),
+        api.get<RunRow[]>("/runs?limit=8"),
       ]);
       setPrompts(promptRes.data.items);
       setPromptSummary(promptRes.data.summary);
@@ -91,6 +161,9 @@ export function P21AiGovernance() {
       setPricing(modelRes.data.pricing);
       setBudget(modelRes.data.budget);
       setRuns(runRes.data.items);
+      setOutcomes(outcomeRes.data);
+      setOutcomeSummary(summaryRes.data);
+      setRecentRuns(runsRes.data);
     } catch (error) {
       setLoadError(error);
     } finally {
@@ -139,6 +212,77 @@ export function P21AiGovernance() {
     setDetail(null);
   };
 
+  const submitFeedback = async () => {
+    const values = await form.validateFields();
+    setSaving(true);
+    try {
+      const response = await api.post<OutcomeRow>("/ai/outcomes", {
+        run_id: values.run_id,
+        agent: values.agent,
+        entity_type: "sku",
+        entity_key: values.entity_key,
+        decision: values.decision,
+        reason: values.reason || null,
+        changes:
+          values.decision === "modified"
+            ? [{ field: values.field || "qty", before: values.before, after: values.after }]
+            : [],
+        entity: { sku: values.entity_key },
+      });
+      const detail = response as unknown as { data: OutcomeRow; meta?: { baseline_captured?: boolean; hint?: string | null } };
+      if (detail.meta?.baseline_captured === false) {
+        message.warning(`已登记，但${detail.meta.hint || "没抓到基线指标，无法做效果归因"}`);
+      } else {
+        message.success(`已登记运营结果 ${detail.data.outcome_no}：${DECISION_TEXT[detail.data.decision]}`);
+      }
+      setFeedbackOpen(false);
+      form.resetFields();
+      await load();
+    } catch (error) {
+      message.error(`登记失败：${(error as Error).message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const measure = async (outcomeNo: string) => {
+    try {
+      const data = await api.post<OutcomeRow>(`/ai/outcomes/${outcomeNo}/measure`);
+      const row = (data as unknown as { data: OutcomeRow }).data;
+      message.success(`${outcomeNo} 复盘完成：${OUTCOME_TEXT[row.verdict] || row.verdict}｜${row.verdict_note || ""}`);
+      await load();
+    } catch (error) {
+      message.error(`复盘失败：${(error as Error).message}`);
+    }
+  };
+
+  const retryRun = async (runId: string) => {
+    try {
+      const response = await api.post<{ run_id: string }>(`/runs/${runId}/retry`);
+      const meta = (response as unknown as { meta?: { reliability?: { attempt_no: number } } }).meta;
+      message.success(`已重试：第 ${meta?.reliability?.attempt_no ?? 2} 次尝试`);
+      await load();
+    } catch (error) {
+      message.error(`重试失败：${(error as Error).message}`);
+    }
+  };
+
+  const reapRuns = async () => {
+    setReaping(true);
+    try {
+      const data = await api.post<{ scanned: number; reaped: number }>("/runs/reap");
+      const result = (data as unknown as { data: { scanned: number; reaped: number } }).data;
+      message.success(
+        result.reaped ? `已回收 ${result.reaped} 条卡死运行（扫描 ${result.scanned} 条）` : `扫描 ${result.scanned} 条，没有卡死任务`,
+      );
+      await load();
+    } catch (error) {
+      message.error(`回收失败：${(error as Error).message}`);
+    } finally {
+      setReaping(false);
+    }
+  };
+
   if (loadError) {
     return <ErrorState error={loadError as Error} onRetry={load} />;
   }
@@ -160,7 +304,7 @@ export function P21AiGovernance() {
       />
 
       <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
-        <Col span={6}>
+        <Col span={4}>
           <Card size="small">
             <Text type="secondary" style={{ fontSize: 12 }}>纳入版本登记的提示词</Text>
             <div style={{ fontSize: 22, fontWeight: 600 }}>
@@ -171,7 +315,7 @@ export function P21AiGovernance() {
             </Text>
           </Card>
         </Col>
-        <Col span={6}>
+        <Col span={4}>
           <Card size="small">
             <Text type="secondary" style={{ fontSize: 12 }}>累计模型成本</Text>
             <div style={{ fontSize: 22, fontWeight: 600 }}>
@@ -182,7 +326,7 @@ export function P21AiGovernance() {
             </Text>
           </Card>
         </Col>
-        <Col span={6}>
+        <Col span={4}>
           <Card size="small">
             <Text type="secondary" style={{ fontSize: 12 }}>最近一次评测</Text>
             <div style={{ fontSize: 22, fontWeight: 600 }}>
@@ -193,13 +337,39 @@ export function P21AiGovernance() {
             </Text>
           </Card>
         </Col>
-        <Col span={6}>
+        <Col span={4}>
           <Card size="small">
             <Text type="secondary" style={{ fontSize: 12 }}>降级运行占比</Text>
             <div style={{ fontSize: 22, fontWeight: 600 }}>
               {models.length ? `${Math.round((models.reduce((s, i) => s + i.degraded, 0) / Math.max(models.reduce((s, i) => s + i.runs, 0), 1)) * 100)}%` : "—"}
             </div>
             <Text type="secondary" style={{ fontSize: 12 }}>降级=未启用模型，结论来自规则模板</Text>
+          </Card>
+        </Col>
+        <Col span={4}>
+          <Card size="small">
+            <Text type="secondary" style={{ fontSize: 12 }}>建议采纳率</Text>
+            <div style={{ fontSize: 22, fontWeight: 600 }}>
+              {outcomeSummary?.adoption.rate != null ? `${Math.round(outcomeSummary.adoption.rate * 100)}%` : "—"}
+            </div>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {outcomeSummary?.adoption.enough_sample
+                ? `${outcomeSummary.adoption.taken}/${outcomeSummary.total} 被采纳`
+                : `样本 ${outcomeSummary?.total ?? 0} 条，不足 ${outcomeSummary?.min_sample ?? 5} 条`}
+            </Text>
+          </Card>
+        </Col>
+        <Col span={4}>
+          <Card size="small">
+            <Text type="secondary" style={{ fontSize: 12 }}>建议有效率</Text>
+            <div style={{ fontSize: 22, fontWeight: 600 }}>
+              {outcomeSummary?.effect.rate != null ? `${Math.round(outcomeSummary.effect.rate * 100)}%` : "—"}
+            </div>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {outcomeSummary?.effect.enough_sample
+                ? `${outcomeSummary.effect.effective}/${outcomeSummary.effect.measured} 已复盘有效`
+                : `已复盘 ${outcomeSummary?.effect.measured ?? 0} 条（待复盘 ${outcomeSummary?.effect.pending ?? 0}）`}
+            </Text>
           </Card>
         </Col>
       </Row>
@@ -402,6 +572,233 @@ export function P21AiGovernance() {
           </Card>
         </Col>
       </Row>
+
+      <Card
+        size="small"
+        title="业务效果回流"
+        style={{ marginTop: 12 }}
+        extra={
+          <Space>
+            <Button
+              size="small"
+              onClick={() => {
+                const candidate = recentRuns.find((item) => item.status === "succeeded" || item.status === "degraded");
+                setFeedbackRun(candidate?.run_id || recentRuns[0]?.run_id || "");
+                form.setFieldsValue({
+                  run_id: candidate?.run_id || recentRuns[0]?.run_id || "",
+                  agent: candidate?.agent || recentRuns[0]?.agent || "",
+                  decision: "adopted",
+                });
+                setFeedbackOpen(true);
+              }}
+            >
+              登记运营结果
+            </Button>
+          </Space>
+        }
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="离线评测只能证明「建议算得对」，证明不了「建议有用」：人到底照做了、改了再做、还是直接忽略，必须记下来才能归因。基线在决策当下就抓，事后补的基线等于自己给自己打分；样本不足时比例一律标注，不拿三条数据当结论。"
+        />
+        <Table
+          rowKey="outcome_no"
+          size="small"
+          dataSource={outcomes}
+          pagination={{ pageSize: 6, size: "small" }}
+          locale={{ emptyText: <Empty description="还没有运营结果记录：AI 的建议有没有被采纳，目前无从得知" /> }}
+          columns={[
+            { title: "单号", dataIndex: "outcome_no", width: 120 },
+            { title: "Agent", dataIndex: "agent", width: 130 },
+            { title: "对象", dataIndex: "entity_key", width: 100 },
+            {
+              title: "决策",
+              dataIndex: "decision",
+              width: 100,
+              render: (value: string) => <Tag color={value === "adopted" ? "green" : value === "rejected" ? "red" : "orange"}>{DECISION_TEXT[value] || value}</Tag>,
+            },
+            {
+              title: "改了什么",
+              dataIndex: "changes",
+              width: 150,
+              render: (value: { field: string; before: unknown; after: unknown }[]) =>
+                value.length ? (
+                  <Text code>
+                    {value[0].field} {String(value[0].before)} → {String(value[0].after)}
+                  </Text>
+                ) : (
+                  <Text type="secondary">未改</Text>
+                ),
+            },
+            {
+              title: "可供天数（基线 → 实际）",
+              width: 170,
+              render: (_: unknown, row: OutcomeRow) => {
+                const before = row.baseline?.days_of_supply;
+                const after = row.actual?.days_of_supply;
+                if (before == null) return <Text type="secondary">无基线</Text>;
+                if (after == null) return <Text>{before} 天 → 待复盘</Text>;
+                const better = after > before;
+                return (
+                  <Text style={{ color: better ? "#3f8600" : "#cf1322" }}>
+                    {before} → {after} 天
+                  </Text>
+                );
+              },
+            },
+            {
+              title: "判定",
+              dataIndex: "verdict",
+              width: 90,
+              render: (value: string) => <Tag color={OUTCOME_COLOR[value] || "default"}>{OUTCOME_TEXT[value] || value}</Tag>,
+            },
+            {
+              title: "依据",
+              dataIndex: "verdict_note",
+              render: (value: string | null) => <Text type="secondary" style={{ fontSize: 12 }}>{value || "—"}</Text>,
+            },
+            {
+              title: "操作",
+              width: 90,
+              render: (_: unknown, row: OutcomeRow) => (
+                <Button type="link" size="small" onClick={() => void measure(row.outcome_no)} disabled={row.decision === "rejected" || row.decision === "expired"}>
+                  复盘
+                </Button>
+              ),
+            },
+          ]}
+        />
+      </Card>
+
+      <Card
+        size="small"
+        title="任务可靠性"
+        style={{ marginTop: 12 }}
+        extra={
+          <Button size="small" loading={reaping} onClick={() => void reapRuns()}>
+            回收卡死任务
+          </Button>
+        }
+      >
+        <Text type="secondary" style={{ fontSize: 12, display: "block", marginBottom: 8 }}>
+          幂等键：同一把 key 24 小时内重复提交直接回放上次结果，不再花一次模型钱；超时预算：超了记 timeout 并告警，混在 succeeded 里会让成功率失真；重试：只有 failed / timeout / cancelled 能重试，且带次数上限与来源链；回收：进程被杀时卡在 running 的任务会在下次启动时判死，进入可重试集合。
+        </Text>
+        <Table<RunRow>
+          rowKey="run_id"
+          size="small"
+          dataSource={recentRuns}
+          pagination={{ pageSize: 5, size: "small" }}
+          columns={[
+            { title: "运行号", dataIndex: "run_id", width: 220, render: (value: string) => <Text code>{value}</Text> },
+            { title: "Agent", dataIndex: "agent", width: 130 },
+            { title: "状态", dataIndex: "status", width: 90 },
+            {
+              title: "第几次",
+              width: 80,
+              render: (_: unknown, row: RunRow) => `${row.attempt_no}/${row.max_attempts}`,
+            },
+            {
+              title: "重试来源",
+              dataIndex: "retry_of",
+              width: 200,
+              render: (value: string | null) => (value ? <Text code>{value}</Text> : <Text type="secondary">首次</Text>),
+            },
+            {
+              title: "耗时 / 预算",
+              width: 110,
+              render: (_: unknown, row: RunRow) => (
+                <Text type={row.timeout_ms && row.duration_ms && row.duration_ms > row.timeout_ms ? "danger" : undefined}>
+                  {row.duration_ms ?? "—"} / {row.timeout_ms ?? "—"} ms
+                </Text>
+              ),
+            },
+            {
+              title: "操作",
+              width: 80,
+              render: (_: unknown, row: RunRow) => (
+                <Button type="link" size="small" disabled={!row.retryable} onClick={() => void retryRun(row.run_id)}>
+                  重试
+                </Button>
+              ),
+            },
+          ]}
+        />
+      </Card>
+
+      <Modal
+        title="登记运营结果：这条建议，人是怎么处理的"
+        open={feedbackOpen}
+        onCancel={() => setFeedbackOpen(false)}
+        onOk={() => void submitFeedback()}
+        okText="登记"
+        confirmLoading={saving}
+        width={560}
+        destroyOnHidden
+      >
+        <Form form={form} layout="vertical" style={{ marginTop: 12 }}>
+          <Form.Item name="run_id" label="对应的运行号" rules={[{ required: true, message: "请选择运行记录" }]}>
+            <Select
+              showSearch
+              placeholder="选一次 AI 运行"
+              options={recentRuns.map((item) => ({
+                value: item.run_id,
+                label: `${item.agent}｜${item.status}｜${item.run_id.slice(0, 12)}…`,
+              }))}
+            />
+          </Form.Item>
+          <Form.Item name="agent" label="Agent" rules={[{ required: true }]}>
+            <Input disabled />
+          </Form.Item>
+          <Form.Item name="entity_key" label="对象 SKU" rules={[{ required: true, message: "填 SKU" }]}>
+            <Input placeholder="如 SKU-A" />
+          </Form.Item>
+          <Form.Item name="decision" label="处理方式" rules={[{ required: true }]}>
+            <Select
+              options={[
+                { value: "adopted", label: "照做" },
+                { value: "modified", label: "改了再做（需填改前改后）" },
+                { value: "rejected", label: "拒绝（需填原因）" },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(prev, next) => prev.decision !== next.decision}>
+            {({ getFieldValue }) =>
+              getFieldValue("decision") === "modified" ? (
+                <Space size={8} style={{ display: "flex", marginBottom: 12 }}>
+                  <Form.Item name="field" label="改了哪个字段" initialValue="qty" style={{ marginBottom: 0 }}>
+                    <Input style={{ width: 110 }} />
+                  </Form.Item>
+                  <Form.Item name="before" label="改前" rules={[{ required: true, message: "必填" }]} style={{ marginBottom: 0 }}>
+                    <InputNumber style={{ width: 110 }} />
+                  </Form.Item>
+                  <Form.Item name="after" label="改后" rules={[{ required: true, message: "必填" }]} style={{ marginBottom: 0 }}>
+                    <InputNumber style={{ width: 110 }} />
+                  </Form.Item>
+                </Space>
+              ) : null
+            }
+          </Form.Item>
+          <Form.Item
+            name="reason"
+            label="原因（改了或拒绝时必填，至少 4 个字）"
+            rules={[
+              {
+                validator: async (_rule, value) => {
+                  const decision = form.getFieldValue("decision");
+                  if (decision !== "modified" && decision !== "rejected") return;
+                  if (!value || String(value).trim().length < 4) {
+                    throw new Error("改了或拒绝时必须写清原因，「不合适」等于没写");
+                  }
+                },
+              },
+            ]}
+          >
+            <Input.TextArea rows={2} placeholder="如：资金紧张，先按六成下单" />
+          </Form.Item>
+        </Form>
+      </Modal>
     </div>
   );
 }

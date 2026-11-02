@@ -12,7 +12,7 @@ from apps.api.deps import Ctx
 from apps.api.envelope import respond
 from core.agents.runner import AgentRunner
 from core.db.models import AgentRun, EvidenceItem, ToolCall
-from core.errors import not_found
+from core.errors import not_found, state_conflict
 from core.tools.spec import ToolContext
 
 router = APIRouter(tags=["agents"])
@@ -53,6 +53,12 @@ class RunRequest(BaseModel):
     input: dict[str, Any] = Field(default_factory=dict)
     trigger: str = "manual"
     options: dict[str, Any] = Field(default_factory=dict)
+    # 幂等键：同一把 key 在 24 小时内重复提交，直接回放上次结果，不再花一次模型钱。
+    # 最典型的用途是事件重投与用户连点——没有它，"重复提交"就是双倍账单加两条互相矛盾的结论。
+    idempotency_key: str | None = Field(default=None, max_length=96)
+    # 超时预算：不中断执行，但超了必须留痕（status=timeout + 告警），否则 SLA 违约是隐形的
+    timeout_ms: int | None = Field(default=None, ge=1000, le=600_000)
+    max_attempts: int = Field(default=3, ge=1, le=5)
 
 
 @router.post("/agents/{agent}/run")
@@ -71,6 +77,9 @@ def run_agent(ctx: Ctx, agent: str, payload: RunRequest) -> dict:
         options=payload.options,
         trace_id=ctx.trace_id,
         parent_span_id=ctx.span_id or None,
+        idempotency_key=payload.idempotency_key,
+        timeout_ms=payload.timeout_ms,
+        max_attempts=payload.max_attempts,
     )
     data = dict(result["output"])
     data["tool_trace"] = result["tool_trace"]
@@ -86,6 +95,9 @@ def run_agent(ctx: Ctx, agent: str, payload: RunRequest) -> dict:
             # 结果可还原：把提示词版本、模型、成本直接带回，前端能在结论旁标注来源，
             # "这句结论是哪个提示词第几版写的"不用再查一次接口
             "provenance": result.get("provenance"),
+            # 幂等重放必须显式告知：否则调用方以为这次真的又跑了一遍
+            "replayed": result.get("replayed", False),
+            "reliability": result.get("reliability"),
         },
     )
 
@@ -124,6 +136,12 @@ def list_runs(
                 "model": row.model,
                 "model_provider": row.model_provider,
                 "cost_usd": float(row.cost_usd or 0),
+                # 任务可靠性：这一行是不是重试、还能不能再试，列表里就要看得见
+                "attempt_no": row.attempt_no,
+                "max_attempts": row.max_attempts,
+                "retry_of": row.retry_of,
+                "timeout_ms": row.timeout_ms,
+                "retryable": row.status in AgentRunner.RETRYABLE,
                 "conclusion": (row.output or {}).get("conclusion", "")[:120],
             }
             for row in rows
@@ -138,7 +156,22 @@ def get_run(ctx: Ctx, run_id: str) -> dict:
     if row is None:
         raise not_found("运行记录", run_id)
     _ensure_visible(ctx, row.agent)
-    return respond(ctx, row.output or {}, degraded=row.degraded, extra={"run_status": row.status})
+    return respond(
+        ctx,
+        row.output or {},
+        degraded=row.degraded,
+        extra={
+            "run_status": row.status,
+            "attempt_no": row.attempt_no,
+            "max_attempts": row.max_attempts,
+            "retry_of": row.retry_of,
+            "timeout_ms": row.timeout_ms,
+            "cancel_requested": row.cancel_requested,
+            "duration_ms": row.duration_ms,
+            "error_code": row.error_code,
+            "retryable": row.status in AgentRunner.RETRYABLE,
+        },
+    )
 
 
 @router.get("/runs/{run_id}/tools")
@@ -177,10 +210,98 @@ def cancel_run(ctx: Ctx, run_id: str) -> dict:
     row = ctx.session.execute(select(AgentRun).where(AgentRun.run_id == run_id)).scalar_one_or_none()
     if row is None:
         raise not_found("运行记录", run_id)
-    if row.status in ("queued", "running"):
-        row.status = "cancelled"
-        ctx.session.flush()
-    return respond(ctx, {"run_id": run_id, "status": row.status})
+    _ensure_visible(ctx, row.agent)
+    # 取消是"请求"不是"生效"：Agent 同步执行，跑到一半拦不住。
+    # 但"已经跑完了还说取消成功"是撒谎——那种情况必须明确 409。
+    if row.status in AgentRunner.TERMINAL:
+        raise state_conflict(
+            f"运行已经结束（{row.status}），取消不了。想重来请用重试。",
+            run_id=run_id,
+            status=row.status,
+        )
+    row.cancel_requested = True
+    row.status = "cancelled"
+    row.error_code = "WH-409-CANCELLED"
+    row.finished_at = ctx.clock.now()
+    ctx.session.flush()
+    return respond(ctx, {"run_id": run_id, "status": row.status, "cancelled": True})
+
+
+@router.post("/runs/{run_id}/retry")
+def retry_run(ctx: Ctx, run_id: str) -> dict:
+    """重跑一次失败/超时/被取消的运行。
+
+    三条硬规则：
+    1. 只有没做成的能重试——succeeded/degraded 是"做成了"，重跑只是重复烧钱；
+    2. 有次数上限，超过就报 409 让人去看原因，而不是无限重试把预算烧穿；
+    3. 新的一次必须挂 `retry_of`，否则"这是第几次、上次为什么失败"永远查不出来。
+    """
+    ctx.require("run_agent")
+    row = ctx.session.execute(select(AgentRun).where(AgentRun.run_id == run_id)).scalar_one_or_none()
+    if row is None:
+        raise not_found("运行记录", run_id)
+    _ensure_visible(ctx, row.agent)
+    required = AGENT_PERMISSIONS.get(row.agent)
+    if required:
+        ctx.require_perm(required)
+    if row.status not in AgentRunner.RETRYABLE:
+        raise state_conflict(
+            f"运行状态为 {row.status}，不需要重试（只有 failed / timeout / cancelled 可重试）",
+            run_id=run_id,
+            status=row.status,
+        )
+    if row.attempt_no >= row.max_attempts:
+        raise state_conflict(
+            f"已经重试 {row.attempt_no} 次，达到上限 {row.max_attempts}。请先排查原因再手工重跑。",
+            run_id=run_id,
+            attempt_no=row.attempt_no,
+            max_attempts=row.max_attempts,
+        )
+    if row.cancel_requested:
+        raise state_conflict("这次运行已被取消，不允许再自动重试", run_id=run_id)
+
+    runner = AgentRunner(ctx.session, ctx.clock, ctx.settings)
+    result = runner.run(
+        row.agent,
+        row.input or {},
+        trigger=row.trigger,
+        actor=ctx.actor,
+        options={},
+        trace_id=row.trace_id,
+        # 幂等键继承 + 带上尝试序号：既保证"重试 ≠ 重复提交"，
+        # 又保证同一把键的重试不会被误判成重放
+        idempotency_key=f"{row.idempotency_key}#{row.attempt_no + 1}" if row.idempotency_key else None,
+        attempt_no=row.attempt_no + 1,
+        max_attempts=row.max_attempts,
+        timeout_ms=row.timeout_ms,
+        retry_of=row.run_id,
+    )
+    data = dict(result["output"])
+    data["tool_trace"] = result["tool_trace"]
+    return respond(
+        ctx,
+        data,
+        degraded=result["degraded"],
+        extra={
+            "run_id": result["run_id"],
+            "run_status": result["status"],
+            "duration_ms": result["duration_ms"],
+            "trace_id": result.get("trace_id"),
+            "provenance": result.get("provenance"),
+            "reliability": result.get("reliability"),
+            "retried_from": run_id,
+        },
+    )
+
+
+@router.post("/runs/reap")
+def reap_runs(ctx: Ctx) -> dict:
+    """手工触发孤儿回收。启动时会自动跑一次，这里给运维一个随时可点的入口。"""
+    ctx.require("run_agent")
+    from core.agents.reaper import reap_stale_runs
+
+    result = reap_stale_runs(ctx.session, ctx.clock)
+    return respond(ctx, result)
 
 
 @router.get("/evidence/{evidence_id}")

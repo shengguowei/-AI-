@@ -581,6 +581,18 @@ class AgentRun(Base):
     # 模型尝试链：[{attempt, model, provider, status, error, duration_ms}]。
     # 回退不能只记"成功"——换了模型等于换了输出风格与评分尺度，必须可见。
     llm_attempts: Mapped[Any | None] = mapped_column(JSONType)
+    # —— 任务可靠性四件套（对"服务重启任务即丢"的正面回答）——
+    # 幂等键：同一把 key 重复提交不该再花一次模型钱
+    idempotency_key: Mapped[str | None] = mapped_column(String(96))
+    # 第几次尝试。重试不是"再点一次"，而是同一件事的第 N 次，必须能串起来看
+    attempt_no: Mapped[int] = mapped_column(Integer, default=1)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    # 超时预算（毫秒）。同步执行中断不了，但超没超必须留痕，否则 SLA 违约是隐形的
+    timeout_ms: Mapped[int | None] = mapped_column(Integer)
+    # 取消是"请求"，不是"立即生效"：同步跑的任务只能在本轮结束后停手
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 重试链：指向被重试的那次 run，用来回答"这次是第几次、上次为什么失败"
+    retry_of: Mapped[str | None] = mapped_column(String(32))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # 墙钟时间：指标窗口必须按真实时间统计。业务时钟可被 Mock 拨到过去，
@@ -605,6 +617,45 @@ class ToolCall(Base):
     elapsed_ms: Mapped[int] = mapped_column(Integer, default=0)
     result_digest: Mapped[str | None] = mapped_column(String(64))
     source_system: Mapped[str | None] = mapped_column(String(32))
+    snapshot_version: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AiOutcome(Base):
+    """业务效果回流：这条建议，人是怎么用的，用了之后有没有用。
+
+    离线评测只能证明"建议算得对"，证明不了"建议有用"。这张表补的正是后者：
+    决策（照做 / 改了再做 / 拒绝）、决策当下的指标基线、复盘时的实际指标、判定。
+
+    两个不能省的字段：
+    - `changes`：改了哪几个字段、改前改后。「照做」和「打六折照做」是两种反馈，
+      混在一起会让"建议系统性偏高"这个最有价值的信号彻底丢失；
+    - `baseline`：必须在决策当下抓。事后补的基线等于挑好看的数字，是自己给自己打分。
+    """
+
+    __tablename__ = "ai_outcome"
+    __table_args__ = (Index("ix_outcome_agent_created", "agent", "created_at"),)
+    id: Mapped[str] = _id()
+    outcome_no: Mapped[str] = mapped_column(String(32), unique=True)
+    run_id: Mapped[str | None] = mapped_column(String(32))
+    agent: Mapped[str] = mapped_column(String(32))
+    entity_type: Mapped[str] = mapped_column(String(24))  # sku / case / warehouse
+    entity_key: Mapped[str] = mapped_column(String(64))
+    # adopted / modified / rejected / expired
+    decision: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(Text)
+    # [{"field": "qty", "before": 800, "after": 600}]：改了什么比"改了"重要得多
+    changes: Mapped[Any | None] = mapped_column(JSONType)
+    # 决策当下抓的指标，事后不许补
+    baseline: Mapped[Any | None] = mapped_column(JSONType)
+    actual: Mapped[Any | None] = mapped_column(JSONType)
+    # pending / effective / ineffective / unknown
+    verdict: Mapped[str] = mapped_column(String(16), default="pending")
+    verdict_note: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[str | None] = mapped_column(String(64))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    measured_by: Mapped[str | None] = mapped_column(String(64))
+    measured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     snapshot_version: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

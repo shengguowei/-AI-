@@ -69,6 +69,18 @@ COLUMN_PATCHES: list[tuple[str, str, list[tuple[str, str, str]]]] = [
             ("agent_run", "llm_attempts", "JSON"),
         ],
     ),
+    (
+        "2026.11.02-task-reliability",
+        "任务可靠性：agent_run 增加幂等键 / 尝试次数 / 重试上限 / 超时预算 / 取消请求 / 重试来源",
+        [
+            ("agent_run", "idempotency_key", "VARCHAR(96)"),
+            ("agent_run", "attempt_no", "INTEGER"),
+            ("agent_run", "max_attempts", "INTEGER"),
+            ("agent_run", "timeout_ms", "INTEGER"),
+            ("agent_run", "cancel_requested", "BOOLEAN"),
+            ("agent_run", "retry_of", "VARCHAR(32)"),
+        ],
+    ),
 ]
 
 
@@ -80,6 +92,16 @@ INDEX_PATCHES: list[tuple[str, str]] = [
     ("ix_disc_detected", "CREATE INDEX IF NOT EXISTS ix_disc_detected ON discrepancy_case (detected_at)"),
     ("ix_tool_run", "CREATE INDEX IF NOT EXISTS ix_tool_run ON tool_call (run_id, seq)"),
     ("ix_run_created", "CREATE INDEX IF NOT EXISTS ix_run_created ON agent_run (created_at)"),
+    # 幂等查询每次提交都要命中，没有索引时它随运行记录增长线性变慢
+    (
+        "ix_run_idem",
+        "CREATE INDEX IF NOT EXISTS ix_run_idem ON agent_run (idempotency_key, created_at)",
+    ),
+    # 孤儿回收与"卡住的任务"筛选都按 (status, started_at) 走
+    (
+        "ix_run_status_started",
+        "CREATE INDEX IF NOT EXISTS ix_run_status_started ON agent_run (status, started_at)",
+    ),
     ("ix_span_started", "CREATE INDEX IF NOT EXISTS ix_span_started ON trace_span (started_at)"),
     ("ix_ticket_type_priority", "CREATE INDEX IF NOT EXISTS ix_ticket_type_priority ON task_ticket (type, priority)"),
 ]
