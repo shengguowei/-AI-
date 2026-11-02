@@ -83,6 +83,9 @@ def run_agent(ctx: Ctx, agent: str, payload: RunRequest) -> dict:
             "run_status": result["status"],
             "duration_ms": result["duration_ms"],
             "trace_id": result.get("trace_id"),
+            # 结果可还原：把提示词版本、模型、成本直接带回，前端能在结论旁标注来源，
+            # "这句结论是哪个提示词第几版写的"不用再查一次接口
+            "provenance": result.get("provenance"),
         },
     )
 
@@ -115,6 +118,12 @@ def list_runs(
                 "snapshot_version": row.snapshot_version,
                 "started_at": row.started_at.isoformat(),
                 "duration_ms": row.duration_ms,
+                "prompt_version": row.prompt_version,
+                # 指纹与版本一起给：只有版本号时，"有人原地改了 md 文件"这件事看不出来
+                "prompt_digest": row.prompt_digest,
+                "model": row.model,
+                "model_provider": row.model_provider,
+                "cost_usd": float(row.cost_usd or 0),
                 "conclusion": (row.output or {}).get("conclusion", "")[:120],
             }
             for row in rows

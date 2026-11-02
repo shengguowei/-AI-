@@ -242,7 +242,7 @@ class InventoryRiskAgent(BaseAgent):
             in_transit=sum(int(item["qty_open"]) for item in inbound),
             protect_inbound=protect_inbound,
         )
-        text, llm_result = self.explain(PROMPT_PATH.read_text(encoding="utf-8"), {
+        text, llm_result = self.explain(self.load_prompt(request, PROMPT_PATH), {
             "sku": sku,
             "warehouse_code": warehouse_code,
             "available_qty": available,

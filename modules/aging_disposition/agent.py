@@ -149,7 +149,7 @@ class AgingDispositionAgent(BaseAgent):
             }
 
         text, llm_result = self.explain(
-            PROMPT_PATH.read_text(encoding="utf-8"),
+            self.load_prompt(request, PROMPT_PATH),
             {
                 "sku": sku,
                 "warehouse_code": warehouse_code,

@@ -559,8 +559,11 @@ class ActionService:
                 suggestion=suggestion,
                 evidence=None,
                 snapshot_version=snapshot_version,
-                prompt_version="v1",
-                model="null",
+                # 动作执行（下单/调账/回写）是确定性代码，不经过任何模型。
+                # 这里刻意留 None 而不是写 "v1"：写个假版本号等于宣称"这次也用了提示词"，
+                # 事后没人能区分"真的用了 v1"和"只是填了个默认值"。
+                prompt_version=None,
+                model=None,
                 tool_trace=None,
                 decision=decision,
                 decision_by=actor,

@@ -572,6 +572,15 @@ class AgentRun(Base):
     tokens_in: Mapped[int] = mapped_column(Integer, default=0)
     tokens_out: Mapped[int] = mapped_column(Integer, default=0)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=0)
+    # —— 结果可还原四件套：这次结果由「哪个提示词的哪一版 + 哪个模型」写出来 ——
+    # 没有这四列，"上周的结论和今天不一样"只能归因于模型抽风，查不下去。
+    prompt_version: Mapped[str | None] = mapped_column(String(32))
+    prompt_digest: Mapped[str | None] = mapped_column(String(32))
+    model: Mapped[str | None] = mapped_column(String(64))
+    model_provider: Mapped[str | None] = mapped_column(String(32))
+    # 模型尝试链：[{attempt, model, provider, status, error, duration_ms}]。
+    # 回退不能只记"成功"——换了模型等于换了输出风格与评分尺度，必须可见。
+    llm_attempts: Mapped[Any | None] = mapped_column(JSONType)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # 墙钟时间：指标窗口必须按真实时间统计。业务时钟可被 Mock 拨到过去，
@@ -597,6 +606,57 @@ class ToolCall(Base):
     result_digest: Mapped[str | None] = mapped_column(String(64))
     source_system: Mapped[str | None] = mapped_column(String(32))
     snapshot_version: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AiEvalRun(Base):
+    """一次离线评测运行。
+
+    为什么落库而不是只在 CI 里跑：模型、提示词、数据快照三者任一变化都可能改变
+    结论质量，没有历史基线就无法回答"这次比上次好还是差"。评测报告必须可回溯，
+    否则"质量下降禁止上线"这条门禁就是一句口号。
+    """
+
+    __tablename__ = "ai_eval_run"
+    __table_args__ = (Index("ix_eval_run_created", "created_at"),)
+    id: Mapped[str] = _id()
+    run_no: Mapped[str] = mapped_column(String(32), unique=True)
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")  # manual / schedule / ci
+    actor: Mapped[str | None] = mapped_column(String(64))
+    snapshot_version: Mapped[str | None] = mapped_column(String(32))
+    llm_model: Mapped[str | None] = mapped_column(String(64))
+    llm_mode: Mapped[str | None] = mapped_column(String(16))  # live / null
+    case_total: Mapped[int] = mapped_column(Integer, default=0)
+    case_passed: Mapped[int] = mapped_column(Integer, default=0)
+    case_failed: Mapped[int] = mapped_column(Integer, default=0)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=0)
+    degraded_count: Mapped[int] = mapped_column(Integer, default=0)
+    # 本次评测涉及的提示词版本与模型，换版本后能一眼看出"是不是换了提示词才挂的"
+    provenance: Mapped[Any | None] = mapped_column(JSONType)
+    verdict: Mapped[str] = mapped_column(String(16), default="pass")  # pass / warn / block
+    summary: Mapped[Any | None] = mapped_column(JSONType)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AiEvalCaseResult(Base):
+    """单条评测用例的结果。失败项明细进 `failures`，只存 ok/fail 等于没排查线索。"""
+
+    __tablename__ = "ai_eval_case_result"
+    __table_args__ = (Index("ix_eval_case_run", "run_no"),)
+    id: Mapped[str] = _id()
+    run_no: Mapped[str] = mapped_column(String(32))
+    case_no: Mapped[str] = mapped_column(String(48))
+    agent: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(16))  # run：触发一次运行；static：复用同 Agent 的运行输出做静态检查
+    title: Mapped[str | None] = mapped_column(String(200))
+    ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    failures: Mapped[Any | None] = mapped_column(JSONType)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=0)
+    degraded: Mapped[bool] = mapped_column(Boolean, default=False)
+    prompt_version: Mapped[str | None] = mapped_column(String(32))
+    model: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 

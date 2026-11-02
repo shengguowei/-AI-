@@ -110,6 +110,15 @@ class Settings:
     span_retention_days: int = 14
     # 审批
     approval_ttl_hours: int = 24
+    # 模型成本治理：单次运行的成本预算（美元）。超过只告警不阻断——
+    # 成本超预算是"要人看一眼"，不是"本次结论作废"，拿它拦业务会把偶发的大
+    # 上下文正常请求一起挡掉。预算为 0 表示不设限。
+    llm_cost_budget_usd: float = 0.0
+    # 单次运行的 token 预算，超过即告警（配合 prompt 压缩策略使用）
+    llm_token_budget: int = 0
+    # 模型定价覆盖：JSON 字符串 {"model": {"in": 0.15, "out": 0.6}}，单位 USD / 1M tokens。
+    # 没有它时成本只能按默认价估算，账单口径不精确——所以留一个可配置的口子。
+    llm_pricing_json: str = ""
     root: Path = field(default_factory=lambda: ROOT)
 
     @property
@@ -167,6 +176,9 @@ class Settings:
             slow_request_ms=int(os.getenv("SLOW_REQUEST_MS", "3000")),
             span_retention_days=int(os.getenv("SPAN_RETENTION_DAYS", "14")),
             approval_ttl_hours=int(os.getenv("APPROVAL_TTL_HOURS", "24")),
+            llm_cost_budget_usd=float(os.getenv("LLM_COST_BUDGET_USD", "0")),
+            llm_token_budget=int(os.getenv("LLM_TOKEN_BUDGET", "0")),
+            llm_pricing_json=os.getenv("LLM_PRICING_JSON", ""),
             root=ROOT,
         )
 

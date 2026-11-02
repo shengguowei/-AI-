@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 from core.agents.base import AgentRequest
 from core.agents.llm import get_llm
 from core.agents.output import AgentOutput, validate_output
+from core.agents.pricing import estimate_cost
 from core.agents.registry import get_agent_meta
 from core.config import Settings
 from core.db.models import ActionLog, AgentRun, EvidenceItem
@@ -124,14 +126,21 @@ class AgentRunner:
             raise internal(f"Agent 执行异常：{type(exc).__name__}: {exc}", agent=agent_name) from exc
 
         usage = getattr(agent, "usage", {}) or {}
+        provenance = self._provenance(agent, meta, usage)
         record.status = "degraded" if output.degraded else "succeeded"
         record.degraded = output.degraded
         record.duration_ms = max(int((time.perf_counter() - started_perf) * 1000), 0)
         record.tokens_in = int(usage.get("tokens_in", 0))
         record.tokens_out = int(usage.get("tokens_out", 0))
+        record.prompt_version = provenance["prompt_version"]
+        record.prompt_digest = provenance["prompt_digest"]
+        record.model = provenance["model"]
+        record.model_provider = provenance["model_provider"]
+        record.llm_attempts = provenance["attempts"]
+        record.cost_usd = Decimal(provenance["cost"]["cost_usd"])
         record.finished_at = self.clock.now()
         self._persist_evidence(run_id, output)
-        self._persist_action_log(meta.name, run_id, output, executor)
+        self._persist_action_log(meta.name, run_id, output, executor, provenance)
         # 证据 id 落库后才能确定，回写后再序列化，前端才能点证据跳到 /evidence/{id}
         record.output = output.model_dump(mode="json")
         self.session.flush()
@@ -148,6 +157,7 @@ class AgentRunner:
             },
         )
         self._record_success_metrics(meta.name, record.duration_ms, output.degraded, run_id)
+        self._record_llm_metrics(meta.name, provenance)
 
         return {
             "run_id": run_id,
@@ -160,12 +170,85 @@ class AgentRunner:
             "snapshot_version": snapshot.snapshot_version,
             "duration_ms": record.duration_ms,
             "trace_id": trace,
+            # 结果可还原：把「哪个提示词 + 哪个模型 + 多少钱」直接回给调用方，
+            # 前端能在结论旁边展示来源，不必再查一次运行详情
+            "provenance": {
+                "prompt_version": provenance["prompt_version"],
+                "prompt_digest": provenance["prompt_digest"],
+                "model": provenance["model"],
+                "model_provider": provenance["model_provider"],
+                "cost_usd": provenance["cost"]["cost_usd"],
+                "cost_source": provenance["cost"]["cost_source"],
+                "attempts": provenance["attempts"],
+            },
         }
 
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    def _provenance(self, agent, meta, usage: dict) -> dict[str, Any]:
+        """把「这次结果是谁写的」拼成可落库的证据。
+
+        三件事缺一不可：
+        1. 提示词版本 + 内容指纹（版本号不变、内容被改也能发现）；
+        2. 实际模型 + 供应商（回退发生过就要看得见）；
+        3. 成本与尝试链（失败原因、重试次数、最终延迟）。
+        """
+        from core.agents.prompts import resolve as resolve_prompt
+
+        template = getattr(agent, "last_prompt", None)
+        if template is None:
+            template = resolve_prompt(meta.name)
+        result = getattr(agent, "last_llm_result", None)
+        model = getattr(result, "model", None) or (self.settings.llm_model if self.settings.llm_enabled else "null")
+        tokens_in = int(usage.get("tokens_in", 0))
+        tokens_out = int(usage.get("tokens_out", 0))
+        cost = getattr(result, "cost", None) or estimate_cost(model, tokens_in, tokens_out)
+        return {
+            "prompt_version": template.version if template else (meta.prompt_version or "v1"),
+            "prompt_digest": template.digest if template else None,
+            "model": model,
+            "model_provider": getattr(result, "provider", None) or "none",
+            "attempts": list(getattr(result, "attempts", None) or []),
+            "cost": cost,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+        }
+
+    def _record_llm_metrics(self, agent: str, provenance: dict[str, Any]) -> None:
+        """成本与 token 单列指标：只按 run 聚合看不出"是哪个模型在烧钱"。"""
+        labels = {"agent": agent, "model": provenance["model"] or "null"}
+        cost = float(provenance["cost"]["cost_usd"])
+        record_metric(self.session, name="llm.cost_usd", value=cost, labels=labels)
+        record_metric(self.session, name="llm.tokens_in", value=float(provenance.get("tokens_in", 0) or 0), labels=labels)
+        budget = float(getattr(self.settings, "llm_cost_budget_usd", 0) or 0)
+        if budget > 0 and cost > budget:
+            raise_alert(
+                self.session,
+                code="RUN_COST_OVER_BUDGET",
+                detail=f"{agent} 单次模型成本 {cost:.6f} USD，超过预算 {budget:.6f} USD（模型 {provenance['model']}，提示词 {provenance['prompt_version']}）",
+                ref_type="run",
+                ref_id=agent,
+                dedup_key=f"RUN_COST_OVER_BUDGET:{agent}",
+            )
+        token_budget = int(getattr(self.settings, "llm_token_budget", 0) or 0)
+        used = int(provenance.get("tokens_in", 0) or 0) + int(provenance.get("tokens_out", 0) or 0)
+        if token_budget > 0 and used > token_budget:
+            raise_alert(
+                self.session,
+                code="RUN_TOKEN_OVER_BUDGET",
+                detail=f"{agent} 单次 token 用量 {used}，超过预算 {token_budget}",
+                ref_type="run",
+                ref_id=agent,
+                dedup_key=f"RUN_TOKEN_OVER_BUDGET:{agent}",
+            )
+
     def _finish_failed(self, record: AgentRun, run_span, trace: str, code: str, started_perf: float, executor: ToolExecutor) -> None:
         record.status = "failed"
         record.error_code = code
+        # 失败也要能还原：否则"这次为什么错"只能看到错误码，看不到当时用的是哪套提示词
+        failed_meta = get_agent_meta(record.agent)
+        record.prompt_version = (failed_meta.prompt_version if failed_meta else None) or "v1"
+        record.model = self.settings.llm_model or ("null" if not self.settings.llm_enabled else None)
         record.duration_ms = max(int((time.perf_counter() - started_perf) * 1000), 0)
         record.finished_at = self.clock.now()
         self.session.flush()
@@ -266,7 +349,7 @@ class AgentRunner:
             )
         )
 
-    def _persist_action_log(self, agent: str, run_id: str, output: AgentOutput, executor: ToolExecutor) -> None:
+    def _persist_action_log(self, agent: str, run_id: str, output: AgentOutput, executor: ToolExecutor, provenance: dict[str, Any] | None = None) -> None:
         seq = next_value(self.session, "action_log")
         self.session.add(
             ActionLog(
@@ -282,9 +365,13 @@ class AgentRunner:
                 snapshot_version=self.session.execute(
                     select(AgentRun.snapshot_version).where(AgentRun.run_id == run_id)
                 ).scalar_one_or_none(),
-                prompt_version="v1",
-                model=executor.ctx.settings.llm_model or "null",
+                # 写死 v1 等于把"这次用的提示词版本"永久留成谜：改了提示词查不出是哪次开始变的
+                prompt_version=(provenance or {}).get("prompt_version") or "v1",
+                model=(provenance or {}).get("model") or executor.ctx.settings.llm_model or "null",
                 tool_trace=executor.trace(),
+                tokens_in=int((provenance or {}).get("tokens_in") or 0),
+                tokens_out=int((provenance or {}).get("tokens_out") or 0),
+                cost_usd=Decimal(str((provenance or {}).get("cost", {}).get("cost_usd", "0") or "0")),
                 decision="suggested",
                 trace_id=run_id,
                 created_at=datetime.now(UTC),

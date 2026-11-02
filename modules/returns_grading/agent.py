@@ -78,7 +78,7 @@ class ReturnsGradingAgent(BaseAgent):
             f"回写可售被拦下：{blocked_reason}。"
         )
         text, llm_result = self.explain(
-            PROMPT_PATH.read_text(encoding="utf-8"),
+            self.load_prompt(request, PROMPT_PATH),
             {
                 "rma_no": case["rma_no"],
                 "sku": case["sku"],

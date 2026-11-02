@@ -75,6 +75,7 @@ import P5Returns from "./pages/P5Returns";
 import P6Audit from "./pages/P6Audit";
 import P7Mock from "./pages/P7Mock";
 import P8Observability from "./pages/P8Observability";
+import P21AiGovernance from "./pages/P21AiGovernance";
 import P9Users from "./pages/P9Users";
 import P10Roles from "./pages/P10Roles";
 import P11Profile from "./pages/P11Profile";
@@ -120,6 +121,7 @@ type PageKey =
   | "p6"
   | "p7"
   | "p8"
+  | "p21"
   | "p9"
   | "p10"
   | "p11"
@@ -551,6 +553,15 @@ const PAGES: PageDef[] = [
     permission: "observability:read",
     desc: "链路 / 指标 / 告警",
     render: () => <P8Observability />,
+  },
+  {
+    key: "p21",
+    module: "组织与系统",
+    label: "AI 治理",
+    icon: <RobotOutlined />,
+    permission: "ai:govern",
+    desc: "Prompt 版本 / 模型成本 / 评测门禁",
+    render: () => <P21AiGovernance />,
   },
   {
     key: "p11",

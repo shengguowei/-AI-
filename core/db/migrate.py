@@ -58,6 +58,17 @@ COLUMN_PATCHES: list[tuple[str, str, list[tuple[str, str, str]]]] = [
             ("inbound_order_line", "qc_cycle", "INTEGER"),
         ],
     ),
+    (
+        "2026.11.02-ai-governance",
+        "AI 治理留痕：agent_run 增加 prompt 版本/指纹、模型与供应商、模型尝试链",
+        [
+            ("agent_run", "prompt_version", "VARCHAR(32)"),
+            ("agent_run", "prompt_digest", "VARCHAR(32)"),
+            ("agent_run", "model", "VARCHAR(64)"),
+            ("agent_run", "model_provider", "VARCHAR(32)"),
+            ("agent_run", "llm_attempts", "JSON"),
+        ],
+    ),
 ]
 
 

@@ -172,6 +172,15 @@ PERMISSIONS: list[dict[str, Any]] = [
     {"code": "workbench:cross", "name": "全公司总览", "group": "通用", "description": "跨部门查看八个部门的指标与待办", "sort": 30},
     # —— 系统 ——
     {"code": "observability:read", "name": "运行监控", "group": "系统", "description": "查看链路、指标与告警", "sort": 800},
+    # AI 治理与观测分开：看链路回答"这次为什么慢"，看治理回答"这次结果是谁写的、
+    # 花了多少钱、改了之后有没有变差"。后者涉及模型成本，不该对所有能看到监控的人开放。
+    {
+        "code": "ai:govern",
+        "name": "AI 治理与评测",
+        "group": "系统",
+        "description": "查看 Prompt 版本与模型成本、运行离线评测集、对比回归门禁",
+        "sort": 840,
+    },
     {"code": "mock:manage", "name": "仿真控制台", "group": "系统", "description": "注入故障、调整业务时钟、切换数据集", "sort": 810},
     {"code": "user:manage", "name": "用户管理", "group": "系统", "description": "新增、停用、重置账号", "sort": 820},
     {"code": "role:manage", "name": "角色权限", "group": "系统", "description": "调整角色与权限授予", "sort": 830},
@@ -225,6 +234,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "logistics:read",
             "observability:read",
             "inbound:read",
+            # 治理视角：管理层要能回答"AI 结果可不可信、花了多少钱"，但不给运行权
+            "ai:govern",
         ],
     },
     {

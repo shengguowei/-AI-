@@ -154,7 +154,7 @@ class DiscrepancyAgent(BaseAgent):
             f"本次未做任何调账。"
         )
         text, llm_result = self.explain(
-            PROMPT_PATH.read_text(encoding="utf-8"),
+            self.load_prompt(request, PROMPT_PATH),
             {
                 "sku": sku,
                 "warehouse_code": warehouse_code,

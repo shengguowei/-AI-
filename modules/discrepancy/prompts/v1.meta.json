@@ -1,0 +1,12 @@
+{
+  "applicable_models": ["*"],
+  "notes": "差异未复核前只能称差异，不得称丢失；结论必须给出可反证的假设。",
+  "changelog": [
+    {
+      "version": "v1",
+      "date": "2026-10-22",
+      "note": "首个可运行版本：账面/实盘差异归因，假设必须带 falsify_if，禁止直接调账类措辞。"
+    }
+  ],
+  "eval_cases": ["A2-DIFF-ROOT"]
+}

@@ -26,6 +26,7 @@ from apps.api.routers import (
     actions,
     agents,
     aging,
+    ai_governance,
     approvals,
     assistant,
     audit,
@@ -348,6 +349,7 @@ def create_app() -> FastAPI:
         chain.router,
         finance_fix.router,
         catalog.router,
+        ai_governance.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

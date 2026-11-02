@@ -5,6 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -12,6 +13,8 @@ from pydantic import BaseModel, Field
 from core.agents.grounding import GroundingReport, audit_text, grounding_hint
 from core.agents.llm import LLMClient, LLMResult, brief
 from core.agents.output import AgentOutput, Evidence
+from core.agents.prompts import PromptTemplate
+from core.agents.prompts import resolve as resolve_prompt
 from core.tools.spec import ToolContext, ToolExecutor
 
 
@@ -61,6 +64,36 @@ class BaseAgent(ABC):
         self.llm = llm
         # 最近一次数字落地校验的结果，runner 会读它写进 risks_and_gaps
         self.last_grounding: GroundingReport | None = None
+        # 本次实际使用的提示词模板（版本 + 内容指纹），runner 会读它落库。
+        # 没有它，运行记录里的 prompt_version 只能是硬编码常量，改了提示词查不出来。
+        self.last_prompt: PromptTemplate | None = None
+        # 最近一次模型调用的完整结果（含尝试顺序、失败原因、成本），runner 会读它落库
+        self.last_llm_result: LLMResult | None = None
+
+    # ------------------------------------------------------------------
+    def load_prompt(self, request: AgentRequest, fallback_path: Path | None = None) -> str:
+        """取本次要用的提示词正文，并把模板挂到 self.last_prompt。
+
+        优先走版本登记表（`modules/<agent>/prompts/vN.md`）；模块尚未按约定放文件时，
+        退化成"把当前文件当成 v1"，但 digest 仍然算——保证任何一次运行都能还原提示词。
+        """
+        
+        version = request.options.get("prompt_version") if request.options else None
+        template = resolve_prompt(self.name, str(version) if version else None)
+        if template is None and fallback_path is not None:
+            text = Path(fallback_path).read_text(encoding="utf-8")
+            import hashlib
+
+            template = PromptTemplate(
+                agent=self.name,
+                version=str(version or "v1"),
+                text=text,
+                digest=hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:12],
+                path=str(fallback_path),
+                changelog=[{"version": str(version or "v1"), "date": None, "note": "未纳入版本登记的即用文件"}],
+            )
+        self.last_prompt = template
+        return template.text if template else ""
 
     @abstractmethod
     def run(self, ctx: ToolContext, tools: ToolExecutor, request: AgentRequest) -> AgentOutput:
@@ -77,6 +110,8 @@ class BaseAgent(ABC):
         # 但先告诉它边界，能显著减少"整段被回退成模板"的情况。
         user = f"{grounding_hint(payload)}\n\n事实数据（JSON，唯一数字来源）：\n{brief(payload)}"
         result = self.llm.complete(system, user, fallback)
+        # 留痕用：运行器要把它写进 agent_run.llm_attempts，回答"这次是谁写的、试了几次"
+        self.last_llm_result = result
         if result.degraded:
             # 已经是模板了，没有可核对的东西
             self.last_grounding = GroundingReport(checked=0, unsupported=[])
@@ -88,10 +123,14 @@ class BaseAgent(ABC):
             return fallback, LLMResult(
                 text=fallback,
                 model=result.model,
+                provider=result.provider,
                 tokens_in=result.tokens_in,
                 tokens_out=result.tokens_out,
                 degraded=True,
                 error=f"numeric_grounding: 无出处的数字 {report.summary()}",
+                attempts=result.attempts,
+                duration_ms=result.duration_ms,
+                cost=result.cost,
             )
         return result.text, result
 
