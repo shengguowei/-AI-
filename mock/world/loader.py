@@ -32,6 +32,10 @@ from core.db.models import (
     DiscrepancyHypothesis,
     EventInbox,
     EvidenceItem,
+    FbaClaim,
+    FbaInventory,
+    FbaShipment,
+    FbaShipmentLine,
     FinChannelOrder,
     FinExpense,
     FinFixRequest,
@@ -102,6 +106,12 @@ WIPE_ORDER = [
     # 而 `current_step()` 是按 approval_id 查的，孤儿行不影响判断，只脏数据。
     # 但要注意**顺序**：先级次后主单（外键在 MySQL 下是真实的）。
     ApprovalStep,
+    # FBA 域：索赔与行明细都引用 fba_shipment（外键），必须在其之前清；
+    # 库存快照按 SKU × FC 独立，没有外键，放这里一起清干净。
+    FbaClaim,
+    FbaShipmentLine,
+    FbaShipment,
+    FbaInventory,
     IdempotencyKey,
     AgentRun,
     DiscrepancyHypothesis,
@@ -606,7 +616,7 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
     基线自带一批单子，页面一打开就有内容可看、有流程可走。
     """
     result = reset(session, clock, datasets=datasets or available_datasets() or ["sku_a_v1"], keep_faults=True)
-    from mock.world import chain_seed, demo_ops, fin_seed
+    from mock.world import chain_seed, demo_ops, fba_seed, fin_seed
 
     result["demo_ops"] = {
         **demo_ops.seed_pending_approvals(session, clock),
@@ -619,6 +629,9 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
         # 财务域的请款/结算/流水不依赖任何 Agent 运行，纯基线：没有它，
         # 财务模块三块菜单打开就是空表，而这恰恰是最先被点开的地方。
         **fin_seed.seed_finance(session, clock),
+        # FBA 域：货件七种状态 + 索赔 + 库存快照。排在货源之后（要读商品档案），
+        # 且必须在快照之后（库存页读的是最新快照，不是批次）。
+        **fba_seed.seed_fba(session, clock),
         # 货源链路：选品 → 上架 → 批次回填采购单。
         # 必须排在最后：它要读批次成本来定售价，也要读采购单来给选品填供应商。
         **chain_seed.seed_chain(session, clock),

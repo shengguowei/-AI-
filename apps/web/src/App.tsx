@@ -46,6 +46,7 @@ import {
   BranchesOutlined,
   FileDoneOutlined,
   FileTextOutlined,
+  GlobalOutlined,
   LineChartOutlined,
   MoneyCollectOutlined,
   PayCircleOutlined,
@@ -88,6 +89,7 @@ import P17InboundQc from "./pages/P17InboundQc";
 import P18Help from "./pages/P18Help";
 import P19Sourcing from "./pages/P19Sourcing";
 import P20Orders from "./pages/P20Orders";
+import P22Fba from "./pages/P22Fba";
 import F0Overview from "./pages/finance/F0Overview";
 import F1PayPool from "./pages/finance/F1PayPool";
 import F2Payments from "./pages/finance/F2Payments";
@@ -134,6 +136,7 @@ type PageKey =
   | "p18"
   | "p19"
   | "p20"
+  | "p22"
   | "f0"
   | "f1"
   | "f2"
@@ -307,6 +310,17 @@ const PAGES: PageDef[] = [
     permission: "logistics:read",
     desc: "在途批次 / ETA / 及时率",
     render: () => <P16Logistics />,
+  },
+  {
+    // FBA 排在「在途与入仓」之后：自有仓的到货看 p16，发到亚马逊的货看这一页。
+    // 两者的分界线是"收货方是谁"——收货方是我们还是平台，后续动作完全不同。
+    key: "p22",
+    module: "采购与物流",
+    label: "FBA 货件",
+    icon: <GlobalOutlined />,
+    permission: "fba:read",
+    desc: "海外仓货件 / 平台回执 / 索赔窗口 / FBA 库存",
+    render: () => <P22Fba />,
   },
   {
     key: "p13",

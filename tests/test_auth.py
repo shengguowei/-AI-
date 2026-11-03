@@ -638,20 +638,20 @@ EXPECTED_MENUS: dict[str, set[str]] = {
     "admin": {
         "workbench", "company", "replenishment", "discrepancy", "aging", "returns",
         "approval", "purchase", "logistics", "promotion", "service", "finance",
-        "users", "roles", "mock", "observability",
+        "users", "roles", "mock", "observability", "fba",
     },
     "zhangwei": {
         "workbench", "company", "replenishment", "discrepancy", "aging", "returns",
         "approval", "purchase", "logistics", "promotion", "service", "finance",
-        "observability",
+        "observability", "fba",
     },
     "liuyang": {"workbench", "replenishment", "discrepancy", "aging", "returns", "approval", "logistics"},
     "wangfang": {"workbench", "replenishment", "discrepancy", "aging", "returns", "approval"},
     "chenhao": {"workbench", "replenishment", "approval", "purchase", "logistics"},
-    "zhaomin": {"workbench", "replenishment", "aging", "returns", "promotion"},
+    "zhaomin": {"workbench", "replenishment", "aging", "returns", "promotion", "fba"},
     "sunli": {"workbench", "returns", "service"},
     "zhouqiang": {"workbench", "aging", "approval", "purchase", "finance"},
-    "wujun": {"workbench", "replenishment", "discrepancy", "purchase", "logistics"},
+    "wujun": {"workbench", "replenishment", "discrepancy", "purchase", "logistics", "fba"},
 }
 
 MENU_PERMISSION: dict[str, str] = {
@@ -671,6 +671,7 @@ MENU_PERMISSION: dict[str, str] = {
     "roles": "role:manage",
     "mock": "mock:manage",
     "observability": "observability:read",
+    "fba": "fba:read",
 }
 
 

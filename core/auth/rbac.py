@@ -168,6 +168,24 @@ PERMISSIONS: list[dict[str, Any]] = [
     # —— 物流 ——
     {"code": "logistics:read", "name": "在途与入仓", "group": "物流", "description": "查看在途批次、ETA 与入仓异常", "sort": 700},
     {"code": "logistics:track", "name": "更新运输跟踪", "group": "物流", "description": "登记 ETA 变更与到货异常", "sort": 710},
+    # FBA 单独一组权限而不是并进 logistics：管的东西不一样。
+    # logistics 管"发往自有仓的货到哪了"（收货方是我们）；FBA 管"发往亚马逊的货
+    # 平台认了多少、少的那部分在窗口期内去要钱"（收货方是平台）。
+    # 合并的后果是仓储作业员能看到索赔金额，而索赔涉及的是真金白银的损失。
+    {
+        "code": "fba:read",
+        "name": "FBA 货件与库存",
+        "group": "物流",
+        "description": "查看 FBA 货件台账、接收差异、索赔窗口与 FBA 库存库龄",
+        "sort": 720,
+    },
+    {
+        "code": "fba:manage",
+        "name": "FBA 货件作业",
+        "group": "物流",
+        "description": "建货件、推进状态、登记平台回执、提交与结案索赔",
+        "sort": 730,
+    },
     # —— 跨部门 ——
     {"code": "workbench:cross", "name": "全公司总览", "group": "通用", "description": "跨部门查看八个部门的指标与待办", "sort": 30},
     # —— 系统 ——
@@ -232,6 +250,7 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "service:read",
             "finance:read",
             "logistics:read",
+            "fba:read",
             "observability:read",
             "inbound:read",
             # 治理视角：管理层要能回答"AI 结果可不可信、花了多少钱"，但不给运行权
@@ -358,6 +377,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "aging:read",
             "aging:run",
             "returns:read",
+            # 运营看 FBA 库龄是为了做清货与促销，不需要动货件
+            "fba:read",
             "promotion:read",
             "promotion:draft",
             "listing:read",
@@ -437,6 +458,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "purchase:read",
             "logistics:read",
             "logistics:track",
+            # 物流协调是国内唯一能"去后台看回来"的岗位，FBA 货件由他录、也由他推进
+            "fba:read",
+            "fba:manage",
             "inbound:read",
         ],
     },

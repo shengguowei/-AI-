@@ -1674,3 +1674,231 @@ class Listing(Base):
     online_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_price_change_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# ---------------------------------------------------------------------------
+# FBA 域（2026-11 新增）
+#
+# 这一域解决的是一个很具体的现实问题：**货发到海外亚马逊运营中心（FC），但团队
+# 只能在国内的这套平台里管**。不能假设"打开卖家后台看一眼就行"——一线运营和物流
+# 在境内，后台在境外、账号受限、界面全英文、时区还差 12 小时；日常真正发生的动作是
+# "有人去后台查了一下，回来把数字录进我们的系统"。
+#
+# 由此推出三条不可省略的设计：
+#
+# ① **亚马逊侧数据是"抄回来的"，不是"流进来的"。** 所以每张表都带 `source`
+#    （manual 人工 / import 表格导入 / api 接口）与 `synced_at`（采集时间）。
+#    没有采集时间的数字在这里等于谣言：拿一个月前的接收数去判断要不要索赔，
+#    结论必然是错的，而且错得看不出来。
+#
+# ② **接收差异必须在本地算，不能等平台提醒。** 亚马逊的入库差异索赔有窗口期
+#    （默认按 270 天算），过期即永久损失，而平台不会主动告诉你"你还有 12 天"。
+#    国内平台若不自己建工单倒计时，这笔钱就是静默丢掉的。
+#
+# ③ **货件状态机要卡住"没填就不能往下走"。** 没有提单号就点"已发出"、没有回传
+#    接收数就点"已接收"，会让在途件数、差异、索赔三张报表同时失真——而失真的
+#    报表比空报表更危险，因为它看起来是对的。
+# ---------------------------------------------------------------------------
+
+
+class FbaShipment(Base):
+    """FBA 货件：发往一个亚马逊运营中心的一票货。
+
+    与 `inbound_order_line`（发往**自有仓**的采购行）刻意分表，原因不是"域不同"，
+    而是**收货方不同带来的口径差异**：
+
+    - 自有仓的到货是"我方收货员点确认"，收货数量由我们说了算；
+    - FBA 的到货是"亚马逊扫描入库后回传"，收货数量由对方说了算，而且经常少。
+      少了之后的处理不是"调整库存"，是**开索赔单**——这是两套完全不同的后续动作。
+
+    把两者塞进一张表，结果一定是"少收货"这一个数字同时被当成"仓库差异"和
+    "平台赔偿"的输入，两边都算错。
+
+    状态机（单向，不可跳级）：
+
+        draft ──→ packed ──→ booked ──→ in_transit ──→ customs ──→ received ──→ closed
+          │         │           │            │             │
+          └─────────┴───────────┴────────────┴─────────────┴──→ cancelled（仅未发出可取消）
+
+    `customs` 是可跳过的：快递/空运直飞不单独报清关状态，允许 in_transit → received。
+    `received` 之后不允许再改数量——亚马逊可能二次回传，但"改历史接收数"会让
+    已经发起的索赔失去依据；二次回传走 `sync_note` 记录，差异以首次回传为准。
+    """
+
+    __tablename__ = "fba_shipment"
+    __table_args__ = (
+        UniqueConstraint("shipment_no", name="uk_fba_shipment_no"),
+        # 台账默认按"状态 + 预计到仓"排序，缺索引时几百票货就开始慢
+        Index("ix_fba_ship_status_eta", "status", "eta"),
+        Index("ix_fba_ship_store_fc", "store_name", "fulfillment_center"),
+        Index("ix_fba_ship_platform_id", "platform_shipment_id"),
+    )
+
+    id: Mapped[str] = _id()
+    # 本地单号（FB-202611-0001）。**本地先有号，平台后给号**——这是国内团队的实际顺序：
+    # 先在自己的系统里把货件立起来、装箱、订舱，等亚马逊后台建好计划才拿到 FBA15xxxx。
+    shipment_no: Mapped[str] = mapped_column(String(32))
+    # 亚马逊货件号（FBA15XXXXXX）。草稿阶段为 NULL，`/sync` 时回填。
+    platform_shipment_id: Mapped[str | None] = mapped_column(String(32))
+    store_name: Mapped[str] = mapped_column(String(64))
+    marketplace: Mapped[str] = mapped_column(String(8), default="US")
+    # 亚马逊运营中心代码（ONT8 / FTW1 / IND9 …）。这是 FBA 与自有仓最直观的区别：
+    # 目的仓不是我们选的仓库，是亚马逊分配的 FC，改它要走"改仓"而不是"改地址"。
+    fulfillment_center: Mapped[str] = mapped_column(String(16))
+    destination_country: Mapped[str] = mapped_column(String(8), default="US")
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    mode: Mapped[str] = mapped_column(String(16), default="sea")
+    forwarder: Mapped[str | None] = mapped_column(String(64))
+    # 提单号 / 空运单号 / 快递单号。没有它就不能点"已发出"——这是唯一能证明货真的走了的字段。
+    tracking_no: Mapped[str | None] = mapped_column(String(64))
+    container_no: Mapped[str | None] = mapped_column(String(32))
+    etd: Mapped[date | None] = mapped_column(Date)
+    eta: Mapped[date | None] = mapped_column(Date)
+    # 实际开船/起飞日与实际到仓日。计划与实际的差值是入仓时效考核的唯一依据，
+    # 只留 eta 一个字段就无法回答"这票到底晚了几天"。
+    atd: Mapped[date | None] = mapped_column(Date)
+    ata: Mapped[date | None] = mapped_column(Date)
+    box_count: Mapped[int] = mapped_column(Integer, default=0)
+    # 冗余汇总，由行明细在状态流转时重算。列表页要按件数排序/汇总，
+    # 每次 SUM 子查询在货件上千后明显拖慢；冗余列有行明细兜底，算错能查出来。
+    qty_shipped: Mapped[int] = mapped_column(Integer, default=0)
+    qty_received: Mapped[int] = mapped_column(Integer, default=0)
+    weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
+    volume_cbm: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    # 费用三段分开记：头程（给货代）、关税（给海关）、入库配置费（给亚马逊）。
+    # 合成一个"运费"就没法回答财务最爱问的那句"这笔钱是谁收走的"。
+    first_leg_cost_usd: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    duty_cost_usd: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    inbound_config_fee_usd: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    # 经手人三段：建单、发运、接收。与采购的"下单/审批/收货"同思路——
+    # 出问题时要能找到"是谁把这票货发出去的"，而不是只看到一条 system。
+    created_by: Mapped[str] = mapped_column(String(64))
+    shipped_by: Mapped[str | None] = mapped_column(String(64))
+    received_by: Mapped[str | None] = mapped_column(String(64))
+    closed_by: Mapped[str | None] = mapped_column(String(64))
+    # 数据来源：manual 手工录入 / import 导表 / api 接口同步
+    source: Mapped[str] = mapped_column(String(16), default="manual")
+    # 最近一次"从平台看回来"的时间。这是本域最重要的一个字段：
+    # 它决定这条记录能不能被用来做判断（见 `/fba/sync-status`）。
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sync_note: Mapped[str | None] = mapped_column(String(240))
+    note: Mapped[str | None] = mapped_column(String(240))
+    cancel_reason: Mapped[str | None] = mapped_column(String(240))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FbaShipmentLine(Base):
+    """货件里的 SKU 行：计划多少、实发多少、亚马逊接收多少。
+
+    三个数量必须分开存，而不是只存"实发"和"接收"：
+    计划数回答"我本来想发多少"（改计划要重新报备），实发数回答"我到底装了多少"
+    （报关与提单要一致），接收数回答"亚马逊认了多少"（索赔的唯一依据）。
+    三者中任意两个合并，都会让差异归因变成猜。
+    """
+
+    __tablename__ = "fba_shipment_line"
+    __table_args__ = (
+        # 同一货件里同一 SKU 汇总成一行。允许重复行会让"件数"在列表页被算两遍。
+        UniqueConstraint("shipment_id", "sku", name="uk_fba_line_ship_sku"),
+    )
+
+    id: Mapped[str] = _id()
+    shipment_id: Mapped[str] = mapped_column(String(32), ForeignKey("fba_shipment.id"))
+    sku: Mapped[str] = mapped_column(String(64))
+    asin: Mapped[str | None] = mapped_column(String(32))
+    msku: Mapped[str | None] = mapped_column(String(96))
+    product_title: Mapped[str | None] = mapped_column(String(200))
+    qty_planned: Mapped[int] = mapped_column(Integer, default=0)
+    qty_shipped: Mapped[int] = mapped_column(Integer, default=0)
+    qty_received: Mapped[int] = mapped_column(Integer, default=0)
+    box_count: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FbaClaim(Base):
+    """接收差异索赔工单（短少 / 破损）。
+
+    为什么必须有这张表，而不是在货件行上标个"差异=12"就完事：
+    差异只是一个数字，索赔是一个**有截止日期、有证据、有结果**的流程。三个状态缺一不可：
+
+    - `open`：已发现差异，还没提交。**倒计时从货件接收日开始走**，这是最容易被忽略的阶段；
+    - `submitted`：已提交，等亚马逊裁定（现实里要等 1–3 个月）；
+    - `accepted / rejected`：有了结果，赔付金额落 `amount_usd`；
+    - `expired`：窗口过了还没提交，等于**钱已经丢了**。这个状态不是"未完成"，
+      而是要进月度损失报表的事实——所以它必须是一个独立终态，不能和 `open` 混在一起。
+
+    `window_days` 存在行上而不是读全局配置：政策会变，历史工单必须保留"当时按多少天算的"。
+    """
+
+    __tablename__ = "fba_claim"
+    __table_args__ = (
+        UniqueConstraint("claim_no", name="uk_fba_claim_no"),
+        Index("ix_fba_claim_status_window", "status", "window_end"),
+    )
+
+    id: Mapped[str] = _id()
+    claim_no: Mapped[str] = mapped_column(String(32))
+    shipment_id: Mapped[str] = mapped_column(String(32), ForeignKey("fba_shipment.id"))
+    # 冗余货件号：索赔台账要在不看货件表的情况下能读，且货件被重置后工单仍可追溯。
+    shipment_no: Mapped[str] = mapped_column(String(32))
+    platform_shipment_id: Mapped[str | None] = mapped_column(String(32))
+    sku: Mapped[str] = mapped_column(String(64))
+    # shortage 短少 / damaged 破损
+    claim_type: Mapped[str] = mapped_column(String(16), default="shortage")
+    qty_short: Mapped[int] = mapped_column(Integer, default=0)
+    qty_damaged: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    window_days: Mapped[int] = mapped_column(Integer, default=270)
+    window_end: Mapped[date] = mapped_column(Date)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    amount_usd: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    # 证据清单（装箱单号、签收单、开箱照片文件名）。空证据提交上去基本必被驳回，
+    # 所以提交前会校验它非空——这条规则写在路由里，不写在注释里。
+    evidence: Mapped[list[str] | None] = mapped_column(JSONType)
+    note: Mapped[str | None] = mapped_column(String(240))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FbaInventory(Base):
+    """FBA 库存快照（按 SKU × FC × 采集日）。
+
+    与自有仓的 `inventory_snapshot` 分表，因为 FBA 的库存结构多两层：
+
+    - **在途/在接收**（inbound）：货已发出、亚马逊还没上架。这部分既不算可售，
+      也不能当"没有"——它正是断货判断里最容易漏掉的一块；
+    - **库龄分段**：长期仓储费按 181/271/365 天分段计费，"可售 800 件"里有 300 件
+      已经放了 300 天，结论完全相反。只存一个总数，滞销就永远发现不了。
+
+    快照按日存，不覆盖：FBA 库存的变化原因（卖出、退货、移除）只有对比两天才能看出来。
+    """
+
+    __tablename__ = "fba_inventory"
+    __table_args__ = (
+        UniqueConstraint("sku", "fulfillment_center", "snapshot_date", name="uk_fba_inv_sku_fc_date"),
+        Index("ix_fba_inv_date", "snapshot_date"),
+    )
+
+    id: Mapped[str] = _id()
+    sku: Mapped[str] = mapped_column(String(64))
+    marketplace: Mapped[str] = mapped_column(String(8), default="US")
+    fulfillment_center: Mapped[str] = mapped_column(String(16))
+    snapshot_date: Mapped[date] = mapped_column(Date)
+    available_qty: Mapped[int] = mapped_column(Integer, default=0)
+    reserved_qty: Mapped[int] = mapped_column(Integer, default=0)
+    inbound_qty: Mapped[int] = mapped_column(Integer, default=0)
+    unfulfillable_qty: Mapped[int] = mapped_column(Integer, default=0)
+    age_0_90: Mapped[int] = mapped_column(Integer, default=0)
+    age_91_180: Mapped[int] = mapped_column(Integer, default=0)
+    age_181_270: Mapped[int] = mapped_column(Integer, default=0)
+    age_271_365: Mapped[int] = mapped_column(Integer, default=0)
+    age_365_plus: Mapped[int] = mapped_column(Integer, default=0)
+    # 当月仓储费与其中的长期仓储费。拆开记是因为前者是"贵不贵"，后者是"该不该清"。
+    storage_fee_usd: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    long_term_storage_fee_usd: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    source: Mapped[str] = mapped_column(String(16), default="manual")
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

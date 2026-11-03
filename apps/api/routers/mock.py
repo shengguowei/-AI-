@@ -12,7 +12,7 @@ from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import Batch, EventInbox, InboundOrderLine, InventoryLedger, ReturnCase
 from core.errors import invalid_argument, not_found
-from mock.world import chain_seed, demo_ops, eventgen, fin_seed, loader
+from mock.world import chain_seed, demo_ops, eventgen, fba_seed, fin_seed, loader
 from mock.world import faults as faults_module
 from mock.world import invariants as invariants_module
 
@@ -94,6 +94,9 @@ def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
             **fin_seed.seed_finance(ctx.session, ctx.clock),
             # 货源链路（选品 / 上架 / 批次回填）依赖批次成本与采购单，必须排在财务之后。
             **chain_seed.seed_chain(ctx.session, ctx.clock),
+            # FBA 基线：重置后货件台账、索赔与库存不应变成空表。
+            # 排在最后：它要读商品档案与上架记录来填 SKU / 店铺。
+            **fba_seed.seed_fba(ctx.session, ctx.clock),
         }
     return respond(ctx, result)
 
