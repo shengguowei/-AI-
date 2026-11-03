@@ -68,6 +68,8 @@ from core.db.models import (
     PurchasePlan,
     QcTask,
     ReturnCase,
+    ReviewEvent,
+    ReviewItem,
     SalesDaily,
     SequenceCounter,
     SourcingCandidate,
@@ -101,6 +103,11 @@ WIPE_ORDER = [
     ToolCall,
     ActionLog,
     ActionRequest,
+    # 审核轨迹引用 review_item（外键），必须先清；事项本身引用 approval 的 id
+    # 但是字符串而非外键，所以排在 Approval 前后都行——放在它前面是为了
+    # 读顺序时能看出"审核域整体在审批域之前清"。
+    ReviewEvent,
+    ReviewItem,
     Approval,
     # 审批级次必须跟着审批单一起清：留着会变成指向已删除审批单的孤儿行，
     # 而 `current_step()` 是按 approval_id 查的，孤儿行不影响判断，只脏数据。
@@ -616,7 +623,7 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
     基线自带一批单子，页面一打开就有内容可看、有流程可走。
     """
     result = reset(session, clock, datasets=datasets or available_datasets() or ["sku_a_v1"], keep_faults=True)
-    from mock.world import chain_seed, demo_ops, fba_seed, fin_seed
+    from mock.world import chain_seed, demo_ops, fba_seed, fin_seed, review_seed
 
     result["demo_ops"] = {
         **demo_ops.seed_pending_approvals(session, clock),
@@ -632,6 +639,9 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
         # FBA 域：货件七种状态 + 索赔 + 库存快照。排在货源之后（要读商品档案），
         # 且必须在快照之后（库存页读的是最新快照，不是批次）。
         **fba_seed.seed_fba(session, clock),
+        # 审核台基线：把已终态的审批单回填成"已决策"事项。没有它，审核台上的
+        # "已完成"页签和采纳率/抽检指标在演示里全是从 0 开始的空图。
+        **review_seed.seed_review(session, clock),
         # 货源链路：选品 → 上架 → 批次回填采购单。
         # 必须排在最后：它要读批次成本来定售价，也要读采购单来给选品填供应商。
         **chain_seed.seed_chain(session, clock),

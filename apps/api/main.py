@@ -51,6 +51,7 @@ from apps.api.routers import (
     purchasing,
     replenishment,
     returns,
+    review,
     revisions,
     service,
     workbench,
@@ -144,12 +145,19 @@ def _seed_approval_rules() -> None:
     from datetime import UTC, datetime
 
     from core.gate import approval as approval_gate
+    from core.review import channel as review_channel
 
     with get_session() as session:
         added = approval_gate.seed_rules(session, now=datetime.now(UTC))
+        # 审核规则同样属于配置：老库升级上来时 review_rule 是空的，
+        # 此时新建的审核事项能落库，但"多久算超时、超时升给谁"没有依据，
+        # 列表里所有事项的剩余时间都会显示成兜底值，看起来像功能坏了。
+        review_added = review_channel.seed_rules(session, now=datetime.now(UTC))
         session.commit()
     if added:
         log.info("审批链规则已补种：+%s 级", added)
+    if review_added:
+        log.info("审核规则已补种：+%s 条", review_added)
 
 
 def _seed_identity() -> None:
@@ -366,6 +374,9 @@ def create_app() -> FastAPI:
         purchasing.router,
         logistics.router,
         fba.router,
+        # 审核与决策台：跨模块的统一待办池。它的「事项」引用审批/索赔/差异，
+        # 本身不产生业务单据，所以放在所有业务路由之后注册。
+        review.router,
         operations.router,
         service.router,
         finance.router,

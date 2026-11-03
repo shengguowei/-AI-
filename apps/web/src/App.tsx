@@ -19,6 +19,7 @@ import {
   ApartmentOutlined,
   AuditOutlined,
   BookOutlined,
+  CheckSquareOutlined,
   ClusterOutlined,
   DashboardOutlined,
   ExperimentOutlined,
@@ -90,6 +91,7 @@ import P18Help from "./pages/P18Help";
 import P19Sourcing from "./pages/P19Sourcing";
 import P20Orders from "./pages/P20Orders";
 import P22Fba from "./pages/P22Fba";
+import P23Review from "./pages/P23Review";
 import F0Overview from "./pages/finance/F0Overview";
 import F1PayPool from "./pages/finance/F1PayPool";
 import F2Payments from "./pages/finance/F2Payments";
@@ -137,6 +139,7 @@ type PageKey =
   | "p19"
   | "p20"
   | "p22"
+  | "p23"
   | "f0"
   | "f1"
   | "f2"
@@ -265,6 +268,17 @@ const PAGES: PageDef[] = [
     permission: "inbound:read",
     desc: "八道卡点 / 异常回流",
     render: () => <P17InboundQc />,
+  },
+  {
+    // 审核台排在审批页之前：日常入口是"今天有什么事要处理"，而不是"翻审批历史"。
+    // 两页分工：这里管处理过程（认领/倒计时/升级/抽检），P6 管单据结果与回放。
+    key: "p23",
+    module: "决策与审计",
+    label: "审核与决策",
+    icon: <CheckSquareOutlined />,
+    permission: "review:read",
+    desc: "统一待办 / 认领 / 超时升级 / 批量 / 抽检",
+    render: () => <P23Review />,
   },
   {
     key: "p6",

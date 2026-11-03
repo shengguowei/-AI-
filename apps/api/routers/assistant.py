@@ -76,6 +76,7 @@ ACTION_PAGE_PERMISSION: dict[str, str] = {
     "p15": "finance:read",
     "p16": "logistics:read",
     "p22": "fba:read",
+    "p23": "review:read",
     "p17": "inbound:read",
     "p18": "profile:view",
 }

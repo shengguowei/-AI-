@@ -12,7 +12,7 @@ from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import Batch, EventInbox, InboundOrderLine, InventoryLedger, ReturnCase
 from core.errors import invalid_argument, not_found
-from mock.world import chain_seed, demo_ops, eventgen, fba_seed, fin_seed, loader
+from mock.world import chain_seed, demo_ops, eventgen, fba_seed, fin_seed, loader, review_seed
 from mock.world import faults as faults_module
 from mock.world import invariants as invariants_module
 
@@ -97,6 +97,10 @@ def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
             # FBA 基线：重置后货件台账、索赔与库存不应变成空表。
             # 排在最后：它要读商品档案与上架记录来填 SKU / 店铺。
             **fba_seed.seed_fba(ctx.session, ctx.clock),
+            # 审核台基线：把已终态审批单回填成"已决策"事项，并补种 SLA 规则。
+            # 必须排在 demo_ops.seed_pending_approvals 之后（要先有审批单），
+            # 但它只读已终态的单，不碰待审的，顺序上不会互相干扰。
+            **review_seed.seed_review(ctx.session, ctx.clock),
         }
     return respond(ctx, result)
 

@@ -70,6 +70,13 @@ DECISIONS: dict[str, str] = {
     "product_created": "新品建档",
     "sourcing_created": "选品候选新建",
     "sourcing_decided": "选品决策",
+    # 审核台的每一次表态都要单独可查：这是"人对着 AI 建议做了什么"的唯一一手记录。
+    # 与业务模块自己的审计不重复——那边记的是"审批单被通过了"，
+    # 这边记的是"谁在审核台上、基于什么原因、采纳还是改了还是否了"。
+    "review_decided": "审核决策",
+    "review_batch_approved": "审核批量采纳",
+    "review_sampled": "审核抽检",
+    "review_rule_updated": "审核规则调整",
 }
 
 

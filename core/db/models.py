@@ -1902,3 +1902,156 @@ class FbaInventory(Base):
     source: Mapped[str] = mapped_column(String(16), default="manual")
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# ---------------------------------------------------------------------------
+# 审核与决策域（2026-11 新增）
+#
+# 这块解决的是「AI 给了建议、单据也立起来了，但人到底什么时候看、看完怎么表态」
+# 这一整段空白。改造之前，人的动作只有两个入口：
+#   - P6 审批页：一张表 + 通过/驳回两个按钮；
+#   - 各业务页自己的按钮（核销、提交索赔、转采购单）。
+# 这两个入口共同的毛病是**没有"处理过程"**：谁先看到的、谁认领了、卡了多久、
+# 为什么否、驳回理由能不能统计——全部没有。国内商家后台（千牛、京东商家后台、
+# 拼多多商家后台）在这一层的做法高度一致：统一待办池 + 认领 + 倒计时 + 原因码 +
+# 抽检。这一域就是把这几件事补上。
+#
+# 三个刻意的取舍：
+# ① **不复制"超时自动同意"**。淘宝的退款超时自动同意是对买家的兜底，方向是对外；
+#    这里的单子是"要不要花这笔钱 / 要不要改这笔库存"，超时自动同意等于无人签字放行。
+#    所以超时只允许升级（小二介入）或告警，`auto_approve` 在服务层被硬拒。
+# ② **改后重提必须重新走审批**。允许"改一下就通过"等于给了审核人绕过金额档位的后门。
+# ③ **拒绝也要有结构**。原因码是枚举而不是自由文本，否则"驳回原因"永远统计不出来，
+#    下个月还会因为同一个原因驳同一类单。
+# ---------------------------------------------------------------------------
+
+# 还在等人处理的状态。`returned` 是"退回发起方补充材料"，单子没结束，
+# 只是暂时不在处理人手里——把它算成终态，补充完就没人接着看了。
+OPEN_REVIEW_STATUSES: tuple[str, ...] = ("pending", "claimed", "escalated", "returned")
+
+
+class ReviewItem(Base):
+    """审核事项：一个业务对象在审核台上的一次"待表态"。
+
+    **为什么不把审核状态直接加到 approval / fba_claim 上。**
+    这三类对象的状态机是各自业务的核心（审批要分级、索赔有平台裁定），
+    往上面再加一套"认领/超时/抽检"字段，会让两边状态互相打架：审批单 approved 了，
+    审核事项还 claimed；索赔 expired 了，审核事项还 pending。所以审核域是一层
+    **队列视图 + 处置记录**，业务状态仍以原表为准，`(source_type, source_id)` 唯一。
+
+    这个唯一键还有第二个作用：**驳回后不会自动重新入池**。否则运营驳回一张差异单，
+    下次刷新又出现一张一模一样的，人只会学会无视这个列表。
+    """
+
+    __tablename__ = "review_item"
+    __table_args__ = (
+        UniqueConstraint("source_type", "source_id", name="uk_review_source"),
+        UniqueConstraint("review_no", name="uk_review_no"),
+        # 列表默认「待处理 + 按到期时间升序」：快超时的必须排在最上面
+        Index("ix_review_status_due", "status", "due_at"),
+        Index("ix_review_assignee", "assignee", "status"),
+        Index("ix_review_role", "assign_role", "status"),
+    )
+
+    id: Mapped[str] = _id()
+    review_no: Mapped[str] = mapped_column(String(32))
+    # approval 审批单 / fba_claim 索赔工单 / discrepancy 账实差异
+    source_type: Mapped[str] = mapped_column(String(24))
+    source_id: Mapped[str] = mapped_column(String(64))
+    # 冗余业务单号：审核台要在不联表的情况下就能读，且源对象被重置后仍可追溯
+    source_no: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(120))
+    summary: Mapped[str] = mapped_column(String(400))
+    # low / medium / high。风险等级决定"能不能批量、要不要升级"，
+    # 不是装饰：批量按钮只对 low 开放。
+    risk_level: Mapped[str] = mapped_column(String(8), default="medium")
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
+    currency: Mapped[str | None] = mapped_column(String(3))
+    # AI/系统的原始建议（action / payload / rationale / confidence / agent）。
+    # 存快照而不是读实时对象：**人审的是当时那个建议**，事后业务数据变了，
+    # 复盘"为什么会同意"必须还能看到当时的依据。
+    suggested: Mapped[Any | None] = mapped_column(JSONType)
+    # 人实际决定的内容（改后通过时的终稿）。与 suggested 的差异就是"人改了什么"，
+    # 这是判断建议质量最直接的一手数据。
+    final_action: Mapped[Any | None] = mapped_column(JSONType)
+    evidence: Mapped[Any | None] = mapped_column(JSONType)
+
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    # 认领人 / 应审角色。`assign_role` 一直有值（决定"该谁看"），
+    # `assignee` 只在被认领后才有值（决定"谁正在看"）。
+    assignee: Mapped[str | None] = mapped_column(String(64))
+    assign_role: Mapped[str] = mapped_column(String(32))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 认领租约。没有它，一个人点开抽屉去倒杯水，这张单就永远挂在他名下了。
+    claim_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    decision: Mapped[str | None] = mapped_column(String(16))
+    reason_code: Mapped[str | None] = mapped_column(String(32))
+    decision_note: Mapped[str | None] = mapped_column(String(400))
+    decided_by: Mapped[str | None] = mapped_column(String(64))
+    decided_by_role: Mapped[str | None] = mapped_column(String(32))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    sla_hours: Mapped[int] = mapped_column(Integer, default=24)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # 超时动作：escalate 升级 / alert 仅告警 / return 退回补充。
+    # 刻意没有 auto_approve（见本段开头）。
+    timeout_action: Mapped[str] = mapped_column(String(16), default="escalate")
+    # 超时动作执行过一次的时间。没有它，每次刷新列表都会重复升级一遍。
+    sla_action_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    escalate_level: Mapped[int] = mapped_column(Integer, default=1)
+    # 抽检不合格被打回的次数。同一张单被打回两次，问题多半不在单上而在人上。
+    rework_count: Mapped[int] = mapped_column(Integer, default=0)
+
+    sample_status: Mapped[str] = mapped_column(String(16), default="none")
+    sampled_by: Mapped[str | None] = mapped_column(String(64))
+    sampled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sample_note: Mapped[str | None] = mapped_column(String(240))
+
+    snapshot_version: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ReviewEvent(Base):
+    """审核轨迹：认领、驳回、升级、超时、抽检，每一步一条。
+
+    单独成表而不是往 `payload` 里追加数组，原因和审批级次一样：
+    轨迹要能按时间查、按动作统计（"这个月有多少单是靠超时升级才动的"），
+    塞进 JSON 就只剩"能读"这一个用途。
+    """
+
+    __tablename__ = "review_event"
+    __table_args__ = (Index("ix_review_event_item", "review_id", "created_at"),)
+
+    id: Mapped[str] = _id()
+    review_id: Mapped[str] = mapped_column(String(32), ForeignKey("review_item.id"))
+    action: Mapped[str] = mapped_column(String(24))
+    actor: Mapped[str] = mapped_column(String(64))
+    role: Mapped[str | None] = mapped_column(String(32))
+    from_status: Mapped[str | None] = mapped_column(String(16))
+    to_status: Mapped[str | None] = mapped_column(String(16))
+    reason_code: Mapped[str | None] = mapped_column(String(32))
+    note: Mapped[str | None] = mapped_column(String(400))
+    payload: Mapped[Any | None] = mapped_column(JSONType)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ReviewRule(Base):
+    """审核规则：某类事项、某个风险等级，多久必须处理完、超时怎么办、归谁审。
+
+    `risk_level = "any"` 是兜底档：没有更具体的行时用它。这样新增一个风险等级
+    不会让事项直接没有 SLA（没有 SLA 的事项在列表里永远显示"还剩 --"，等于没人管）。
+    """
+
+    __tablename__ = "review_rule"
+    __table_args__ = (UniqueConstraint("source_type", "risk_level", name="uk_review_rule"),)
+
+    id: Mapped[str] = _id()
+    source_type: Mapped[str] = mapped_column(String(24))
+    risk_level: Mapped[str] = mapped_column(String(8), default="any")
+    sla_hours: Mapped[int] = mapped_column(Integer, default=24)
+    timeout_action: Mapped[str] = mapped_column(String(16), default="escalate")
+    assign_role: Mapped[str] = mapped_column(String(32))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

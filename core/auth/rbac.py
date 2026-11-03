@@ -127,6 +127,34 @@ PERMISSIONS: list[dict[str, Any]] = [
     {"code": "approval:read", "name": "查看审批", "group": "审批", "description": "查看待办与历史审批单", "sort": 200},
     {"code": "approval:decide", "name": "审批与驳回", "group": "审批", "description": "对审批单做出通过或驳回决定", "sort": 210},
     {"code": "audit:read", "name": "审计与回放", "group": "审批", "description": "查看动作日志、证据链与运行回放", "sort": 220},
+    # —— 审核与决策台 ——
+    # 与 approval:* 分开而不是复用，因为两者管的不是一件事：
+    # approval:* 管的是"审批单能不能过"，这三个管的是"这件事有没有人在管、
+    # 卡了多久、为什么否、谁抽查过"。一张审批单可以在审核台里被认领、升级、
+    # 要求补充，而审批单自身的状态一点没变——混成一套权限就表达不了这种差别。
+    {
+        "code": "review:read",
+        "name": "审核待办",
+        "group": "审批",
+        "description": "查看跨模块的待审事项、处理轨迹与抽检结果",
+        "sort": 230,
+    },
+    {
+        "code": "review:decide",
+        "name": "认领与决策",
+        "group": "审批",
+        "description": "认领事项、采纳/改后重提/驳回/升级/要求补充（业务单据仍受各自审批规则约束）",
+        "sort": 240,
+    },
+    {
+        "code": "review:supervise",
+        "name": "抽检与规则",
+        "group": "审批",
+        # 抽检权单独给，是因为"审核人自己抽自己"等于没有复核；
+        # 规则（SLA 与超时动作）能改，等于能决定"多急算急"，同属管理动作。
+        "description": "随机抽检已决策事项、认定不合格并打回重审、调整 SLA 与超时动作",
+        "sort": 250,
+    },
     # —— 采购 ——
     # 2026-10 起这五个部门域都有了真实页面与接口，`reserved` 标记全部摘掉。
     # 保留这个字段本身：下次新增权限点但接口没跟上时，仍应标出来而不是假装完备。
@@ -255,6 +283,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "inbound:read",
             # 治理视角：管理层要能回答"AI 结果可不可信、花了多少钱"，但不给运行权
             "ai:govern",
+            "review:read",
+            "review:decide",
+            "review:supervise",
         ],
     },
     {
@@ -281,7 +312,10 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "logistics:read",
             "inbound:read",
             "inbound:qc",
-        ],
+        
+            "review:read",
+            "review:decide",
+            "review:supervise",],
     },
     {
         "code": "wh_operator",
@@ -301,7 +335,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "approval:read",
             "inbound:read",
             "inbound:qc",
-        ],
+        
+            "review:read",],
     },
     {
         "code": "pur_buyer",
@@ -319,7 +354,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "catalog:write",
             "logistics:read",
             "approval:read",
-        ],
+        
+            "review:read",],
     },
     {
         "code": "pur_manager",
@@ -339,7 +375,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "approval:read",
             "approval:decide",
             "audit:read",
-        ],
+        
+            "review:read",
+            "review:decide",],
     },
     {
         "code": "pur_head",
@@ -362,7 +400,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "approval:read",
             "approval:decide",
             "audit:read",
-        ],
+        
+            "review:read",
+            "review:decide",],
     },
     {
         "code": "ops_specialist",
@@ -382,7 +422,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "promotion:read",
             "promotion:draft",
             "listing:read",
-        ],
+        
+            "review:read",
+            "review:decide",],
     },
     {
         "code": "cs_agent",
@@ -397,7 +439,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "returns:run",
             "service:read",
             "service:case",
-        ],
+        
+            "review:read",],
     },
     {
         "code": "fin_analyst",
@@ -416,7 +459,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "finance:draft",
             "finance:settle",
             "approval:read",
-        ],
+        
+            "review:read",],
     },
     {
         "code": "fin_controller",
@@ -442,7 +486,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             # 不含 approve 之类的决定权，避免"改数据的人还能改审计"。
             "audit:read",
             "approval:read",
-        ],
+        
+            "review:read",],
     },
     {
         "code": "log_coordinator",
@@ -462,7 +507,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "fba:read",
             "fba:manage",
             "inbound:read",
-        ],
+        
+            "review:read",
+            "review:decide",],
     },
 ]
 

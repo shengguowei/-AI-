@@ -638,20 +638,20 @@ EXPECTED_MENUS: dict[str, set[str]] = {
     "admin": {
         "workbench", "company", "replenishment", "discrepancy", "aging", "returns",
         "approval", "purchase", "logistics", "promotion", "service", "finance",
-        "users", "roles", "mock", "observability", "fba",
+        "users", "roles", "mock", "observability", "fba", "review",
     },
     "zhangwei": {
         "workbench", "company", "replenishment", "discrepancy", "aging", "returns",
         "approval", "purchase", "logistics", "promotion", "service", "finance",
-        "observability", "fba",
+        "observability", "fba", "review",
     },
-    "liuyang": {"workbench", "replenishment", "discrepancy", "aging", "returns", "approval", "logistics"},
-    "wangfang": {"workbench", "replenishment", "discrepancy", "aging", "returns", "approval"},
-    "chenhao": {"workbench", "replenishment", "approval", "purchase", "logistics"},
-    "zhaomin": {"workbench", "replenishment", "aging", "returns", "promotion", "fba"},
-    "sunli": {"workbench", "returns", "service"},
-    "zhouqiang": {"workbench", "aging", "approval", "purchase", "finance"},
-    "wujun": {"workbench", "replenishment", "discrepancy", "purchase", "logistics", "fba"},
+    "liuyang": {"workbench", "replenishment", "discrepancy", "aging", "returns", "approval", "logistics", "review"},
+    "wangfang": {"workbench", "replenishment", "discrepancy", "aging", "returns", "approval", "review"},
+    "chenhao": {"workbench", "replenishment", "approval", "purchase", "logistics", "review"},
+    "zhaomin": {"workbench", "replenishment", "aging", "returns", "promotion", "fba", "review"},
+    "sunli": {"workbench", "returns", "service", "review"},
+    "zhouqiang": {"workbench", "aging", "approval", "purchase", "finance", "review"},
+    "wujun": {"workbench", "replenishment", "discrepancy", "purchase", "logistics", "fba", "review"},
 }
 
 MENU_PERMISSION: dict[str, str] = {
@@ -672,6 +672,7 @@ MENU_PERMISSION: dict[str, str] = {
     "mock": "mock:manage",
     "observability": "observability:read",
     "fba": "fba:read",
+    "review": "review:read",
 }
 
 
