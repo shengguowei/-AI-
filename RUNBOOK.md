@@ -97,6 +97,10 @@ python scripts/backup.py --restore <file> --yes
 | LLM 全超时 | `LLM_BASE_URL` / 密钥 | 会自动降级为模板输出，业务可用；**改完 `.env` 必须 `launcher.py restart`**——`get_settings()` 是进程级单例（`core/config.py:154`），不重启配置不会生效 |
 | 告警列表满屏「Agent 降级运行（无 LLM）」 | `curl /api/v1/health` 看 `llm_mode` | `llm_mode=null` 说明 `.env` 里 `LLM_BASE_URL`/`LLM_MODEL` 为空，`get_llm()` 返回 `NullLLM`，每次运行都会记一条 `RUN_DEGRADED`（`core/obs/alerts.py:24`）。这是设计行为不是故障：数值与方案不受影响，只有措辞回落模板。配好 `.env` 并重启后新运行为 `live`；已积压的 open 告警用 `POST /api/v1/observability/alerts/{alert_no}/ack` 逐条确认 |
 | 数字看着不对 | P2/P4 的公式说明与证据 | 数值全部来自确定性计算工具，可点证据看 `source_table#source_pk` |
+| 审核台空列表 / 待办数与审批页对不上 | 审核池是**读时补**的：打开页面才把新审批单、FBA 索赔、账实差异补进池子 | 先刷新一次；仍是空就看 `review_item` 里 `status` 是否已被置 `cancelled`（源单据已终结即出池，这是设计） |
+| 日志反复出现「审核池维护失败（数据库忙），本轮跳过」 | `core/review/channel.py::maintain()` 吞了 `OperationalError` | 单条是正常兜底（读接口不该因维护失败而 500）；持续出现说明库锁争用严重，按第 5 节单写者原则排查，别开多 worker |
+| 审核单超时了但状态没变 | 超时由 `sweep()` 在读接口前顺带跑，没有独立定时任务 | 打开一次审核台或调一次 `/review/items` 即触发；要求"到点必变"时需加调度器，当前是演示口径 |
+| 想改"多久算超时/超时怎么办" | P23 底部规则表（需 `review:supervise`） | 下拉里**没有** `auto_approve`，服务层对它会直接报规则违例——这不是配置项缺失 |
 
 ---
 
@@ -139,8 +143,10 @@ schema 版本记录在 `schema_migration` 表，启动时会比对；出现「�
 
 ---
 
-## 7. 值班看三个数
+## 7. 值班看四个数
 
 1. **成功率**（`make obs`）：低于 95% 说明有链路在稳定失败，先看 `tools.failed` 里哪个工具。
 2. **P95 耗时**：超过 `SLOW_RUN_MS`（默认 5s）会自己产生告警，看 P8 的 span 树找最慢那一段。
 3. **待确认告警数**：长期挂着说明告警没人管，比没告警更危险。
+4. **审核池积压**（P23 顶部「已超时」）：超时数持续上涨说明审核人手不足或 SLA 配得太紧；
+   这一项比成功率更早暴露"业务正在堵"，而且堵的是钱和货。
