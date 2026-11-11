@@ -91,6 +91,22 @@ PROFILES: dict[str, TaskProfile] = {
         3000,
         "退货定级以规则为主，模型只写措辞，不必用贵模型",
     ),
+    # 两个域外只读 Agent：结论会被财务/运营直接拿去决策，措辞质量不能省；
+    # 但它们不改任何数据，错了的代价是"多看一眼"，不到 quality 的价格。
+    "profit_attribution": TaskProfile(
+        "profit_attribution",
+        "balanced",
+        0.020,
+        5000,
+        "利润归因：六因素拆解由工具算好，模型组织结论与核查建议",
+    ),
+    "sales_diagnosis": TaskProfile(
+        "sales_diagnosis",
+        "balanced",
+        0.020,
+        5000,
+        "销量诊断：排除表由工具算好，模型负责把矛盾摆清楚",
+    ),
     "default": TaskProfile("default", "balanced", 0.015, 5000, "未登记任务的兜底画像"),
 }
 
