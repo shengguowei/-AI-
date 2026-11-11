@@ -57,9 +57,11 @@ def test_meta_exposes_agents_tools_and_formulas(client):
     enabled = [item for item in data["agents"] if item["enabled"]]
     # 数量是契约的一部分：多一个就说明有人没走注册流程，少一个说明注册被漏掉了。
     # 新增 Agent 时这里要同步改，改动本身就是一次"确认这是有意的"。
-    assert len(enabled) == 5
+    assert len(enabled) == 6
     assert len(data["tools"]) >= 30
     ids = {item["formula_id"] for item in data["formulas"]}
     assert {"coverage_days", "net_requirement", "daily_balance", "aging_buckets", "diff_matrix"} <= ids
     # 财务域的公式也必须出现在元数据里，否则前端与验收脚本都发现不了它
     assert {"profit_attribution", "profit_rate_bridge", "profit_channel_contribution"} <= ids
+    # 运营域的销量诊断公式同样进元数据：窗口对比 / uplift / 排除表
+    assert {"sales_window_compare", "promotion_uplift", "sales_exclusion_table"} <= ids

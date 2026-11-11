@@ -1,7 +1,7 @@
 """DoD 判据：C1–C13 全量验收 + 不变量检查。
 
 一条命令回答"这个 MVP 到底能不能交付"：
-  python scripts/verify.py        → 跑全部 13 个场景 + I1–I6 不变量，任一失败即退出码 1
+  python scripts/verify.py        → 跑全部 14 个场景 + I1–I6 不变量，任一失败即退出码 1
 
 使用独立数据库 data/verify.db，不污染开发库（data/wh.db）。
 """
@@ -43,6 +43,7 @@ EXPECTED_CASES = {
     "C11": "证据溯源",
     "C12": "运行回放",
     "C13": "利润归因精确性",
+    "C14": "销量诊断边界",
 }
 
 

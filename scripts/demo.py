@@ -1,4 +1,4 @@
-"""CLI 演示：一条命令跑完 5 个 Agent，打印七段式结论与关键数字。"""
+"""CLI 演示：一条命令跑完 6 个 Agent，打印七段式结论与关键数字。"""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ CASES = [
     ("returns_grading", {"rma_no": "RMA-2026-0088"}, {}),
     # 财务域唯一一个 Agent：两期都留空，由口径层自己挑可比月份
     ("profit_attribution", {}, {}),
+    # 运营域第一个 Agent：不指定 SKU，由口径层挑"最该看的那一个"（跌幅最大且样本够）
+    ("sales_diagnosis", {}, {}),
 ]
 
 
@@ -32,9 +34,12 @@ def main() -> int:
         loader.reset(session, DbClock(session), datasets=["sku_a_v1"])
         # 财务种子不在数据集 JSON 里，`reset` 只装库存与流水；
         # 归因要读渠道日汇总与费用单，所以这里单独补一次，否则跑出来是"两期都是 0"。
-        from mock.world import fin_seed
+        from mock.world import catalog_ops_seed, fin_seed
 
         fin_seed.seed_finance(session, DbClock(session))
+        # 运营种子同理：调价队列 / Listing / 平台订单不在数据集里，
+        # 销量诊断少了它们会把「调价是否落地」「退款率」整块判成"没有这回事"。
+        catalog_ops_seed.seed_catalog_ops(session, DbClock(session))
         session.commit()
 
     with get_session() as session:
@@ -73,6 +78,15 @@ def main() -> int:
                     f" | 主因 {driver.get('label', '（无）')} {driver.get('impact', '')}"
                     f" | 反向抵消 {extras['offset_amount']} | 残差 {extras['residual']}"
                 )
+            if agent == "sales_diagnosis":
+                items = extras.get("items") or []
+                ruled_out = [item["label"] for item in items if item.get("verdict") == "ruled_out"]
+                unexplained = extras.get("unexplained_daily")
+                print(
+                    f"  {extras['sku']} 日均变化 {extras['delta_daily']} 件（{extras['change_rate']}）"
+                    f" | 无法解释 {unexplained} 件/天"
+                )
+                print(f"  已排除：{'、'.join(ruled_out) or '（无）'}")
             print(f"  证据 {len(output['evidence'])} 条 | 动作 {len(output['actions'])} 项 | 待确认 {len(output['human_confirm'])} 条")
         session.commit()
 

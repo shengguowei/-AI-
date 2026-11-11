@@ -13,6 +13,7 @@ from modules import (
     inventory_risk,
     profit_attribution,
     returns_grading,
+    sales_diagnosis,
 )
 
 MODULES = [
@@ -22,6 +23,8 @@ MODULES = [
     returns_grading,
     # 财务域的第一个 Agent：只读，出归因与核查建议，不碰账
     profit_attribution,
+    # 运营域的第一个 Agent：只读，出排除结论与核查建议，不动商品与价格
+    sales_diagnosis,
     _example_inbound_forecast,
 ]
 

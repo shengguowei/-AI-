@@ -12,7 +12,7 @@ from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import Batch, EventInbox, InboundOrderLine, InventoryLedger, ReturnCase
 from core.errors import invalid_argument, not_found
-from mock.world import chain_seed, demo_ops, eventgen, fba_seed, fin_seed, loader, review_seed
+from mock.world import catalog_ops_seed, chain_seed, demo_ops, eventgen, fba_seed, fin_seed, loader, review_seed
 from mock.world import faults as faults_module
 from mock.world import invariants as invariants_module
 
@@ -101,6 +101,11 @@ def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
             # 必须排在 demo_ops.seed_pending_approvals 之后（要先有审批单），
             # 但它只读已终态的单，不碰待审的，顺序上不会互相干扰。
             **review_seed.seed_review(ctx.session, ctx.clock),
+            # 商品与运营基线（平台订单 / 调价队列 / 运营日志）。`seed()` 一直有这一步
+            # 但 reset 的 all 分支漏了：全量重置后调价队列空着，销量诊断里
+            # 「调价是否落地」整块会静默消失。幂等，重复调用会整体跳过。
+            # 必须排在 chain_seed 之后（上架会新增 listing，先跑会漏掉新 SKU）。
+            **catalog_ops_seed.seed_catalog_ops(ctx.session, ctx.clock),
         }
     return respond(ctx, result)
 

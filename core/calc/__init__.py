@@ -7,6 +7,16 @@ from core.calc.coverage import calc_coverage_days, calc_days_of_supply
 from core.calc.diff import calc_diff_matrix, score_hypotheses
 from core.calc.netreq import calc_net_requirement
 from core.calc.recovery import calc_disposition_value, simulate_disposition
+from core.calc.sales import (
+    ExclusionItem,
+    ExclusionTable,
+    PromoObserved,
+    WindowCompare,
+    WindowStat,
+    exclusion_table,
+    promotion_uplift,
+    window_compare,
+)
 from core.calc.sourcing import (
     CompareResult,
     Constraints,
@@ -20,10 +30,15 @@ __all__ = [
     "CalcResult",
     "CompareResult",
     "Constraints",
+    "ExclusionItem",
+    "ExclusionTable",
     "FormulaRegistry",
     "InboundEvent",
     "OptionResult",
+    "PromoObserved",
     "SourcingOption",
+    "WindowCompare",
+    "WindowStat",
     "calc_aging_buckets",
     "calc_coverage_days",
     "calc_days_of_supply",
@@ -32,8 +47,11 @@ __all__ = [
     "calc_holding_cost",
     "calc_net_requirement",
     "compare_sourcing_options",
+    "exclusion_table",
     "formula",
+    "promotion_uplift",
     "score_hypotheses",
     "simulate_daily_balance",
     "simulate_disposition",
+    "window_compare",
 ]

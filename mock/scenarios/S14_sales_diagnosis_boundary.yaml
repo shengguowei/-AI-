@@ -1,0 +1,55 @@
+id: S14_sales_diagnosis_boundary
+name: 销量变化诊断（排除表 + 只读指纹 + 判不了的事明说）
+case: C14
+# 运营种子（平台订单 / 调价队列 / Listing）在 reset 的 all 分支里；
+# 缺了它们「调价是否落地」「退款率」两整块会静默消失，报告看起来仍然正常。
+dataset: all
+steps:
+  - op: reset
+    dataset: all
+  # 只读指纹：跑完 Agent 再对一次价格与状态。
+  # 断言"工具全是 query 类型"不够——要证的是跑完之后商品没被动过。
+  - op: get
+    path: /api/v1/catalog-ops/listings?keyword=SKU-D
+    save_as: before
+  - op: run_agent
+    agent: sales_diagnosis
+    input:
+      sku: SKU-D
+    save_as: diag
+  - op: get
+    path: /api/v1/catalog-ops/listings?keyword=SKU-D
+    save_as: after
+expect:
+  - path: diag.data.agent
+    eq: sales_diagnosis
+  # 差额与结论都要有。判"是不是噪声"看比例，折算"能解释多少件"看差额。
+  - path: diag.data.extra.delta_daily
+    truthy: true
+  - path: diag.data.extra.summary
+    truthy: true
+  # 全库没有曝光数据，这是结构性空白。结论必须明说"判断不了"并指向缺失的数据，
+  # 不能硬编一个"流量掉了"——没有分母就没有结论。
+  - path: diag.data.conclusion
+    contains: ["判断不了", "曝光"]
+  # 结尾的只读声明是产品承诺的一部分，丢了它财务/运营会当它是能改数的功能。
+  - path: diag.data.conclusion
+    contains: ["只读"]
+  # 假设必须可反证，否则只是观点不是假设
+  - path: diag.data.hypotheses.0.falsify_if
+    truthy: true
+  # 证据必须能落到表上：销量序列是第一手数据，不能只写"见同名接口"。
+  # 字段是扁平的 source_table（Agent 输出契约），与 /evidence/{run_id}
+  # 返回的 source.table 嵌套结构不是一套。
+  - path: diag.data.evidence.0.source_table
+    eq: sales_daily
+  # 排除表要出现在 extra 里（前端据此展示"已排除 / 判不了"）
+  - path: diag.data.extra.items.0.code
+    truthy: true
+  # 只读指纹：同一行 Listing 的价格与状态前后一致
+  - path: after.data.items.0.sku
+    eq: "{before.data.items.0.sku}"
+  - path: after.data.items.0.price
+    eq: "{before.data.items.0.price}"
+  - path: after.data.items.0.status
+    eq: "{before.data.items.0.status}"

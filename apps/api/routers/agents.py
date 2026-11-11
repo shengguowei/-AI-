@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -31,6 +31,11 @@ AGENT_PERMISSIONS: dict[str, str] = {
     # 于是只要具备 "能跑 Agent" 这一个能力，任何部门都能跑财务分析——
     # 菜单藏起来了，接口却敞着。
     "profit_attribution": "finance:run",
+    # 运营域第一个。注意这里**没有**对应的 `sales:read`：
+    # 销量诊断产出的是"给运营的行动建议"，不是报表；管理层要看结论走运营复盘，
+    # 不需要自己跑一次模型。所以可见范围就按"能跑的人"算，与 finance 那边
+    # （run_perm 换成 read 后正好是 finance:read）不一样。
+    "sales_diagnosis": "sales:run",
 }
 
 
@@ -385,6 +390,28 @@ def _resolve_source(ctx: Ctx, table: str, pk: str, tool_ctx: ToolContext) -> Any
     if table == "sales_daily":
         sku, _, rest = pk.partition("|")
         warehouse, _, window = rest.partition("|")
+        if not warehouse:
+            # 同一张表上有两种 pk 格式，靠"第二段是不是空"区分（仓代码里不含 `|`）：
+            # `sku|warehouse|window` 给库存诊断用，看某个仓的近期日均；
+            # `sku|起始日` 给销量诊断用，看窗口内的逐日序列（多仓求和）。
+            # 后者不能复用前者：诊断要的是逐日曲线，均值会把"活动第一天冲高、
+            # 第四天回落"压成一条平线——而那道回落正是它要发现的东西。
+            start = date.fromisoformat(rest) if rest else None
+            stmt = select(SalesDaily).where(SalesDaily.sku == sku)
+            if start:
+                stmt = stmt.where(SalesDaily.stat_date >= start, SalesDaily.stat_date <= start + timedelta(days=6))
+            rows = ctx.session.execute(stmt.order_by(SalesDaily.stat_date)).scalars().all()
+            by_day: dict[str, int] = {}
+            for row in rows:
+                key = row.stat_date.isoformat()
+                by_day[key] = by_day.get(key, 0) + row.qty
+            return {
+                "sku": sku,
+                "window": [start.isoformat(), (start + timedelta(days=6)).isoformat()] if start else None,
+                "daily": [{"date": key, "qty": value} for key, value in sorted(by_day.items())],
+                "sample_days": len(by_day),
+                "total_qty": sum(by_day.values()),
+            }
         rows = ctx.session.execute(
             select(SalesDaily).where(SalesDaily.sku == sku, SalesDaily.warehouse_code == warehouse).order_by(SalesDaily.stat_date.desc()).limit(7)
         ).scalars().all()
@@ -395,6 +422,63 @@ def _resolve_source(ctx: Ctx, table: str, pk: str, tool_ctx: ToolContext) -> Any
             "avg_daily": round(sum(r.qty for r in rows) / max(len(rows), 1), 2),
             "sample_days": len(rows),
         }
+    if table == "promotion_plan":
+        from core.db.models import PromotionPlan
+
+        sku, _, start = pk.partition("|")
+        stmt = select(PromotionPlan).where(PromotionPlan.sku == sku)
+        if start:
+            stmt = stmt.where(PromotionPlan.start_date == date.fromisoformat(start))
+        row = ctx.session.execute(stmt.order_by(PromotionPlan.start_date)).scalars().first()
+        return (
+            {
+                "sku": row.sku,
+                "marketplace": row.marketplace,
+                "start_date": row.start_date.isoformat(),
+                "end_date": row.end_date.isoformat(),
+                "uplift_ratio": float(row.uplift_ratio or 1),
+                "status": row.status,
+            }
+            if row
+            else None
+        )
+    if table == "price_change_task":
+        from core.db.models import PriceChangeTask
+
+        row = ctx.session.execute(select(PriceChangeTask).where(PriceChangeTask.task_no == pk)).scalars().first()
+        return (
+            {
+                "task_no": row.task_no,
+                "sku": row.sku,
+                "status": row.status,
+                "from_price": float(row.current_price) if row.current_price is not None else None,
+                "target_price": float(row.target_price) if row.target_price is not None else None,
+                "reason_code": row.reason_code,
+                "effective_at": row.effective_at.isoformat() if row.effective_at else None,
+            }
+            if row
+            else None
+        )
+    if table == "listing":
+        from core.db.models import Listing
+
+        row = ctx.session.execute(select(Listing).where(Listing.sku == pk)).scalars().first()
+        return (
+            {
+                "sku": row.sku,
+                "store_name": row.store_name,
+                "marketplace": row.marketplace,
+                "status": row.status,
+                "price": float(row.price) if row.price is not None else None,
+                "currency": row.currency,
+                "sync_status": row.sync_status,
+                "last_price_change_at": (
+                    row.last_price_change_at.isoformat() if row.last_price_change_at else None
+                ),
+            }
+            if row
+            else None
+        )
     if table == "inbound_order_line":
         row = ctx.session.get(InboundOrderLine, pk)
         return (
@@ -451,6 +535,25 @@ def _resolve_source(ctx: Ctx, table: str, pk: str, tool_ctx: ToolContext) -> Any
             else None
         )
     if table == "inventory_ledger":
+        if "|" in pk:
+            # 销量诊断用的 pk 是 `sku|起始日`：证据说的是"期内入库 N 次"这种汇总，
+            # 没有单行主键可指。这里回落成那一段的事件清单与分类计数，
+            # 而不是返回 None 让人以为证据查不到。
+            sku, _, start = pk.partition("|")
+            stmt = select(InventoryLedger).where(InventoryLedger.sku == sku)
+            if start:
+                stmt = stmt.where(InventoryLedger.occurred_at >= date.fromisoformat(start))
+            rows = ctx.session.execute(stmt.order_by(InventoryLedger.occurred_at)).scalars().all()
+            counts: dict[str, int] = {}
+            for item in rows:
+                counts[item.event_type] = counts.get(item.event_type, 0) + 1
+            return {
+                "sku": sku,
+                "since": start,
+                "events": len(rows),
+                "by_type": counts,
+                "note": "汇总回查。qty_after 是批次级快照，不据此判断每日可售",
+            }
         row = ctx.session.get(InventoryLedger, pk)
         return (
             {

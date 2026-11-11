@@ -6,6 +6,7 @@ import { PageTitle } from "../components/AgentOutput";
 import { ErrorState, LoadingState } from "../components/StateViews";
 import { KpiCard, MoneyText } from "../components/ui";
 import { useAsync } from "../hooks/useAsync";
+import SalesDiagnosisPanel from "./SalesDiagnosisPanel";
 
 const { Text } = Typography;
 
@@ -94,6 +95,9 @@ const SYNC_TAG: Record<string, { color: string; text: string }> = {
 
 export default function P24Catalog({ initialTab }: { initialTab?: string }) {
   const [tab, setTab] = useState(initialTab || "listing");
+  // 点 SKU 把它带进下方的诊断面板。用 key 强制重挂而不是传 prop：
+  // 面板内部用 useState 记住输入框，父层改 prop 不会让已输入的内容跟着变。
+  const [diagnoseSku, setDiagnoseSku] = useState<string>("");
   const [keyword, setKeyword] = useState("");
   const [statusFilter, setStatusFilter] = useState<string | undefined>();
   const [busy, setBusy] = useState<string | null>(null);
@@ -199,8 +203,15 @@ export default function P24Catalog({ initialTab }: { initialTab?: string }) {
     {
       title: "SKU",
       dataIndex: "sku",
-      width: 110,
-      render: (value: string) => <Text strong>{value}</Text>,
+      width: 130,
+      render: (value: string) => (
+        <Space size={4}>
+          <Text strong>{value}</Text>
+          <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setDiagnoseSku(value)}>
+            诊断
+          </Button>
+        </Space>
+      ),
     },
     { title: "店铺", dataIndex: "store_name", width: 150 },
     {
@@ -519,6 +530,7 @@ export default function P24Catalog({ initialTab }: { initialTab?: string }) {
                     />
                   </Space>
                   {listingTable}
+                  <SalesDiagnosisPanel key={diagnoseSku || "auto"} sku={diagnoseSku} />
                 </>
               ),
             },

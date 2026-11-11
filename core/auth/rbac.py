@@ -245,6 +245,16 @@ PERMISSIONS: list[dict[str, Any]] = [
         "description": "写运营日志、认领与关闭运营待办",
         "sort": 450,
     },
+    # 销量诊断与「看页面」分开：`listing:read` 回答"这个品能不能卖"，
+    # 诊断要读销量明细、活动计划与调价单，还要花一次模型调用并写一条运行记录。
+    # 它也不等于 `listing:write`——诊断一个数都不改，改价与上下架另有其人。
+    {
+        "code": "sales:run",
+        "name": "运行销量诊断",
+        "group": "运营",
+        "description": "运行销量变化诊断，产出排除结论与核查建议（只读，不动商品、价格与库存）",
+        "sort": 455,
+    },
     # —— 客服 ——
     {"code": "service:read", "name": "客户反馈", "group": "客服", "description": "查看退货原因与客户声音归纳", "sort": 500},
     {"code": "service:case", "name": "客服工单", "group": "客服", "description": "承接、流转并关闭客服工单", "sort": 510},
@@ -544,6 +554,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "order:ship",
             "ops:write",
             "listing:write",
+            # 销量诊断是运营日常第一件事：先搞清「这个品为什么卖不动」，
+            # 才谈得上调价、换图还是清货。跑一次要花一次模型调用，所以单列一点。
+            "sales:run",
         
             "review:read",
             "review:decide",],
