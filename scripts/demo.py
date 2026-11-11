@@ -1,4 +1,4 @@
-"""CLI 演示：一条命令跑完 4 个 Agent，打印七段式结论与关键数字。"""
+"""CLI 演示：一条命令跑完 5 个 Agent，打印七段式结论与关键数字。"""
 
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ CASES = [
     ("discrepancy", {"sku": "SKU-A", "warehouse_code": "WH-A", "window_days": 7}, {}),
     ("aging_disposition", {"sku": "SKU-A", "warehouse_code": "WH-A", "age_threshold_days": 90}, {}),
     ("returns_grading", {"rma_no": "RMA-2026-0088"}, {}),
+    # 财务域唯一一个 Agent：两期都留空，由口径层自己挑可比月份
+    ("profit_attribution", {}, {}),
 ]
 
 
@@ -28,6 +30,11 @@ def main() -> int:
     settings = get_settings()
     with get_session() as session:
         loader.reset(session, DbClock(session), datasets=["sku_a_v1"])
+        # 财务种子不在数据集 JSON 里，`reset` 只装库存与流水；
+        # 归因要读渠道日汇总与费用单，所以这里单独补一次，否则跑出来是"两期都是 0"。
+        from mock.world import fin_seed
+
+        fin_seed.seed_finance(session, DbClock(session))
         session.commit()
 
     with get_session() as session:
@@ -58,6 +65,13 @@ def main() -> int:
                 print(
                     f"  三态 {extras['refund_status']}/{extras['physical_status']}/{extras['qc_status']} | 图像分 {extras['image_score']}"
                     f" | 可售增加 {extras['available_increased']}"
+                )
+            if agent == "profit_attribution":
+                driver = extras.get("primary_driver") or {}
+                print(
+                    f"  {extras['baseline_period']} → {extras['current_period']} 净利变化 {extras['net_change']} USD"
+                    f" | 主因 {driver.get('label', '（无）')} {driver.get('impact', '')}"
+                    f" | 反向抵消 {extras['offset_amount']} | 残差 {extras['residual']}"
                 )
             print(f"  证据 {len(output['evidence'])} 条 | 动作 {len(output['actions'])} 项 | 待确认 {len(output['human_confirm'])} 条")
         session.commit()

@@ -1,0 +1,49 @@
+id: S13_attribution_exact
+name: 利润归因精确性（六因素残差为 0，且跑完不改账）
+case: C13
+# 财务种子只在全量数据集里，单数据集重置不会带出来——这是实测踩过的坑
+dataset: all
+steps:
+  - op: reset
+    dataset: all
+  # 先记下报表口径的净利与收入，跑完 Agent 再对一次。
+  # 只断言"工具都是 query 类型"不够：真正要证的是"跑完之后账没动"。
+  - op: get
+    path: /api/v1/finance/reports/profit?months=3
+    save_as: before
+  - op: run_agent
+    agent: profit_attribution
+    input: {}
+    save_as: attr
+  - op: get
+    path: /api/v1/finance/reports/profit?months=3
+    save_as: after
+expect:
+  # 六项全为加减项，残差必须恒为 0；不为 0 说明损益公式被改成了含乘除的版本
+  - path: attr.data.extra.residual
+    eq: "0.0000"
+  # 拆解必须真的拆出六项，且每项都带影响额
+  - path: attr.data.extra.factors.5.impact
+    truthy: true
+  # 月中打开时也要有日均口径，否则用户只会看到那个被天数放大的金额差
+  - path: attr.data.extra.daily_view.elapsed_days.current
+    truthy: true
+  - path: attr.data.extra.net_change
+    truthy: true
+  # 结论不能是空话：要有可反证的假设与待人工确认
+  - path: attr.data.hypotheses.0.falsify_if
+    truthy: true
+  - path: attr.data.human_confirm.0
+    truthy: true
+  # 证据必须能落到财务表上，不能写成"见同名接口"。
+  # 注意字段是扁平的 source_table / source_pk（Agent 输出契约），
+  # 与 /evidence/{run_id} 反查端点返回的 source.table 嵌套结构不是一套。
+  - path: attr.data.evidence.0.source_table
+    contains: ["fin_"]
+  - path: attr.data.evidence.0.source_pk
+    truthy: true
+  # 只读指纹：前后两次报表数完全一致，说明这轮归因没写任何账
+  - path: after.data.totals.net_profit.amount
+    eq: "{before.data.totals.net_profit.amount}"
+  - path: after.data.totals.revenue.amount
+    eq: "{before.data.totals.revenue.amount}"

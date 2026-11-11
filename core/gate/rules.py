@@ -28,13 +28,18 @@ ROLE_CAPABILITIES: dict[str, set[str]] = {
     "pur_head": {"read", "run_agent", "draft", "decide", "audit", "revise_output", "ack_alert"},
     "ops_specialist": {"read", "run_agent", "draft", "ack_alert"},
     "cs_agent": {"read", "run_agent", "draft", "ack_alert"},
-    # 财务只读：能看资金占用与成本口径，但"看"不等于"改"，不参与任何业务写操作
-    "fin_analyst": {"read", "ack_alert"},
+    # 财务只读：能看资金占用与成本口径，但"看"不等于"改"，不参与任何业务写操作。
+    #
+    # 唯独给了 run_agent：能力表原本把 run_agent 划成写边界，理由是"运行 Agent 会写入
+    # 审计、动作草稿与审批单"。而财务归因的工具白名单里没有一个 action 类工具，
+    # 它只落运行记录与证据，不产生任何待审批的动作——前提不成立，能力就该给。
+    # 想跑别的 Agent 仍然跑不了：那需要各自的 *:run 权限点，财务角色一条都没有。
+    "fin_analyst": {"read", "run_agent", "ack_alert"},
     # 财务主管 = 财务分析 + 数据修正。这张表只描述"能对 Agent 动作做什么"，
     # 真正的判定仍在 role_permission 里的权限点上；这里补 decide/audit，
     # 是为了让审批页的 can_execute / can_decide 与它实际握有的 finance:settle 对齐，
     # 不出现"菜单点得进、按钮却是灰的"这种自相矛盾。
-    "fin_controller": {"read", "draft", "decide", "audit", "ack_alert"},
+    "fin_controller": {"read", "run_agent", "draft", "decide", "audit", "ack_alert"},
     "log_coordinator": {"read", "run_agent", "draft", "ack_alert"},
 }
 

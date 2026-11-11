@@ -263,6 +263,16 @@ PERMISSIONS: list[dict[str, Any]] = [
         "description": "补录缺失单据、修正错误字段、查看修正留痕（关账期间与已付款金额仍锁定）",
         "sort": 630,
     },
+    # 运行财务分析 Agent（利润归因）。与 :read 分开，是因为 :read 回答"能不能看这些数"，
+    # 而跑一次归因要花一次模型钱、落一条运行记录。两者给同一批角色看起来更省事，
+    # 但那样"能看报表"就等于"能无限次触发分析"，成本与审计上都不合适。
+    {
+        "code": "finance:run",
+        "name": "利润归因分析",
+        "group": "财务",
+        "description": "运行利润归因：六因素拆解、渠道与费率对比（只读，不改任何账）",
+        "sort": 640,
+    },
     # —— 物流 ——
     {"code": "logistics:read", "name": "在途与入仓", "group": "物流", "description": "查看在途批次、ETA 与入仓异常", "sort": 700},
     {"code": "logistics:track", "name": "更新运输跟踪", "group": "物流", "description": "登记 ETA 变更与到货异常", "sort": 710},
@@ -576,6 +586,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             # 与存货口径的只读是两件事——财务必须能推进单据，但永远不能改库存数字。
             "finance:draft",
             "finance:settle",
+            # 归因是只读的，但它会落运行记录、花模型钱，所以单列一个权限点。
+            "finance:run",
             "approval:read",
         
             "review:read",],
@@ -600,6 +612,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "finance:settle",
             # 唯一的差异就是这一条。
             "finance:fix",
+            # 归因：只读，但能解释"为什么利润掉了"，主管比分析员更需要它。
+            "finance:run",
             # 内控要看得到自己改了什么，所以给审计读。注意 audit:read 是只读，
             # 不含 approve 之类的决定权，避免"改数据的人还能改审计"。
             "audit:read",

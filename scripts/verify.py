@@ -1,7 +1,7 @@
-"""DoD 判据：C1–C12 全量验收 + 不变量检查。
+"""DoD 判据：C1–C13 全量验收 + 不变量检查。
 
 一条命令回答"这个 MVP 到底能不能交付"：
-  python scripts/verify.py        → 跑全部 12 个场景 + I1–I6 不变量，任一失败即退出码 1
+  python scripts/verify.py        → 跑全部 13 个场景 + I1–I6 不变量，任一失败即退出码 1
 
 使用独立数据库 data/verify.db，不污染开发库（data/wh.db）。
 """
@@ -42,6 +42,7 @@ EXPECTED_CASES = {
     "C10": "时间旅行",
     "C11": "证据溯源",
     "C12": "运行回放",
+    "C13": "利润归因精确性",
 }
 
 
@@ -73,8 +74,8 @@ def main() -> int:
 
     with TestClient(app) as client:
         scenarios = runner.load_all()
-        if len(scenarios) < 12:
-            failures.append(f"场景数量不足：{len(scenarios)}/12")
+        if len(scenarios) < len(EXPECTED_CASES):
+            failures.append(f"场景数量不足：{len(scenarios)}/{len(EXPECTED_CASES)}")
 
         for scenario in scenarios:
             result = runner.run(scenario, client)
@@ -101,7 +102,7 @@ def main() -> int:
     case_size = max(_width(row[1]) for row in rows) + 2
     print()
     print("=" * 72)
-    print("仓储模块 AI Agent —— DoD 验收")
+    print("跨境 ERP —— AI Agent DoD 验收")
     print("=" * 72)
     for scenario_id, case, status, checks in rows:
         print(f"  {_pad(scenario_id, name_size)}{_pad(case, case_size)}{status:<6}{checks} 断言")
@@ -116,7 +117,7 @@ def main() -> int:
     if missing:
         failures.append("未覆盖用例：" + ",".join(missing))
 
-    print(f"  用例覆盖：{len(covered_cases)}/12" + (f"（缺 {','.join(missing)}）" if missing else ""))
+    print(f"  用例覆盖：{len(covered_cases)}/{len(EXPECTED_CASES)}" + (f"（缺 {','.join(missing)}）" if missing else ""))
     print(f"  不变量：{len(inv_results) - len(bad_invariants)}/{len(inv_results)} 通过")
     print(f"  审计统计：运行 {stats.get('runs', 0)} 次 | 工具调用 {stats.get('tool_calls', 0)} 次 | "
           f"失败率 {stats.get('tool_failure_rate', 0)} | 待审批 {stats.get('approvals_pending', 0)}")
@@ -129,7 +130,7 @@ def main() -> int:
         print()
         return 1
 
-    print("结果：PASS —— 12 个场景 + 全部不变量通过，可交付")
+    print(f"结果：PASS —— {len(scenarios)} 个场景 + 全部不变量通过，可交付")
     print()
     return 0
 

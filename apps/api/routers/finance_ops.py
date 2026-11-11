@@ -52,6 +52,7 @@ from core.db.sequence import next_code
 from core.domain.pricing import MARKUP_FACTOR
 from core.errors import invalid_argument, not_found
 from core.ids import ulid
+from core.tools import finance as finance_tools
 
 router = APIRouter(prefix="/finance", tags=["finance"], dependencies=[Depends(require_any("finance:read"))])
 
@@ -1179,27 +1180,13 @@ def fx_rates(ctx: Ctx, base: str | None = None, days: int = Query(30, ge=7, le=1
 
 
 def _month_books(session, today: date, months: int) -> tuple[list[str], dict[str, dict]]:
-    """按月汇总收入/成本/平台费/广告 + 非广告费用。利润表与业绩表共用这一份。"""
+    """按月汇总收入/成本/平台费/广告 + 非广告费用。利润表与业绩表共用这一份。
+
+    聚合实现已下沉到 `core.tools.finance.raw_books`：利润归因要用同一个口径，
+    留在路由里就只能复制一份，而复制是"两周后两个数对不上"的标准起点。
+    """
     keys = _months_back(today, months)
-    books: dict[str, dict] = {
-        key: {"revenue": Z, "gross": Z, "refund": Z, "cost": Z, "fee": Z, "ad": Z, "expense": Z}
-        for key in keys
-    }
-    for row in session.execute(select(FinChannelOrder)).scalars():
-        key = row.stat_date.strftime("%Y-%m")
-        if key not in books:
-            continue
-        bucket = books[key]
-        bucket["gross"] += d(row.gross_amount)
-        bucket["refund"] += d(row.refund_amount)
-        bucket["revenue"] += d(row.gross_amount) - d(row.refund_amount)
-        bucket["cost"] += d(row.cost_amount)
-        bucket["fee"] += d(row.fee_amount)
-        bucket["ad"] += d(row.ad_amount)
-    for row in session.execute(select(FinExpense)).scalars():
-        if row.period in books and row.category != "advertising":
-            books[row.period]["expense"] += d(row.amount)
-    return keys, books
+    return keys, finance_tools.raw_books(session, keys)
 
 
 @router.get("/reports/profit")
@@ -1216,27 +1203,30 @@ def profit_report(ctx: Ctx, months: int = Query(3, ge=1, le=12)) -> dict:
     skipped: list[str] = []
     for key in keys:
         book = books[key]
+        # 收入是派生值（成交额 − 退款）。聚合层只给六项原始数，
+        # 派生放在用到的这一处，比在账簿里预埋一个 `revenue` 键更难出错。
+        revenue = book["gross"] - book["refund"]
         # 既无销售也无费用的月份不占一行：展示一排 0 只会让人以为报表坏了，
         # 真实原因通常只有一句"这个月还没开始卖"。放进 skipped_months 让人能查到。
-        if book["revenue"] == 0 and book["expense"] == 0 and book["cost"] == 0:
+        if revenue == 0 and book["expense"] == 0 and book["cost"] == 0:
             skipped.append(key)
             continue
-        gross_profit = book["revenue"] - book["cost"]
+        gross_profit = revenue - book["cost"]
         net_profit = gross_profit - book["fee"] - book["ad"] - book["expense"]
         items.append(
             {
                 "period": key,
                 "gross_sales": money(book["gross"]),
                 "refund": money(book["refund"]),
-                "revenue": money(book["revenue"]),
+                "revenue": money(revenue),
                 "cost": money(book["cost"]),
                 "gross_profit": money(gross_profit),
-                "gross_margin": round(float(gross_profit / book["revenue"]), 4) if book["revenue"] else 0.0,
+                "gross_margin": round(float(gross_profit / revenue), 4) if revenue else 0.0,
                 "platform_fee": money(book["fee"]),
                 "ad_fee": money(book["ad"]),
                 "expense": money(book["expense"]),
                 "net_profit": money(net_profit),
-                "net_margin": round(float(net_profit / book["revenue"]), 4) if book["revenue"] else 0.0,
+                "net_margin": round(float(net_profit / revenue), 4) if revenue else 0.0,
             }
         )
 

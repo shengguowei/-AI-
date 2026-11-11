@@ -4,6 +4,7 @@ import { useState } from "react";
 import { PageTitle } from "../../components/AgentOutput";
 import { EChart, KpiCard } from "../../components/ui";
 import { BasisNote, FinPage, KpiGrid, MoneyText, fmt, pct, useFin } from "./shared";
+import ProfitAttributionPanel from "./ProfitAttributionPanel";
 
 const { Text } = Typography;
 
@@ -200,6 +201,8 @@ export default function F8Profit() {
           </Card>
 
           <BasisNote>{data.note}</BasisNote>
+
+          <ProfitAttributionPanel />
         </div>
       ) : null}
     </FinPage>

@@ -6,13 +6,22 @@
 
 from __future__ import annotations
 
-from modules import _example_inbound_forecast, aging_disposition, discrepancy, inventory_risk, returns_grading
+from modules import (
+    _example_inbound_forecast,
+    aging_disposition,
+    discrepancy,
+    inventory_risk,
+    profit_attribution,
+    returns_grading,
+)
 
 MODULES = [
     inventory_risk,
     discrepancy,
     aging_disposition,
     returns_grading,
+    # 财务域的第一个 Agent：只读，出归因与核查建议，不碰账
+    profit_attribution,
     _example_inbound_forecast,
 ]
 

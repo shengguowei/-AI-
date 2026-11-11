@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -26,6 +27,10 @@ AGENT_PERMISSIONS: dict[str, str] = {
     "discrepancy": "discrepancy:run",
     "aging_disposition": "aging:run",
     "returns_grading": "returns:run",
+    # 财务域第一个：只读归因。没有登记这一条，`get(agent)` 返回 None，
+    # 于是只要具备 "能跑 Agent" 这一个能力，任何部门都能跑财务分析——
+    # 菜单藏起来了，接口却敞着。
+    "profit_attribution": "finance:run",
 }
 
 
@@ -478,4 +483,66 @@ def _resolve_source(ctx: Ctx, table: str, pk: str, tool_ctx: ToolContext) -> Any
 
         logs = get_adapter("wms").get_operation_logs(tool_ctx, sku="SKU-A", window_days=7).data if table == "operation_log" else get_adapter("oms").get_sync_logs(tool_ctx, sku="SKU-A", window_days=7).data
         return {"note": "外部旁路日志（Mock 数据集）", "rows": logs}
+    if table == "fin_channel_order":
+        # pk = "期间" 或 "期间|渠道"。汇总类证据没有单行主键，
+        # 所以按"期间 + 维度"回查那一组日汇总，返回的是能被核对的合计，不是一句占位说明。
+        from core.db.models import FinChannelOrder
+        from core.tools.finance import month_end
+
+        period, _, channel = pk.partition("|")
+        start = date.fromisoformat(f"{period}-01")
+        stmt = select(FinChannelOrder).where(
+            FinChannelOrder.stat_date >= start, FinChannelOrder.stat_date <= month_end(period)
+        )
+        if channel and channel != "all":
+            stmt = stmt.where(FinChannelOrder.channel == channel)
+        rows = list(ctx.session.execute(stmt).scalars())
+        if not rows:
+            return None
+        return {
+            "period": period,
+            "channel": channel or "all",
+            "rows": len(rows),
+            "stores": sorted({row.store_name for row in rows}),
+            "gross": f"{sum(row.gross_amount for row in rows):.4f}",
+            "refund": f"{sum(row.refund_amount for row in rows):.4f}",
+            "cost": f"{sum(row.cost_amount for row in rows):.4f}",
+            "platform_fee": f"{sum(row.fee_amount for row in rows):.4f}",
+            "ad_fee": f"{sum(row.ad_amount for row in rows):.4f}",
+            "qty": sum(row.qty for row in rows),
+        }
+    if table == "fin_expense":
+        # pk = "期间" 或 "期间|科目"。科目为 all 时返回该期间全部（不含广告）。
+        from core.db.models import FinExpense
+
+        period, _, category = pk.partition("|")
+        stmt = select(FinExpense).where(FinExpense.period == period)
+        if category and category != "all":
+            stmt = stmt.where(FinExpense.category == category)
+        rows = list(ctx.session.execute(stmt).scalars())
+        if not rows:
+            return None
+        booked = [row for row in rows if row.category != "advertising"]
+        return {
+            "period": period,
+            "category": category or "all",
+            "rows": len(rows),
+            "expense_no": [row.expense_no for row in rows][:5],
+            "amount_excl_ad": f"{sum(row.amount for row in booked):.4f}",
+            "statuses": sorted({row.status for row in rows}),
+        }
+    if table == "fin_period":
+        from core.db.models import FinPeriod
+
+        row = ctx.session.execute(select(FinPeriod).where(FinPeriod.period == pk)).scalar_one_or_none()
+        return (
+            {
+                "period": row.period,
+                "status": row.status,
+                "closed_at": row.closed_at.isoformat() if row.closed_at else None,
+                "has_checkpoint": bool(row.checkpoint),
+            }
+            if row
+            else None
+        )
     return {"note": f"{table} 为计算/聚合来源，原始行见同名接口"}

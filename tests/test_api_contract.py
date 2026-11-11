@@ -55,7 +55,11 @@ def test_trace_header_is_echoed(client):
 def test_meta_exposes_agents_tools_and_formulas(client):
     data = client.get("/api/v1/meta/agents").json()["data"]
     enabled = [item for item in data["agents"] if item["enabled"]]
-    assert len(enabled) == 4
+    # 数量是契约的一部分：多一个就说明有人没走注册流程，少一个说明注册被漏掉了。
+    # 新增 Agent 时这里要同步改，改动本身就是一次"确认这是有意的"。
+    assert len(enabled) == 5
     assert len(data["tools"]) >= 30
     ids = {item["formula_id"] for item in data["formulas"]}
     assert {"coverage_days", "net_requirement", "daily_balance", "aging_buckets", "diff_matrix"} <= ids
+    # 财务域的公式也必须出现在元数据里，否则前端与验收脚本都发现不了它
+    assert {"profit_attribution", "profit_rate_bridge", "profit_channel_contribution"} <= ids
