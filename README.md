@@ -1,10 +1,10 @@
 # 智能电商管理平台（WH-CORE + 部门登录权限）
 
-跨境电商经营底座：**一个 core + 四个 Agent + 一套仿真世界 + 43 个页面 + 8 部门 12 角色登录体系**。
+跨境电商经营底座：**一个 core + 四个 Agent + 一套仿真世界 + 70 个菜单项（61 个页面 key，9 项复用）+ 8 部门 12 角色登录体系**。
 按《02 需求文档 v2》《03 开发计划 v1》《04 接口文档 v1》《05 表设计 v1》《06 任务卡 v1》实现，
 每个数字都能点回一条来源行与一个快照版本。
 
-在生产级能力上做了五件事：**部门级登录与权限**（8 部门 / 12 角色 / 43 权限点）、
+在生产级能力上做了五件事：**部门级登录与权限**（8 部门 / 12 角色 / 54 权限点）、
 **全链路可观测**（span / 黄金指标 / 告警）、
 **人工增改**（HITL Edit，不只是审批通过/驳回）、
 **审核与决策通道**（统一待办池 / 认领租约 / SLA 超时 / 抽检复核）、
@@ -19,18 +19,25 @@
 wh-agent/
 ├─ core/                    # WH-CORE 底座：算、查、闸门、Agent 执行带（不依赖任何业务模块）
 │  ├─ auth/                 # 部门级登录：PBKDF2 口令 / HS256 令牌 / 权限矩阵 / 组织维度种子
+│  ├─ inventory/            # 库存写入：四量原子增减（stock_ops）+ 盘点/调拨/报损（stock_docs）
 │  ├─ obs/                  # 可观测：tracer（span）/ metrics（黄金指标）/ alerts / ratelimit / 日志
+│  │  └─ audit_chain.py     # 审计链：action_log 逐行 sha256 前向哈希，可验完整性与断裂位置
 │  ├─ hitl/                 # 人工增改：12 种修订操作、乐观锁、修订后重校验
 │  ├─ review/               # 审核与决策：统一待办池、认领租约、SLA 超时、五分支决策、抽检
+│  ├─ storage/              # 附件治理：ULID 落盘 / 魔数嗅探 / clamd 外挂 / 保留期物理清理
+│  ├─ integrations/         # 虚拟接口层：6 个外部系统的契约、延迟/故障注入、调用计数
+│  ├─ imports/              # 批量导入：规格定义、逐行校验、upsert、期初库存（批次+分段+台账+快照）
+│  ├─ paging.py             # 分页双模式：OFFSET 翻页（要页码）+ 游标深翻页（不减速）
 │  └─ db/migrate.py         # 轻量迁移器：补列 + 回填 + schema_migration 台账
 ├─ modules/                 # 业务模块：inventory_risk / discrepancy / aging_disposition / returns_grading
 │  └─ _example_inbound_forecast/   # 扩展性验收用的占位模块（enabled=false）
 ├─ mock/                    # 仿真世界：数据集、事件重放、7 类故障、12 个业务场景
-├─ apps/api/                # FastAPI：211 个端点，统一 {data, meta, error} 封套
-├─ apps/web/                # React 18 + TS + AntD 5 + ECharts：登录页 + 43 个页面
-├─ scripts/                 # init_db / seed / reset / demo / verify / launcher（一键启动器）
-└─ tests/                   # 498 个用例（32 个文件）：计算契约 / 闸门 / 输出契约 / 接口 / 场景 /
-                            #   扩展性 / 修订 / 可观测 / 认证与权限 / FBA / 审核决策 / AI 治理
+├─ apps/api/                # FastAPI：252 个路径 / 275 个操作，统一 {data, meta, error} 封套
+├─ apps/web/                # React 18 + TS + AntD 5 + ECharts：登录页 + 61 个页面 key
+├─ scripts/                 # init_db / seed / reset / demo / verify / launcher / purge_files
+└─ tests/                   # 582 个用例（38 个文件）：计算契约 / 闸门 / 输出契约 / 接口 / 场景 /
+                            #   扩展性 / 修订 / 可观测 / 认证与权限 / FBA / 审核决策 / AI 治理 /
+                            #   库存写入 / 审计链 / 故障注入
 ```
 
 ## 快速开始
@@ -84,7 +91,7 @@ LLM_API_KEY=sk-xxx
 ## 验收（DoD 判据）
 
 ```bash
-make test      # 498 个用例
+make test      # 582 个用例
 make verify    # pytest + C1–C12 场景 + I1–I6 不变量，失败即非零退出
 make lint      # ruff + 三条分层依赖契约（import-linter）
 make demo      # CLI 依次跑 4 个 Agent，打印七段式结论
@@ -155,6 +162,7 @@ make obs       # 打印黄金指标（成功率 / P95 / 工具失败率）
 | P4 库龄与处置 | 库龄分桶、批次明细、处置方案净回收对比、不可售禁促销拦截 | A3 `aging_disposition` |
 | P5 退货分级 | 退款/实物/质检三态、图像辅助分、分级建议、未质检回写被拦 | A4 `returns_grading` |
 | **P17 入库质检** | 八道卡点逐关推进（外箱标 → 数量 → 品质 → 效期…）、不合格原因码、异常回流、卡点未过不算可售 | — |
+| **P41 库存作业** | 盘点 / 调拨 / 报损三个页签：账面冻结、逐批录数、提交审批；调拨继承库龄；报损按分段扣并 500 美元以上加一级审批 | — |
 
 **决策与审计**
 
@@ -180,6 +188,18 @@ make obs       # 打印黄金指标（成功率 / P95 / 工具失败率）
 | **P13 促销与页面** | 促销方案（建→启动→结束）、页面健康分（四项扣分可追问）、清货候选 |
 | **P14 客服工单** | 工单建单→接手→解决（必须写说明）→关闭、SLA 按业务时钟判定逾期、客户声音 |
 
+**商品与运营**（2026-11 新增，领星式侧边栏 9 组 22 个菜单项，13 项复用 7 个页面）
+
+| 页面 | 内容 |
+|---|---|
+| **P24 商品与刊登** | Listing（上下架 / A+ / 五点描述 / 人工库存采集，source=manual 照实显示）、刊登看板（4 组 + needs_content）、FBA 费差异 |
+| **P25 调价与折扣** | 调价三步走（申请→审批→生效；降幅>30% 必须清货/促销原因、不能自审批、生效前重比价格）、商品折扣（低于成本需显式承认亏本） |
+| **P26 平台订单** | 订单列表与详情（status=客户侧 / ship_status=我方，两个维度不合并）、售后订单 |
+| **P27 自发货标发** | 待标发（按承诺时间升序）、标发强制跟踪号、订单规则启停、迟发统计 |
+| **P28 缺货看板** | 复用 A1 风险口径 + 最晚下单日（断货日−平均交期），too_late 标红 |
+| **P29 NFe 发票** | 巴西电子发票台账、24 小时作废窗口（`finance:fix`） |
+| **P30 运营中心** | 运营日志（判断与交接）、运营待办（必须指回真实对象，P0 置顶，终态不可回退） |
+
 **财务与成本**（19 页，共用 `finance:read`，写操作另需 `finance:draft` / `settle` / `fix`）
 
 | 页面 | 内容 |
@@ -199,10 +219,65 @@ make obs       # 打印黄金指标（成功率 / P95 / 工具失败率）
 | **P8 运行监控** | 6 个黄金 KPI、耗时趋势、依赖健康检查、告警 ack/close、运行链路 waterfall + 事件时间线 |
 | **P21 AI 治理** | Prompt 版本与指纹、模型路由与成本、离线评测集与回归门禁、效果回流 |
 | **P11 我的账号** | 身份卡、全系统权限清单（自有高亮 / 其他部门置灰）、改密 |
-| **P18 使用说明** | 43 条内置页面说明（这页解决什么问题 / 操作步骤 / 字段口径 / 会卡住的地方）+ 术语表 + 常见问题 |
+| **P18 使用说明** | 50 条内置页面说明（这页解决什么问题 / 操作步骤 / 字段口径 / 会卡住的地方）+ 术语表 + 常见问题 |
 
 P2–P5 四个业务页的结论卡片右上角都有「人工修订」入口，改完立即重跑七段式校验。
 每个页面右上角都有「本页说明」，与 P18 帮助中心同源（`apps/web/src/help/content.ts`）。
+
+## 本轮新增能力（2026-11-11）
+
+六项改造，都是"演示系统 → 可交付系统"之间那段路。每项的关键取舍写在下面。
+
+| 能力 | 落点 | 关键决定 |
+|---|---|---|
+| **真分页** | `core/paging.py`、`apps/api/paging.py` | 默认 `page_size=0`（不分页）保持旧契约，传了才在 SQL 侧 COUNT + LIMIT/OFFSET。统计块恒为全量口径——分页不该让指标卡片跟着翻页变。深翻页仍走 OFFSET，百万级要改 keyset |
+| **附件** | `core/storage/`、`app_file`、`/files` | 落盘名用 ULID、原名只做展示（否则 `../../config.py` 就是一次任意写）；扩展名白名单不含 `.svg`/`.html`，因为前端与 API 同源托管；删除是软删且不删磁盘文件，物理清理由运维脚本按 `deleted_at` 批量做。根目录可用 `WH_FILES_DIR` 覆盖，测试与冒烟因此不必往真实的 `data/uploads` 里堆文件 |
+| **虚拟接口** | `core/integrations/`、`/integrations` | 6 个外部系统（WMS/OMS/ERP/TMS/SCM/BI）统一注册，代理层统一注入延迟、失败率与调用计数。`kind=virtual` 明确标注当前是仿真实现；接真实系统只换实现，调用方不改 |
+| **批量导入** | `core/imports/`、`/imports` | 预览一行不写库；提交默认「全对才导」；按 `code` / `sku+store` upsert；源文件自动留档成附件。单次上限 2000 行，超了拆文件 |
+| **单据导出** | `/exports` | CSV 带 UTF-8 BOM（不带的话中文 Excel 必乱码）；只导明细不导汇总，避免与页面口径打架 |
+| **AI 治理闭环** | `core/agents/governance.py`、`/ai/gate`·`/ai/releases`·`/ai/samples`·`/ai/closure` | 补上原来断掉的三根线：评测 `verdict` → 发布门禁（block 直接 409 并带回评测单号）；人工修订 → 回归样本（并入评测装载）；五段串成闭环视图并主动报 `gaps` |
+
+表从 79 增至 82（`app_file` / `ai_eval_sample` / `ai_release`），权限点从 47 增至 51
+（`file:read` / `file:write` / `file:purge` / `inventory:opening`）。
+
+### 第二轮：把上一轮明确没做的四件事补掉
+
+| 能力 | 落点 | 关键决定 |
+|---|---|---|
+| **游标分页** | `core/paging.py`、`?mode=keyset&after=…` | `(排序列, 主键) < (上一页最后一行)` 深翻页不减速；**故意不返回总数**——COUNT 要扫全表，与深翻页的目的相反，所以 `total` 恒为 `null`。附件 / 审计日志 / 渠道订单三个"一直往后拉"的列表接了它，后台表格仍用 OFFSET（要页码） |
+| **内容嗅探** | `core/storage/sniff.py` | 扩展名白名单只挡后缀，挡不住 `invoice.exe.pdf`。判据是文件头魔数：`.pdf` 必须含 `%PDF`、图片必须是对应头，`MZ`/`ELF`/`Mach-O`/`#!` 一律拒；`.zip` 还要打开中央目录，内含 `.exe`/`.js` 直接拒 |
+| **病毒扫描** | `core/storage/scan.py` | 直接实现 clamd 的 `INSTREAM` 协议（十行，不引依赖）。**没配 `CLAMAV_HOST` 就如实标 `skipped`**，绝不显示成"已检查"；连接失败记为 `error` 而不是 `passed` |
+| **物理清理** | `core/storage/purge.py`、`/files/purge`、`scripts/purge_files.py` | 接口默认 `dry_run=true`，无人值守走 cron 脚本。清理后**保留台账行**并打 `purged_at`，下载返回 **410** 而不是 404——410 说"曾经存在、已销毁"，404 说"从来没有过"，后者会让审计以为单据没传过附件。孤儿文件默认只报告不删 |
+| **期初库存导入** | `core/imports/opening.py`、`kind=opening_stock` | 不能当主数据灌：一次事务里建批次 + 拆四量分段 + 记台账 + **重建快照**，否则不变量 I1（分段之和=批次剩余）与 I2（快照=批次）立刻不成立。`batch_no` 已存在时整行报错，不做覆盖——覆盖会让台账里记过的 +500 与批次对不上 |
+| **四个新页面** | `apps/web/src/pages/P37–P40` | 附件中心 / 数据导入导出 / 对外接口 / AI 治理闭环。同步补了 `uploadFile`、`downloadFile` 两个客户端助手（multipart 的 boundary 只能由浏览器生成；下载失败要读 JSON 错误体，否则会存出一个内容是 JSON 的"发票.pdf"） |
+
+> P41 库存作业页的说明放在下一节的第三轮里——它不只是"又一个新页面"，而是补上了一个断链。
+
+### 第三轮：把"能看不能改"的窟窿补上
+
+这一轮的起点不是需求，是一次自查发现的断链：`apps/api/routers/inventory.py` 原本只有四个
+GET（positions / ledger / batches / snapshots），库存**只能读不能写**；而期初导入的说明、
+页面提示、README 三处都写着"要改数量请走盘点差异"——指着一个界面上根本不存在的功能。
+文档说谎比功能缺失更坏，因为读的人会按它做决策。
+
+| 能力 | 落点 | 关键决定 |
+|---|---|---|
+| **盘点单** | `core/inventory/stock_docs.py`、`/inventory/counts` | 建单那一刻**冻结账面数**，之后业务继续跑也不会让差异变成移动靶（否则永远盘不平）。未录数的行是 `NULL` 而不是 0，提交时被拦住——把"没盘"当"盘亏"，一次盘点就能凭空写出几十条盘亏。零差异必须写备注：零差异是结论，不写依据的结论没人能复核 |
+| **调拨单** | `/inventory/transfers` | 调入批次命名 `原批次号-T1`，**继承原批次首次入库时间**（不变量 I4）。不这么做，货从 A 仓挪到 B 仓就变成"新货"，库龄归零，滞销判定集体失灵——这是仓库系统里最常见的一种账实相符却决策出错 |
+| **报损单** | `/inventory/scraps` | 必须指明从哪个分段扣。原因 ≤5 字直接 422；500 美元以上自动进第二级审批（`exec`）。分段与凭证附件号是必填的，因为"东西没了但说不清从哪一类没的"在复盘时等于没记录 |
+| **四量原子增减** | `core/inventory/stock_ops.py` | 所有改数量的路径都只走 `apply_delta()`，它在同一次写里更新分段**和** `qty_remaining`，并在函数内断言非负。扣减顺序固定为 可售 → 预留 → 冻结 → 不可售：宁可少卖也不要超卖，反过来先冲冻结等于拿被订单锁住的货去平账 |
+| **审批后执行** | `core/gate/approval.py`、`stock_docs.apply_approved()` | 单据状态机与审批状态机是两套，`apply_approved` 是唯一的接缝。`rejected` 走回滚分支；`partially_approved` / `expired` **不执行**——多级审批没走完就等于没批。调拨在执行时会重新校验可售数量，因为"批准时够"不代表"执行时够" |
+| **审计哈希链** | `core/obs/audit_chain.py`、`/audit/integrity` | `entry_hash = sha256(prev_hash + "\|" + 规范化 payload)`，由 Session 的 `before_flush` 统一封存，业务代码不用记得去算。**链序用主键 ULID，不用 `created_at`（仿真能时间旅行，按时间排会得到假断裂），也不用 `log_no`（单号前缀从 `LOG-` 改成 `ALOG-` 之后字典序整体错位，校验报两处断链而数据其实没错）**——单号是给人看的业务标识，拿它当物理顺序是把展示层的决定泄进了存储层 |
+| **故障注入补测** | `tests/test_fault_injection.py` | 7 类故障的覆盖率从 21% 提到 84%，过程中改掉两个真 bug：短装会超扣批次剩余（破坏 I1）、预留泄漏在有预留分段时`applied=true` 但什么都没做 |
+
+**这一轮明确没做的**（写在这里，免得被当成已完成）：
+
+- 哈希链只能证明"应用写入的行没有被改过"。有数据库写权限的人可以重算整条链，让篡改
+  自洽——真正的防篡改需要把链头定期锚定到系统之外（对象存储 / 时间戳服务），这里没有做。
+- 盘点是"全仓或单 SKU"两档粒度，没有按库位/批次段抽盘，也没有循环盘点计划（ABC 分类、
+  按周期自动生成盘点任务）。
+- 调拨只有仓到仓，没有在途状态：批准即移库，不存在"发出但未收到"的中间态。
+- 报损没有审核后的处置流程（退供 / 销毁 / 折价），报损即出账。
 
 ## 核心设计（答辩时最容易被追问的 12 点）
 
@@ -363,6 +438,32 @@ curl -X POST -H "$AUTH" -H "Content-Type: application/json" \
 修订历史与 diff → 输出带修订痕迹 → 告警 ack/close → 黄金指标。
 这几步专挑 TestClient 抓不到的问题：比如「响应已返回、事务还没提交」这种时序缺陷。
 
+本轮改造另有一份冒烟脚本（31 条断言，打的是运行中的真实服务）：
+
+```bash
+# 先以 dev 鉴权起一个一次性库，附件也导到独立目录
+DATABASE_URL="sqlite:///./data/smoke.db" AUTH_MODE=dev WH_ALLOW_DEV_AUTH=1 \
+WH_FILES_DIR="data/_smoke/uploads" \
+.venv/Scripts/python.exe -m uvicorn apps.api.main:app --port 8099
+
+bash data/_smoke/smoke.sh     # 期望：PASS 31 / FAIL 0
+```
+
+覆盖九组：6 个虚拟接口均为 `virtual` 与故障注入、上传下载字节一致、`.exe` 被拒、
+导入预览/提交、导出 BOM、OFFSET 分页与单页上限、游标分页（`mode=keyset`、`total=null`、坏游标 400）、
+内容嗅探（伪装 PDF / 改名后的 MZ 都被拒）、清理默认 dry-run 与清理后 410、孤儿查询、
+期初库存导入（四量之和 = 112、重建快照、重复批次号被拒）以及**导入后不变量全部成立**。
+脚本用 `X-Role` 头，所以服务必须是 `AUTH_MODE=dev`，jwt 模式下会全部 401。
+
+界面侧另有一条 DOM 断言脚本（25 条，含截图与控制台零错误检查）：
+
+```bash
+# 注意：必须是 jwt 模式的服务——dev 模式带令牌会被判 token_mismatch
+DATABASE_URL="sqlite:///./data/smoke.db" WH_FILES_DIR="data/_smoke/uploads" \
+.venv/Scripts/python.exe -m uvicorn apps.api.main:app --port 8098
+.venv/Scripts/python.exe data/_ui_check/check_new_pages.py   # 期望：PASS 25 / FAIL 0
+```
+
 ## 环境
 
 - Python 3.11+（实测 3.13.14）、Node 20+（实测 22.22.2）
@@ -411,4 +512,8 @@ docker compose up -d --build         # 容器化部署，数据挂 ./data 卷
 | 幂等 | 键 + `request_hash` 比对；同键重试返回首次回执，键被挪用直接 400 | 键由客户端生成，服务端无法强制；跨实例仍靠唯一键约束 |
 | 备份 | SQLite 一致性快照 + 体检 + 恢复前另存 | 只支持 SQLite；MySQL/PG 要走自己的 dump 工具，未做定时任务 |
 | 部署 | Dockerfile + compose；镜像 280MB、非 root、`HEALTHCHECK` 实测转 healthy | 未做 K8s manifest、未配 TLS 终止与 WAF；单副本（SQLite 单写者） |
-| 前端测试 | 类型检查 + 构建 + 接口层封装；关键页面（P23 审核台）用 Playwright 脚本手工跑过端到端 | **E2E 未入 CI**：脚本在 `_dev/shot_*.py`，靠人触发；其余页面交互仍靠手工点 |
+| 前端测试 | 类型检查 + 构建 + 接口层封装；P23 审核台与 P37–P41 五个新页面有 Playwright 脚本（`data/_ui_check/`），DOM 断言 + 截图 + 控制台零错误 | **E2E 未入 CI**：脚本靠人触发；其余页面交互仍靠手工点 |
+| 附件 | 本地卷 + 软删 + 保留期物理清理（`purge_files.py` 可 cron）；单文件 20MB、扩展名白名单、魔数嗅探、sha256 留档 | 多副本部署须换对象存储（`LocalFileStore` 是唯一接口边界）；清理未配定时任务，靠运维加 cron |
+| 病毒扫描 | clamd `INSTREAM` 已实现，配 `CLAMAV_HOST` 即生效 | 默认没配 ⇒ 全部附件标 `skipped`（只做嗅探）。**上线前必须接一台 clamd**，否则"扫过没有"这个状态永远是"没有" |
+| 批量导入 | CSV，2000 行/次，预览 + upsert，源文件留档；期初库存按批次+分段+台账+快照四件事落库，写前做不变量自检 | 不支持 Excel 多 sheet；期初导入**不覆盖已有批次**（导入是建账，改账请走「库存作业」页的盘点单，需审批后生效），也不支持冲销 |
+| 分页 | 双模式：OFFSET（要页码/总数）+ 游标 keyset（深翻页不减速） | 游标模式不返回总数（刻意），前端只能"往后翻"；只接了附件/审计日志/渠道订单三个列表 |
