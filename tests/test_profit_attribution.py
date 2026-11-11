@@ -248,6 +248,19 @@ def test_flat_rate_does_not_become_a_hypothesis(fin, run_agent):
             raise AssertionError(f"{label} 两期无变化，却出现在了假设里：{statements}")
 
 
+def test_exec_can_read_report_but_cannot_run(fin, as_role, client):
+    """管理层能看利润报表，但不能跑归因。
+
+    `finance:run` 与 `finance:read` 是两个权限点：跑一次要花一次模型调用并写一条运行记录，
+    读报表不该带这个成本。前端按钮对没有 run 的角色置灰，接口这一层也必须真的拦住——
+    否则置灰只是装饰，手写一个请求就绕过去了。
+    """
+    as_role("exec")
+    assert client.get("/api/v1/finance/reports/profit").status_code == 200
+    response = client.post("/api/v1/agents/profit_attribution/run", json={"input": {}})
+    assert response.status_code == 403
+
+
 def test_non_finance_role_cannot_run_it(fin, as_role, client):
     """客服不能跑财务归因。菜单藏起来不算隔离，接口也得拦住。"""
     as_role("cs_agent")

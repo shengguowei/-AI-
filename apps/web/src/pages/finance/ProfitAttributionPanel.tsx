@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Alert, Button, Card, Col, Descriptions, Input, Row, Space, Table, Tag, Typography, message } from "antd";
 import { ExperimentOutlined } from "@ant-design/icons";
 import { runAgent, type AgentOutput } from "../../api/client";
+import { useAuth } from "../../auth/AuthProvider";
 import { AgentOutputView } from "../../components/AgentOutput";
 
 const { Text } = Typography;
@@ -38,6 +39,10 @@ const pct = (value: number | null | undefined) =>
  * 它的每一次幻觉都要用真金白银买单。
  */
 export default function ProfitAttributionPanel() {
+  const { has } = useAuth();
+  // 报表是 finance:read，跑归因是 finance:run。管理层能看报表但没有 run——
+  // 按钮照常显示但置灰，比让人点下去吃 403 好：403 会被当成系统坏了。
+  const canRun = has("finance:run");
   const [current, setCurrent] = useState("");
   const [baseline, setBaseline] = useState("");
   const [loading, setLoading] = useState(false);
@@ -99,12 +104,21 @@ export default function ProfitAttributionPanel() {
             value={baseline}
             onChange={(event) => setBaseline(event.target.value)}
           />
-          <Button size="small" type="primary" loading={loading} onClick={run}>
+          <Button size="small" type="primary" loading={loading} disabled={!canRun} onClick={run}>
             运行归因
           </Button>
         </Space>
       }
     >
+      {canRun ? null : (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="当前角色可以看报表，但不能运行归因"
+          description="运行归因需要 finance:run（财务分析 / 财务主管）。它和 finance:read 分开：跑一次要花一次模型调用并写一条运行记录，读报表不该带这个成本。"
+        />
+      )}
       <Alert
         type="info"
         showIcon
