@@ -14,9 +14,11 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.agents import eval as eval_service
+from core.agents import governance
 from core.agents import routing as routing_service
 from core.agents.pricing import pricing_table
 from core.agents.prompts import catalog as prompt_catalog
@@ -160,22 +162,148 @@ def ai_routing_plan(ctx: Ctx, agent: str = Query(..., min_length=2)) -> dict:
 
 @router.get("/ai/eval/cases")
 def ai_eval_cases(ctx: Ctx) -> dict:
-    """样本集清单：跑之前能先看清要验什么。"""
+    """样本集清单：跑之前能先看清要验什么。
+
+    包含两部分：代码里固定的基线样本（`CASES`）与人工沉淀的回归样本
+    （`ai_eval_sample`）。只列前者会让"这次为什么跑了 14 条"变成一个谜。
+    """
     ctx.require("read")
+    dynamic = eval_service.db_samples(ctx.session)
+    rows = [
+        {
+            "case_no": case.case_no,
+            "agent": case.agent,
+            "kind": case.kind,
+            "title": case.title,
+            "input": case.input,
+            "expect": case.expect,
+            "note": case.note,
+            "source": "baseline",
+        }
+        for case in eval_service.CASES
+    ] + [
+        {
+            "case_no": case.case_no,
+            "agent": case.agent,
+            "kind": case.kind,
+            "title": case.title,
+            "input": case.input,
+            "expect": case.expect,
+            "note": case.note,
+            "source": "sample",
+        }
+        for case in dynamic
+    ]
     return respond(
         ctx,
         {
-            "items": [
-                {
-                    "case_no": case.case_no,
-                    "agent": case.agent,
-                    "kind": case.kind,
-                    "title": case.title,
-                    "input": case.input,
-                    "expect": case.expect,
-                    "note": case.note,
-                }
-                for case in eval_service.CASES
-            ]
+            "items": rows,
+            "summary": {"baseline": len(eval_service.CASES), "samples": len(dynamic)},
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# 闭环：门禁 / 发布台账 / 修订转样本 / 闭环视图
+#
+# 这三组端点补的是原来断掉的三根线，说明见 core/agents/governance.py 模块头。
+# ---------------------------------------------------------------------------
+
+
+class ReleaseRequest(BaseModel):
+    agent: str = Field(min_length=2, max_length=32)
+    prompt_version: str | None = Field(default=None, max_length=32)
+    model: str | None = Field(default=None, max_length=64)
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class SampleRequest(BaseModel):
+    run_id: str = Field(min_length=4, max_length=32)
+    revision_no: int | None = Field(default=None, ge=1)
+    note: str | None = Field(default=None, max_length=500)
+
+
+@router.get("/ai/gate")
+def ai_gate(ctx: Ctx) -> dict:
+    """当前发布门禁：最近一次评测的判定，以及它是否拦住发布。"""
+    ctx.require("read")
+    return respond(ctx, governance.gate_status(ctx.session))
+
+
+@router.post("/ai/releases")
+def ai_release(ctx: Ctx, payload: ReleaseRequest) -> dict:
+    """登记一次 AI 能力发布。评测 block 时返回 409，并带回那次评测单号。"""
+    ctx.require("read")
+    result = governance.request_release(
+        ctx.session,
+        ctx.clock,
+        actor=ctx.username or ctx.actor,
+        agent=payload.agent,
+        prompt_version=payload.prompt_version,
+        model=payload.model,
+        reason=payload.reason,
+    )
+    audit.record(
+        ctx,
+        "ai_released",
+        {
+            "release_no": result["release_no"],
+            "agent": payload.agent,
+            "prompt_version": payload.prompt_version,
+            "model": payload.model,
+            "eval_run_no": result["eval_run_no"],
+            "verdict": result["verdict"],
+        },
+    )
+    return respond(ctx, result)
+
+
+@router.get("/ai/releases")
+def ai_releases(ctx: Ctx, limit: int = Query(20, ge=1, le=100)) -> dict:
+    ctx.require("read")
+    rows = governance.list_releases(ctx.session, limit=limit)
+    return respond(ctx, {"items": rows, "summary": {"total": len(rows)}})
+
+
+@router.post("/ai/samples")
+def ai_create_sample(ctx: Ctx, payload: SampleRequest) -> dict:
+    """把一次人工修订沉淀成回归样本。样本的输入取自那次运行，而不是修订后的结论。"""
+    ctx.require("read")
+    result = governance.add_sample_from_revision(
+        ctx.session,
+        ctx.clock,
+        actor=ctx.username or ctx.actor,
+        run_id=payload.run_id,
+        revision_no=payload.revision_no,
+        note=payload.note,
+    )
+    audit.record(
+        ctx,
+        "ai_sample_created",
+        {"case_no": result["case_no"], "agent": result["agent"], "source_ref": result["source_ref"]},
+    )
+    return respond(ctx, result)
+
+
+@router.get("/ai/samples")
+def ai_samples(ctx: Ctx, limit: int = Query(50, ge=1, le=200)) -> dict:
+    ctx.require("read")
+    rows = governance.list_samples(ctx.session, limit=limit)
+    return respond(
+        ctx,
+        {
+            "items": rows,
+            "summary": {
+                "total": len(rows),
+                "from_revision": sum(1 for row in rows if row["source"] == "revision"),
+                "enabled": sum(1 for row in rows if row["enabled"]),
+            },
+        },
+    )
+
+
+@router.get("/ai/closure")
+def ai_closure(ctx: Ctx, days: int = Query(30, ge=1, le=365)) -> dict:
+    """闭环视图：运行 → 采纳 → 修订 → 评测 → 发布。`gaps` 列出没在真正使用的那一环。"""
+    ctx.require("read")
+    return respond(ctx, governance.closure_summary(ctx.session, days=days))

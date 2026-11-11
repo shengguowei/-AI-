@@ -23,7 +23,8 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY core/__init__.py core/__init__.py
 RUN pip install --no-cache-dir "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.30" \
-    "sqlalchemy>=2.0.30,<2.1" "pydantic>=2.7,<3.0" "httpx>=0.27" "pyyaml>=6.0"
+    "sqlalchemy>=2.0.30,<2.1" "pydantic>=2.7,<3.0" "httpx>=0.27" "pyyaml>=6.0" \
+    "python-multipart>=0.0.9"
 
 COPY . .
 COPY --from=web /web/dist ./apps/web/dist

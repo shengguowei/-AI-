@@ -41,6 +41,15 @@ DEFAULT_RULES: tuple[tuple[str, int, str, str, Decimal], ...] = (
     # （`fin_controller`），同组再设一道只是"同事互批"，而这道审批要回答的是
     # "改历史数字这件事，部门之外有人知道并同意了吗"。
     ("finance_fix", 1, "exec", "管理层", Decimal("0")),
+    # 库存三类写单据。审批人统一是仓储主管（`wh_manager`），提交人是
+    # 仓储作业员（`wh_operator`）——同一个人既盘又批，盘点就变成了"自己给自己发合格证"。
+    # `core.gate.approval` 还会额外拦一道"发起人不能批自己"，那是第二重保险。
+    ("stock_count", 1, "wh_manager", "仓储主管", Decimal("0")),
+    ("stock_transfer", 1, "wh_manager", "仓储主管", Decimal("0")),
+    # 报损按金额分级：500 美元以上要管理层知道。小额破损天天有，都堆到管理层会
+    # 让审批变成纯点确认；而大额报损接近"资产核销"，得有人真的看一眼。
+    ("stock_scrap", 1, "wh_manager", "仓储主管", Decimal("0")),
+    ("stock_scrap", 2, "exec", "管理层", Decimal("500")),
 )
 
 

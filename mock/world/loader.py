@@ -22,12 +22,16 @@ from core.db.models import (
     AgentRun,
     AiEvalCaseResult,
     AiEvalRun,
+    AiEvalSample,
     AiOutcome,
+    AiRelease,
     AlertEvent,
+    AppFile,
     Approval,
     ApprovalStep,
     Batch,
     BatchSegment,
+    ChannelOrder,
     DiscrepancyCase,
     DiscrepancyHypothesis,
     EventInbox,
@@ -60,9 +64,13 @@ from core.db.models import (
     MockClock,
     MockDataset,
     MockFault,
+    NfeInvoice,
+    OpsLog,
+    OpsTodo,
     OutputRevision,
     PolicyChunk,
     PolicyDoc,
+    PriceChangeTask,
     ProductMapping,
     PromotionPlan,
     PurchasePlan,
@@ -72,7 +80,12 @@ from core.db.models import (
     ReviewItem,
     SalesDaily,
     SequenceCounter,
+    ShipmentRule,
     SourcingCandidate,
+    StockCount,
+    StockCountLine,
+    StockScrap,
+    StockTransfer,
     Supplier,
     SupplierLeadtime,
     SupplierQuote,
@@ -138,8 +151,24 @@ WIPE_ORDER = [
     # 货源域：选品与上架都按 sku 关联，和批次无外键，但清在批次之前更符合"从下游往上游清"
     # 采购计划引用 supplier（外键）并指向采购单号（字符串），清在 Supplier 之前
     PurchasePlan,
+    # 商品与运营域：订单 / 规则 / 调价 / 发票 / 日志 / 待办都按字符串引用 sku 与单号，
+    # 没有外键约束；清在 Listing 之前，符合"从下游往上游清"的顺序，也让重置后的库
+    # 不残留指向已删 listing 的运营日志（那种孤儿行在页面上表现得像"数据还在"）。
+    ChannelOrder,
+    ShipmentRule,
+    PriceChangeTask,
+    NfeInvoice,
+    OpsLog,
+    OpsTodo,
     Listing,
     SourcingCandidate,
+    # 库存写单据：明细同时引用 batch（外键）与 stock_count（外键），三张主单都引用 batch。
+    # 必须清在 Batch 之前，否则 MySQL 下删不掉批次；SQLite 下虽不报错，但会留下指向
+    # 已删批次的单据——重置后打开盘点列表，点进去发现批次号查无此货。
+    StockCountLine,
+    StockCount,
+    StockTransfer,
+    StockScrap,
     BatchSegment,
     Batch,
     # 报价单先清：它引用 supplier_id，留着会变成指向已删除供应商的孤儿行
@@ -167,6 +196,13 @@ WIPE_ORDER = [
     # 修正申请单要清在单据之后：它按 `entity_key` 指向请款/结算等单据，
     # 留着不清会让下一次演示一提交就撞上「这张单已有一笔待审批的修正」。
     FinFixRequest,
+    # 附件台账：行在库里、文件在磁盘。不清行的话，重置后 `file_no` 从 0001 重新
+    # 开始签发，会直接撞上旧行的唯一键；磁盘文件本身不删（它们无害，且删不可逆）。
+    AppFile,
+    # AI 治理闭环三张表。样本必须清：它是评测的输入集，留着会让"重置后跑评测"
+    # 跑出和上次不一样的总数，演示时解释不清。发布台账同理。
+    AiEvalSample,
+    AiRelease,
     # 计数器最后清零：重置后单号从 0001 重新开始，演示时看着干净
     SequenceCounter,
 ]
@@ -623,7 +659,7 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
     基线自带一批单子，页面一打开就有内容可看、有流程可走。
     """
     result = reset(session, clock, datasets=datasets or available_datasets() or ["sku_a_v1"], keep_faults=True)
-    from mock.world import chain_seed, demo_ops, fba_seed, fin_seed, review_seed
+    from mock.world import catalog_ops_seed, chain_seed, demo_ops, fba_seed, fin_seed, review_seed
 
     result["demo_ops"] = {
         **demo_ops.seed_pending_approvals(session, clock),
@@ -645,6 +681,10 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
         # 货源链路：选品 → 上架 → 批次回填采购单。
         # 必须排在最后：它要读批次成本来定售价，也要读采购单来给选品填供应商。
         **chain_seed.seed_chain(session, clock),
+        # 商品与运营基线：平台订单 / 自发货规则 / 调价队列 / NFe / 运营日志与待办。
+        # 必须排在 chain_seed 之后——上架动作会新增 listing，先跑会漏掉新上的那批 SKU，
+        # 结果是"商品列表有 8 个 SKU，订单列表只覆盖 5 个"这种对不上的演示。
+        **catalog_ops_seed.seed_catalog_ops(session, clock),
     }
     return result
 

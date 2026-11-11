@@ -5,10 +5,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 
+from apps.api import audit as audit_mod
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
+from apps.api.paging import PageQ
 from core.db.models import OPEN_APPROVAL_STATUSES, ActionLog, AgentRun, Approval, ToolCall
 from core.errors import not_found
+from core.obs import audit_chain as audit_chain_mod
+from core.paging import PageParams, paginate_keyset, paginate_stmt
 
 router = APIRouter(
     prefix="/audit", tags=["audit"], dependencies=[Depends(require_any("audit:read"))]
@@ -18,9 +22,12 @@ router = APIRouter(
 @router.get("/action-logs")
 def action_logs(
     ctx: Ctx,
+    pg: PageQ,
     agent: str | None = None,
     decision: str | None = None,
     limit: int = Query(30, ge=1, le=200),
+    after: str | None = Query(None, description="游标：审计日志只增不改，深翻页用游标比 OFFSET 稳定（翻页时不会有新日志把行挤下去）"),
+    mode: str = Query("offset", description="offset / keyset"),
 ) -> dict:
     ctx.require("audit")
     stmt = select(ActionLog)
@@ -28,7 +35,13 @@ def action_logs(
         stmt = stmt.where(ActionLog.agent == agent)
     if decision:
         stmt = stmt.where(ActionLog.decision == decision)
-    rows = ctx.session.execute(stmt.order_by(ActionLog.created_at.desc()).limit(limit)).scalars().all()
+    # 分页开关：不传 page_size 时仍按旧的 limit 截断（前端行为不变），
+    # 只在 meta.pagination 里多给一个真实 total，让"还有多少条"可见。
+    params = pg if pg.enabled else PageParams(page=1, page_size=limit)
+    if after or mode == "keyset":
+        rows, pagination = paginate_keyset(ctx.session, stmt, ActionLog.created_at, params, cursor=after)
+    else:
+        rows, pagination = paginate_stmt(ctx.session, stmt.order_by(ActionLog.created_at.desc()), params)
     return respond(
         ctx,
         [
@@ -49,6 +62,7 @@ def action_logs(
             }
             for row in rows
         ],
+        extra={"pagination": pagination},
     )
 
 
@@ -155,3 +169,39 @@ def stats(ctx: Ctx) -> dict:
             },
         },
     )
+
+
+# ---------------------------------------------------------------- 防篡改链
+
+
+@router.get("/integrity")
+def audit_integrity(ctx: Ctx) -> dict:
+    """校验 action_log 的哈希链，返回三类问题而不是一个 bool。
+
+    `tampered` = 内容被改过；`broken` = 中间少了一行；`forks` = 两条日志指向同一条前驱
+    （并发写入的痕迹，也可能是插入）。排障时这三者的处理方式完全不同，所以分开报。
+
+    `unsealed` 是加链之前写的历史行，如实计数——把"未纳入链"混进"校验通过"，
+    等于宣称保护了一段其实没保护的历史。
+    """
+    ctx.require("audit")
+    return respond(ctx, audit_chain_mod.verify(ctx.session))
+
+
+@router.post("/integrity/backfill")
+def audit_backfill(ctx: Ctx) -> dict:
+    """给历史日志补链。只补空值，已有链不动。
+
+    刻意限定管理员：这个动作会改变历史行。更关键的是——**它不能用来"修复"校验失败**。
+    如果一行已有 entry_hash 却对不上，说明它被改过，补链会把这个事实抹掉。
+    """
+    ctx.require("audit")
+    if ctx.role != "admin":
+        from core.errors import forbidden
+
+        raise forbidden("补链会写入历史记录，只允许系统管理员执行", role=ctx.role)
+    result = audit_chain_mod.backfill(ctx.session)
+    if result["backfilled"]:
+        # 补链本身也是一次对审计数据的修改，必须留痕；留痕的这一条会被正常封存
+        audit_mod.record(ctx, "audit_chain_backfilled", result)
+    return respond(ctx, result)

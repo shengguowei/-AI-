@@ -20,10 +20,12 @@ from sqlalchemy import func, select
 from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
+from apps.api.paging import PageQ
 from core.db.models import ReturnCase, TaskTicket
 from core.db.sequence import next_code
 from core.errors import invalid_argument, not_found, state_conflict
 from core.ids import ulid
+from core.paging import PageParams, paginate_stmt
 
 router = APIRouter(
     prefix="/service", tags=["service"], dependencies=[Depends(require_any("service:read"))]
@@ -121,6 +123,7 @@ def _row(ticket: TaskTicket, now) -> dict:
 @router.get("/tickets")
 def tickets(
     ctx: Ctx,
+    pg: PageQ,
     status: str | None = None,
     priority: str | None = None,
     limit: int = Query(100, ge=1, le=500),
@@ -137,7 +140,8 @@ def tickets(
         # 过滤交给数据库。之前在内存里过滤，`limit` 先截断再筛，30 条 urgent 里
         # 只要最新的 10 条含少数 urgent，返回的就会少于 10 条，而且不报错。
         stmt = stmt.where(TaskTicket.priority == priority)
-    rows = ctx.session.execute(stmt.order_by(TaskTicket.created_at.desc()).limit(limit)).scalars().all()
+    params = pg if pg.enabled else PageParams(page=1, page_size=limit)
+    rows, pagination = paginate_stmt(ctx.session, stmt.order_by(TaskTicket.created_at.desc()), params)
     now = ctx.clock.now()
     items = [_row(row, now) for row in rows]
     return respond(

@@ -52,6 +52,15 @@ def not_found(what: str, key: str) -> ApiError:
     return ApiError(404, "WH-404-NOT_FOUND", f"{what} 不存在", {"key": key})
 
 
+def gone(what: str, message: str, **details: Any) -> ApiError:
+    """410：记录还在、内容已经按保留策略销毁。
+
+    和 404 的区别对使用者有实际意义——404 意味着"你找错了"，410 意味着
+    "这张单当时确实有附件，但字节已经被清理"，后者才能让审计的人停止追查。
+    """
+    return ApiError(410, "WH-410-GONE", f"{what}：{message}", details)
+
+
 def duplicate(message: str, **details: Any) -> ApiError:
     return ApiError(409, "WH-409-DUPLICATE", message, details)
 

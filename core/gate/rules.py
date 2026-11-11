@@ -61,6 +61,16 @@ ACTION_TYPE_ROLES = {
     # 没登记这一条，`can_decide` 会按"未知类型一律拒绝"处理——
     # 于是修正申请提交成功、但永远没人能批，只能等 24 小时过期。
     "finance_fix": {"admin", "exec"},
+    # 人工库存单据：盘点 / 调拨 / 报损。
+    #
+    # **刻意不复用上面的 `count_task` / `transfer_request`。** 那两个是 Agent 建议出来的
+    # "待办任务"，批了表示"同意去盘这批货 / 同意调这批货"，库存一分没动；
+    # 这三个是已经数完、要**直接改账面库存**的单据。混用同一个 biz_type，
+    # 审批人在"待我审批"里看到的是同一类名字，却分不清自己批的是
+    # "同意他去盘"还是"把账上的 12 件抹掉"，而后者是不可逆的。
+    "stock_count": {"admin", "wh_manager", "exec", "approver"},
+    "stock_transfer": {"admin", "wh_manager", "exec", "approver"},
+    "stock_scrap": {"admin", "wh_manager", "exec", "approver"},
 }
 
 

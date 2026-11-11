@@ -62,6 +62,19 @@ def segment_map(session: Session) -> dict[str, dict[str, int]]:
     return result
 
 
+def _aware(value: datetime) -> datetime:
+    """统一成带时区的 UTC。
+
+    SQLite 的 DATETIME 列读回来是 naive，而刚构造出来的对象是 aware；
+    两者直接比大小会抛 `can't compare offset-naive and offset-aware`。
+    这个错只在"同一批里既有已提交的老批次、又有本次插入的新批次"时出现，
+    也就是期初导入这种场景——所以归一化必须在这里做，而不是靠调用方自觉。
+    """
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
 def create_snapshot(
     session: Session,
     as_of: datetime,
@@ -85,7 +98,8 @@ def create_snapshot(
     latest_batch_by_sku: dict[tuple[str, str], Batch] = {}
     for batch in batches:
         key = (batch.sku, batch.warehouse_code)
-        if key not in latest_batch_by_sku or batch.first_received_at > latest_batch_by_sku[key].first_received_at:
+        current = latest_batch_by_sku.get(key)
+        if current is None or _aware(batch.first_received_at) > _aware(current.first_received_at):
             latest_batch_by_sku[key] = batch
 
     # 快照是 append-only 表：row_count 必须随首插写入，不能事后 UPDATE

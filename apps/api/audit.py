@@ -77,6 +77,31 @@ DECISIONS: dict[str, str] = {
     "review_batch_approved": "审核批量采纳",
     "review_sampled": "审核抽检",
     "review_rule_updated": "审核规则调整",
+    # —— 商品与运营（2026-11）——
+    # 这一域的动作有个共同点：它们**直接改变对外可见的事实**。
+    # 上下架决定客户能不能买到，调价决定客户付多少钱，标发决定包裹寄不寄出去。
+    # 三类动作都必须留痕，且必须记下"改前是什么"——事后只看结果无法判断是否误操作。
+    "listing_status_changed": "商品上下架",
+    "a_plus_submitted": "A+ 图文提交",
+    "stock_synced": "库存同步",
+    "price_task_created": "调价申请",
+    "price_task_decided": "调价审批",
+    "price_task_applied": "调价生效",
+    "order_shipped": "订单标发",
+    "shipment_rule_toggled": "发货规则启停",
+    "promo_discount_created": "商品折扣设置",
+    "nfe_invoice_cancelled": "NFe 发票作废",
+    # 库存写单据。盘点、调拨、报损分开记，因为它们回答的是三个不同的问题：
+    # 「账实为什么对不上」「货为什么到了另一个仓」「这批货为什么没了」。
+    # 合成一条 `stock_changed` 之后，审计页只能看到"库存变了"，等于没记。
+    "stock_count_opened": "建盘点单",
+    "stock_count_recorded": "录实盘数",
+    "stock_count_submitted": "盘点提交审批",
+    "stock_transfer_created": "发起调拨",
+    "stock_scrap_created": "发起报损",
+    # 补链是对审计数据本身的修改，必须留痕：否则"谁在什么时候把历史行重算了一遍"
+    # 这件事本身就是不可审计的空白。
+    "audit_chain_backfilled": "补历史审计链",
 }
 
 

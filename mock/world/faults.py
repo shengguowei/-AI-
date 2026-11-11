@@ -80,12 +80,21 @@ def _short_receipt(session: Session, clock, params: dict) -> dict:
     batch = _batch(session, params.get("batch_no"))
     if batch is None:
         return {"applied": False}
-    take = min(qty, batch.qty_remaining)
     segment = session.execute(
         select(BatchSegment).where(BatchSegment.batch_id == batch.id, BatchSegment.sellable_status == "available")
     ).scalars().first()
-    if segment is not None:
-        segment.qty = max(segment.qty - take, 0)
+    if segment is None:
+        # 没有可售分段时不动：扣了总会让 I1（分段之和 = 批次剩余）当场失效，
+        # 而 I1 一失效所有 Agent 都会拒答，故障仿真就变成了"什么都跑不了"。
+        return {"applied": False}
+    # 上限必须同时受「批次剩余」和「这一段实际有多少」约束。
+    # 只按批次剩余扣的话，当 qty > available（例如货被预留了一半）时，
+    # 分段被扣到 0、批次却多扣了，I1 当场破裂——故障应该是"数量不对"，
+    # 不该是"账面自相矛盾"。
+    take = min(qty, int(batch.qty_remaining), int(segment.qty))
+    if take <= 0:
+        return {"applied": False}
+    segment.qty = int(segment.qty) - take
     batch.qty_remaining -= take
     session.add(
         InventoryLedger(
@@ -147,13 +156,18 @@ def _reservation_leak(session: Session, clock, params: dict) -> dict:
     segment = session.execute(
         select(BatchSegment).where(BatchSegment.batch_id == batch.id, BatchSegment.sellable_status == "reserved")
     ).scalars().first()
-    if segment is None:
-        available = session.execute(
-            select(BatchSegment).where(BatchSegment.batch_id == batch.id, BatchSegment.sellable_status == "available")
-        ).scalars().first()
-        if available is None or available.qty < qty:
-            return {"applied": False}
-        available.qty -= qty
+    available = session.execute(
+        select(BatchSegment).where(BatchSegment.batch_id == batch.id, BatchSegment.sellable_status == "available")
+    ).scalars().first()
+    # 无论有没有预留分段，都必须从可售里挪过来：总量不变，才守得住 I1。
+    # 早先的写法是"有 reserved 分段就直接返回 applied=True"，那是个假成功——
+    # 报表上写着"已注入预留泄漏"，实际一条数据都没动，排障时会往完全错误的方向找。
+    if available is None or int(available.qty) < qty:
+        return {"applied": False, "reason": "可售不足，无法造出预留泄漏"}
+    available.qty = int(available.qty) - qty
+    if segment is not None:
+        segment.qty = int(segment.qty) + qty
+    else:
         session.add(
             BatchSegment(
                 id=ulid(),

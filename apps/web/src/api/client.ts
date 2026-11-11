@@ -236,6 +236,139 @@ export const api = {
   delete: <T>(path: string) => request<T>("DELETE", path),
 };
 
+/**
+ * 只取 `data` 的读请求语法糖。
+ *
+ * 为什么需要它：`api.get` 返回的是整信封（`{data, meta, error}`），而页面 99% 的时候
+ * 只关心 `data`，剩下的 `meta` 是给「出问题时查 trace_id」用的，跟渲染无关。
+ * 每处都写一次 `.then(r => r.data)` 会把请求噪音混进业务代码里，所以单独抽出来。
+ * 注意：写请求不要用这个，写请求的 `meta.elapsed_ms` 之类偶尔要在提示里体现。
+ */
+export const fetchData = <T>(path: string, options?: RequestOptions): Promise<T> =>
+  api.get<T>(path, options).then((envelope) => envelope.data);
+
+/**
+ * 写请求的 `data` 语法糖，与 `fetchData` 对称。
+ *
+ * 为什么要它：页面上写 `fetchData(path, { method: "POST" })` 看起来很像，
+ * 但 `RequestOptions` 里根本没有 `method`——那会让请求发成 GET，
+ * 而后端对 GET 返回的是"列表"，页面拿到一个形状不对的数据后静默渲染成空表。
+ * 这类错误在类型检查时才发现已经算幸运，所以宁可多一个函数，也不复用同一个入口。
+ */
+export const postData = <T>(path: string, body?: unknown): Promise<T> =>
+  api.post<T>(path, body).then((envelope) => envelope.data);
+
+// ---------------- 附件上传 / 下载 ----------------
+//
+// 这两个动作不能走 `request()`：那个函数固定发 `Content-Type: application/json`，
+// 而 multipart 的 boundary 必须由浏览器自己生成（手写一个一定对不上），
+// 下载要拿的是字节流与 Content-Disposition，不是 JSON 封套。
+// 所以单独写两条路径，但**共用同一套错误语义**：失败一律抛 ApiError，
+// 页面不用为"这个请求特殊"再写一套 catch。
+
+function authHeaders(): Record<string, string> {
+  const token = getToken();
+  return {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    "X-Role": currentRole(),
+    "X-Actor-Id": currentActor(),
+  };
+}
+
+async function toApiError(response: Response): Promise<ApiError> {
+  const text = await response.text();
+  let payload: Envelope<unknown> | null = null;
+  try {
+    payload = text ? (JSON.parse(text) as Envelope<unknown>) : null;
+  } catch {
+    return new ApiError(response.status, {
+      code: `WH-HTTP-${response.status}`,
+      message: `后端返回了非 JSON 响应（HTTP ${response.status}）`,
+      retryable: response.status >= 500,
+    });
+  }
+  rememberTrace(payload?.meta?.trace_id);
+  if (response.status === 401) {
+    setToken(null);
+    unauthorizedHandler?.();
+  }
+  return new ApiError(
+    response.status,
+    payload?.error || {
+      code: `WH-HTTP-${response.status}`,
+      message: `请求失败（HTTP ${response.status}）`,
+      retryable: response.status >= 500,
+    },
+    payload?.meta?.trace_id ?? null,
+  );
+}
+
+/** 上传一个文件（FormData）。返回封套里的 data。 */
+export async function uploadFile<T>(path: string, form: FormData): Promise<T> {
+  const controller = new AbortController();
+  // 上传比普通请求慢得多：20s 的默认超时会让 15MB 的发票在弱网下必然失败
+  const timer = setTimeout(() => controller.abort(), 120000);
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}${path}`, {
+      method: "POST",
+      // 刻意不设 Content-Type：设了就没有 boundary，后端会报 "Missing boundary"
+      headers: authHeaders(),
+      body: form,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw timeoutError(120000);
+    throw networkError((error as Error).message || "网络异常");
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!response.ok) throw await toApiError(response);
+  const payload = (await response.json()) as Envelope<T>;
+  rememberTrace(payload.meta?.trace_id);
+  // body 已经被 json() 读掉了，不能再走 toApiError（它要再读一次 text）
+  if (payload.error) throw new ApiError(response.status, payload.error, payload.meta?.trace_id ?? null);
+  return payload.data;
+}
+
+/**
+ * 下载一个文件并触发浏览器保存。
+ *
+ * 错误必须读 body：后端在 410（已清理）/ 404 时返回的是 JSON 错误封套，
+ * 如果直接 `response.blob()` 存盘，用户会得到一个内容是 JSON 的"发票.pdf"。
+ */
+export async function downloadFile(path: string, fallbackName = "download"): Promise<void> {
+  const response = await fetch(`${BASE}${path}`, { headers: authHeaders() });
+  if (!response.ok) throw await toApiError(response);
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") || "";
+  // filename*=UTF-8''xxx 优先（后端给的是原始中文名），退化到 filename="xxx"
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  const plain = /filename="?([^";]+)"?/i.exec(disposition);
+  let name = fallbackName;
+  if (utf8) {
+    try {
+      name = decodeURIComponent(utf8[1]);
+    } catch {
+      name = utf8[1];
+    }
+  } else if (plain) {
+    name = plain[1];
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  // 不 revoke 会一直占着内存，直到页面卸载；大文件连下几个就能感觉到
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** 下载后端生成的 CSV（模板、导出）：同一套封套错误处理。 */
+export const downloadCsv = (path: string, fallbackName: string) => downloadFile(path, fallbackName);
+
 // ---------------- 身份与组织 ----------------
 
 export type DeptInfo = {

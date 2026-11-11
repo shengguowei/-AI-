@@ -129,6 +129,37 @@ CASES: tuple[EvalCase, ...] = (
 CASES_BY_NO: dict[str, EvalCase] = {item.case_no: item for item in CASES}
 
 
+def db_samples(session) -> list[EvalCase]:
+    """人工沉淀的回归样本（`ai_eval_sample`）。
+
+    这些样本来自线上被改过的案例：审核人改了结论、删了动作、补了证据。
+    它们比开发者闭门写的样本更接近真实错法，所以和 `CASES` 一起跑。
+    读库失败不阻断评测——样本丢了只是少几个考点，不该让整轮评测算不出来。
+    """
+    from core.db.models import AiEvalSample
+
+    try:
+        rows = list(session.execute(select(AiEvalSample).where(AiEvalSample.enabled.is_(True))).scalars())
+    except Exception:  # noqa: BLE001 - 老库没有这张表时退化为"没有额外样本"
+        return []
+    cases: list[EvalCase] = []
+    for row in rows:
+        if not row.input:
+            continue
+        cases.append(
+            EvalCase(
+                case_no=row.case_no,
+                agent=row.agent,
+                title=row.title,
+                kind="run",
+                input=dict(row.input),
+                expect=dict(row.expect or {}),
+                note=f"人工沉淀：{row.source_ref or row.source}",
+            )
+        )
+    return cases
+
+
 # ---------------------------------------------------------------------------
 # 输入解析：固定对象不存在时按策略兜底，并把"用了哪个对象"记下来
 # ---------------------------------------------------------------------------
@@ -267,6 +298,10 @@ def run_eval(
     selected = [CASES_BY_NO[no] for no in case_nos if no in CASES_BY_NO] if case_nos else list(CASES)
     if not selected:
         selected = list(CASES)
+    # 人工沉淀的样本只在"跑全量"时并入：指定 case_nos 时用户要的就是那几条，
+    # 悄悄塞进去几条会让"我只要跑这一条"变成跑六条。
+    if case_nos is None:
+        selected = selected + db_samples(session)
 
     snapshot = snapshot_service.ensure_snapshot(session, clock)
     seq = next_value(session, "eval_run")

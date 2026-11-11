@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -13,7 +14,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 TEST_DB = ROOT / "data" / "test.db"
+TEST_FILES = ROOT / "data" / "_test_uploads"
 os.environ["DATABASE_URL"] = "sqlite:///" + TEST_DB.as_posix()
+# 附件必须写测试专用目录：附件用例会上传/软删文件，落到真实 data/uploads 会让
+# 手工验证时分不清哪些是测试垃圾、哪些是演示素材。
+os.environ["WH_FILES_DIR"] = str(TEST_FILES)
 os.environ.setdefault("MOCK_LATENCY_MS", "0")
 # 功能测试不该被限流干扰；限流本身在 test_observability.py 里用独立 app 单独验证
 os.environ["RATE_LIMIT_PER_MINUTE"] = "1000000"
@@ -45,6 +50,9 @@ def _clean() -> None:
         path = Path(str(TEST_DB) + suffix)
         if path.exists():
             path.unlink()
+    # 上次跑崩留下的附件也清掉，否则按 ULID 命名的文件会一直累积。
+    if TEST_FILES.exists():
+        shutil.rmtree(TEST_FILES, ignore_errors=True)
 
 
 @pytest.fixture(scope="session")

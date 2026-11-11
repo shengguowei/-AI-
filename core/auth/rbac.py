@@ -123,6 +123,38 @@ PERMISSIONS: list[dict[str, Any]] = [
     {"code": "returns:grade", "name": "确认退货状态", "group": "仓储", "description": "把分级结论写回可售/冻结/残次", "sort": 190},
     {"code": "inbound:read", "name": "入库质检", "group": "仓储", "description": "查看入库行八道卡点进度与卡点异常", "sort": 195},
     {"code": "inbound:qc", "name": "执行入库卡点", "group": "仓储", "description": "逐关检查、判不合格、关闭异常单、转可售", "sort": 196},
+    {
+        "code": "inventory:opening",
+        "name": "期初库存导入",
+        "group": "仓储",
+        "description": "按批次分段口径灌入期初库存并重建快照（一次性、不可逆，仅主管）",
+        "sort": 197,
+    },
+    # 库存写操作三个权限点分开而不是合成一个 `inventory:write`：
+    # 盘点与报损是"账实校准"，调拨是"货位移动"，风险不同——调拨一旦错了，
+    # 两个仓的账同时错，而对账时只能看到两边都对不上，定位不到是哪一次移库。
+    # 分开之后可以只给某人调拨权、不给盘点权（或反过来）。
+    {
+        "code": "inventory:count",
+        "name": "库存盘点",
+        "group": "仓储",
+        "description": "建盘点单、录实盘数、提交差异审批",
+        "sort": 198,
+    },
+    {
+        "code": "inventory:transfer",
+        "name": "仓间调拨",
+        "group": "仓储",
+        "description": "发起仓间调拨单（调出仓扣减、调入仓生成继承库龄的批次）",
+        "sort": 199,
+    },
+    {
+        "code": "inventory:scrap",
+        "name": "库存报损",
+        "group": "仓储",
+        "description": "按分段发起报损单，需填原因并可挂破损凭证",
+        "sort": 200,
+    },
     # —— 审批与审计 ——
     {"code": "approval:read", "name": "查看审批", "group": "审批", "description": "查看待办与历史审批单", "sort": 200},
     {"code": "approval:decide", "name": "审批与驳回", "group": "审批", "description": "对审批单做出通过或驳回决定", "sort": 210},
@@ -175,6 +207,44 @@ PERMISSIONS: list[dict[str, Any]] = [
     {"code": "promotion:read", "name": "促销与清货", "group": "运营", "description": "查看促销方案、清货候选与让利测算", "sort": 400},
     {"code": "promotion:draft", "name": "制定促销方案", "group": "运营", "description": "新建促销方案并推进状态", "sort": 410},
     {"code": "listing:read", "name": "页面健康", "group": "运营", "description": "查看 Listing 可售状态与页面异常", "sort": 420},
+    # 维护性写入单列一点，而不是并进 catalog:write：建档是采购域（决定"卖不卖这个品"），
+    # 上下架与 A+ 是运营域（决定"这个品怎么出现在客户面前"）。两者都能改 listing，
+    # 但改的不是同一批字段，合并权限会让采购顺手改掉运营的页面状态。
+    {
+        "code": "listing:write",
+        "name": "商品页面维护",
+        "group": "运营",
+        "description": "上下架、提交 A+ 图文、触发库存同步、发起与生效调价",
+        "sort": 425,
+    },
+    # 订单与页面分开是刻意的：`listing:read` 回答"这个品能不能卖"，
+    # `order:read` 回答"这个品卖出去了没有、钱收到没有"。
+    # 两者受众不同——采购要看订单（判断销量是不是真的），但不需要看刊登细节。
+    {
+        "code": "order:read",
+        "name": "平台订单",
+        "group": "运营",
+        "description": "查看平台订单、自发货订单、售后订单与发货进度",
+        "sort": 430,
+    },
+    # 标发是唯一会**对外产生事实**的运营动作：点了标发，包裹就真的寄出去了。
+    # 所以它与 `order:read` 分开，只给一线运营与物流协调，不给财务与管理层。
+    {
+        "code": "order:ship",
+        "name": "标发与发货规则",
+        "group": "运营",
+        "description": "给自发货订单标发、录承运商与跟踪号、维护自发货规则",
+        "sort": 440,
+    },
+    # 运营日志与待办是"判断与交接"，不改变业务数字，因此与 promotion:draft 分开：
+    # 能写促销方案不等于能改别人的待办归属。
+    {
+        "code": "ops:write",
+        "name": "运营日志与待办",
+        "group": "运营",
+        "description": "写运营日志、认领与关闭运营待办",
+        "sort": 450,
+    },
     # —— 客服 ——
     {"code": "service:read", "name": "客户反馈", "group": "客服", "description": "查看退货原因与客户声音归纳", "sort": 500},
     {"code": "service:case", "name": "客服工单", "group": "客服", "description": "承接、流转并关闭客服工单", "sort": 510},
@@ -230,6 +300,31 @@ PERMISSIONS: list[dict[str, Any]] = [
     {"code": "mock:manage", "name": "仿真控制台", "group": "系统", "description": "注入故障、调整业务时钟、切换数据集", "sort": 810},
     {"code": "user:manage", "name": "用户管理", "group": "系统", "description": "新增、停用、重置账号", "sort": 820},
     {"code": "role:manage", "name": "角色权限", "group": "系统", "description": "调整角色与权限授予", "sort": 830},
+    # —— 附件 ——
+    # 拆成读/写两点而不是一个 file:manage：附件里装的是发票、装箱单、退货照片，
+    # "能看到"与"能上传/删除"是两种不同的责任。客服需要看退货照片，
+    # 但不需要（也不应该）能删掉别人传的发票扫描件。
+    {
+        "code": "file:read",
+        "name": "查看与下载附件",
+        "group": "通用",
+        "description": "查看单据附件列表并下载原文件",
+        "sort": 40,
+    },
+    {
+        "code": "file:write",
+        "name": "上传与删除附件",
+        "group": "通用",
+        "description": "为单据上传附件、软删除已有附件",
+        "sort": 50,
+    },
+    {
+        "code": "file:purge",
+        "name": "附件物理清理",
+        "group": "系统",
+        "description": "按保留策略销毁已软删附件的字节，并回收孤儿文件",
+        "sort": 850,
+    },
 ]
 
 ALL_PERMISSION_CODES: tuple[str, ...] = tuple(item["code"] for item in PERMISSIONS)
@@ -276,6 +371,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "promotion:read",
             "listing:read",
             "service:read",
+            # 管理层看订单是为了核对"销量与回款"是否对得上，只读，不含标发
+            "order:read",
             "finance:read",
             "logistics:read",
             "fba:read",
@@ -352,6 +449,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "purchase:draft",
             "purchase:submit",
             "catalog:write",
+            # 采购看订单是为了验证"销量预测是不是真的"——补货建议的输入就是销量，
+            # 只读，不含标发：下单和发货是两条不同的责任链。
+            "order:read",
             "logistics:read",
             "approval:read",
         
@@ -371,6 +471,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "purchase:draft",
             "purchase:submit",
             "catalog:write",
+            # 采购看订单是为了验证"销量预测是不是真的"——补货建议的输入就是销量，
+            # 只读，不含标发：下单和发货是两条不同的责任链。
+            "order:read",
             "logistics:read",
             "approval:read",
             "approval:decide",
@@ -396,6 +499,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "purchase:draft",
             "purchase:submit",
             "catalog:write",
+            # 采购看订单是为了验证"销量预测是不是真的"——补货建议的输入就是销量，
+            # 只读，不含标发：下单和发货是两条不同的责任链。
+            "order:read",
             "logistics:read",
             "approval:read",
             "approval:decide",
@@ -422,6 +528,12 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "promotion:read",
             "promotion:draft",
             "listing:read",
+            # 运营专员是本系统里唯一同时能看订单、能标发、能写运营日志的角色：
+            # 这三件事在真实岗位上是同一个人的一天，拆给三个人反而谁都不闭环。
+            "order:read",
+            "order:ship",
+            "ops:write",
+            "listing:write",
         
             "review:read",
             "review:decide",],
@@ -439,6 +551,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "returns:run",
             "service:read",
             "service:case",
+            # 客服处理售后必须能看到订单与发货轨迹（"客户说没收到"要先看跟踪号），
+            # 但看不到刊登与成本，也不能标发。
+            "order:read",
         
             "review:read",],
     },
@@ -454,6 +569,9 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "aging:read",
             "purchase:read",
             "finance:read",
+            # 财务核对应收要能下钻到订单：结算报表上的"平台应结"最终要落回具体订单，
+            # 只读，不含标发与规则维护。
+            "order:read",
             # 单据口径的写权限：请款提交、收款确认、结算确认、关账。
             # 与存货口径的只读是两件事——财务必须能推进单据，但永远不能改库存数字。
             "finance:draft",
@@ -506,6 +624,10 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             # 物流协调是国内唯一能"去后台看回来"的岗位，FBA 货件由他录、也由他推进
             "fba:read",
             "fba:manage",
+            # 物流协调在真实岗位上也管自发货揽收：货交给承运商这一步由他点，
+            # 所以标发权给到他，但不给运营日志（那是运营的交接班记录）。
+            "order:read",
+            "order:ship",
             "inbound:read",
         
             "review:read",
@@ -564,7 +686,50 @@ _STATIC_READ_SCOPE: tuple[str, ...] = (
     "service:read",
     "finance:read",
     "logistics:read",
+    # 附件横跨所有业务域：静态角色看不到附件，dev 模式下退货照片、发票扫描件
+    # 都会表现为"有这条记录、点下载 403"
+    "file:read",
+    "file:write",
 )
+
+# 附件权限按「横向能力」补齐，而不是逐个角色手写。
+#
+# 理由：附件横跨所有业务域（订单面单、发票、退货照片、工单截图），
+# 逐个角色列 12 遍，新增角色时一定会漏；漏掉的表现是"上传按钮点了 403"，
+# 排障的人很难联想到权限表少了一行。所以按规则补：
+# 所有登录角色都能看（file:read）；只读角色不给写（file:write）。
+_ATTACHMENT_READONLY_ROLES = {"exec"}
+
+# 期初库存导入的额外授予面：仓储主管。系统管理员通过 user:manage 自动获得。
+_OPENING_STOCK_ROLES = {"wh_manager"}
+
+# 盘点 / 调拨 / 报损的授予面：仓储作业员提单、仓储主管审批。
+# 三个权限都给作业员，是因为这三个动作本来就是"仓里干活的人"在执行：
+# 作业员数货、移库、扔破货，主管负责确认。只给主管会导致"自己提自己批"死锁
+# （`core.gate.approval` 明确禁止发起人审批自己提交的单）。
+_STOCK_DOC_ROLES = {"wh_operator", "wh_manager"}
+_STOCK_DOC_PERMISSIONS = ("inventory:count", "inventory:transfer", "inventory:scrap")
+
+for _role in _ROLE_DEFS:
+    _perms = _role["perms"]
+    if "file:read" not in _perms:
+        _perms.append("file:read")
+    if _role["code"] not in _ATTACHMENT_READONLY_ROLES and "file:write" not in _perms:
+        _perms.append("file:write")
+    # 物理清理是不可逆的，所以不按"横向能力"发给所有人，而是挂在已有的
+    # 最高管理权限上：已经有 user:manage 的角色（系统管理员）才拿得到。
+    if "user:manage" in _perms and "file:purge" not in _perms:
+        _perms.append("file:purge")
+    # 期初库存导入同理：它会直接改写批次与四量，灌错了要靠回滚数据库才能修。
+    # 只给仓储主管（wh_manager）与系统管理员，作业员不给。
+    if (_role["code"] in _OPENING_STOCK_ROLES or "user:manage" in _perms) and "inventory:opening" not in _perms:
+        _perms.append("inventory:opening")
+    # 库存写单据（盘点/调拨/报损）：仓库里的日常动作，作业员与主管都有权发起；
+    # 批不批由审批门禁按角色判，两件事不在同一层。
+    if _role["code"] in _STOCK_DOC_ROLES or "user:manage" in _perms:
+        for _perm in _STOCK_DOC_PERMISSIONS:
+            if _perm not in _perms:
+                _perms.append(_perm)
 
 STATIC_ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "viewer": _STATIC_READ_SCOPE,

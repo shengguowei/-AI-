@@ -15,8 +15,10 @@ from sqlalchemy import select
 from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
+from apps.api.paging import PageQ
 from core.db.models import OPEN_REVIEW_STATUSES, ReviewItem
 from core.errors import invalid_argument, not_found
+from core.paging import PageParams, paginate_stmt
 from core.review import channel
 
 router = APIRouter(prefix="/review", tags=["review"], dependencies=[Depends(require_any("review:read"))])
@@ -73,6 +75,7 @@ def overview(ctx: Ctx, days: int = Query(7, ge=1, le=90)) -> dict:
 @router.get("/items")
 def list_items(
     ctx: Ctx,
+    pg: PageQ,
     scope: Literal["mine", "unassigned", "open", "all", "done"] = "mine",
     source_type: str | None = None,
     status: str | None = None,
@@ -122,17 +125,22 @@ def list_items(
         # 待办按到期时间升序：最急的排最上面。按创建时间排只会让人先看到
         # 刚来的单，而快超时的那张一直在下面。
         stmt = stmt.order_by(ReviewItem.due_at.asc())
-    rows = ctx.session.execute(stmt.limit(limit)).scalars().all()
+    params = pg if pg.enabled else PageParams(page=1, page_size=limit)
+    rows, pagination = paginate_stmt(ctx.session, stmt, params)
     items = [channel.item_view(row, now=now, actor=ctx.actor, role=ctx.role) for row in rows]
     return respond(
         ctx,
         {
             "items": items,
+            # total 保持旧语义（本次返回条数），新增 matched 才是筛选后的真实总数：
+            # 直接改 total 会让前端"共 N 条"的文案在翻页时跳变。
             "total": len(items),
+            "matched": pagination["total"],
             "scope": scope,
             "sources": channel.SOURCE_LABELS,
             "statuses": channel.STATUS_LABELS,
         },
+        extra={"pagination": pagination},
     )
 
 

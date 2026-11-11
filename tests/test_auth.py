@@ -638,15 +638,21 @@ EXPECTED_MENUS: dict[str, set[str]] = {
     "admin": {
         "workbench", "company", "replenishment", "discrepancy", "aging", "returns",
         "approval", "purchase", "logistics", "promotion", "service", "finance",
-        "users", "roles", "mock", "observability", "fba", "review",
+        "users", "roles", "mock", "observability", "fba", "review", "stock_ops",
     },
     "zhangwei": {
         "workbench", "company", "replenishment", "discrepancy", "aging", "returns",
         "approval", "purchase", "logistics", "promotion", "service", "finance",
         "observability", "fba", "review",
     },
-    "liuyang": {"workbench", "replenishment", "discrepancy", "aging", "returns", "approval", "logistics", "review"},
-    "wangfang": {"workbench", "replenishment", "discrepancy", "aging", "returns", "approval", "review"},
+    "liuyang": {
+        "workbench", "replenishment", "discrepancy", "aging", "returns", "approval",
+        "logistics", "review", "stock_ops",
+    },
+    "wangfang": {
+        "workbench", "replenishment", "discrepancy", "aging", "returns", "approval",
+        "review", "stock_ops",
+    },
     "chenhao": {"workbench", "replenishment", "approval", "purchase", "logistics", "review"},
     "zhaomin": {"workbench", "replenishment", "aging", "returns", "promotion", "fba", "review"},
     "sunli": {"workbench", "returns", "service", "review"},
@@ -673,6 +679,9 @@ MENU_PERMISSION: dict[str, str] = {
     "observability": "observability:read",
     "fba": "fba:read",
     "review": "review:read",
+    # 库存作业用写权限而不是 inventory:read 兜底：read 全角色都有，
+    # 挂它等于让客服/财务也看到一个按钮全禁用的页面。
+    "stock_ops": "inventory:count",
 }
 
 

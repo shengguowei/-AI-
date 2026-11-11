@@ -90,6 +90,38 @@ COLUMN_PATCHES: list[tuple[str, str, list[tuple[str, str, str]]]] = [
             ("agent_run", "cost_cap_usd", "NUMERIC(12, 6)"),
         ],
     ),
+    (
+        "2026.11.04-catalog-ops",
+        "商品与运营：listing 补 A+ / 五点描述 / 库存同步状态；promotion_plan 补折扣三列",
+        [
+            ("listing", "a_plus_status", "VARCHAR(16)"),
+            ("listing", "description_status", "VARCHAR(16)"),
+            ("listing", "sync_status", "VARCHAR(16)"),
+            ("listing", "synced_at", "TIMESTAMP"),
+            ("promotion_plan", "discount_type", "VARCHAR(8)"),
+            ("promotion_plan", "discount_value", "NUMERIC(18, 4)"),
+            ("promotion_plan", "discount_price", "NUMERIC(18, 4)"),
+        ],
+    ),
+    (
+        "2026.11.11-file-scan-purge",
+        "附件治理：app_file 增加扫描结论与物理清理时间（扫描结论必须可见，没扫不能显示成已扫）",
+        [
+            ("app_file", "scan_status", "VARCHAR(16)"),
+            ("app_file", "scan_detail", "VARCHAR(200)"),
+            ("app_file", "purged_at", "TIMESTAMP"),
+        ],
+    ),
+    (
+        "2026.11.11-stock-writes",
+        "库存写单据与审计防篡改链：新增盘点/调拨/报损四张表（由 create_all 建），action_log 增加链列",
+        [
+            # 两列一起加：只加 entry_hash 而不加 prev_hash 的话，链只能校验"内容对不对"，
+            # 校验不了"中间有没有被删掉一行"——而删一行恰恰是最省事的篡改方式。
+            ("action_log", "prev_hash", "VARCHAR(64)"),
+            ("action_log", "entry_hash", "VARCHAR(64)"),
+        ],
+    ),
 ]
 
 
@@ -113,6 +145,11 @@ INDEX_PATCHES: list[tuple[str, str]] = [
     ),
     ("ix_span_started", "CREATE INDEX IF NOT EXISTS ix_span_started ON trace_span (started_at)"),
     ("ix_ticket_type_priority", "CREATE INDEX IF NOT EXISTS ix_ticket_type_priority ON task_ticket (type, priority)"),
+    # 物理清理每次都要筛"软删了、还没清、且超过保留期"，没有索引时随附件数线性变慢
+    (
+        "ix_file_purge",
+        "CREATE INDEX IF NOT EXISTS ix_file_purge ON app_file (deleted_at, purged_at)",
+    ),
 ]
 
 

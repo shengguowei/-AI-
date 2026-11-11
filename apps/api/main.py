@@ -33,20 +33,28 @@ from apps.api.routers import (
     audit,
     auth,
     catalog,
+    catalog_ops,
     chain,
     discrepancy,
     events,
+    exports,
     fba,
+    files,
     finance,
     finance_fix,
     finance_ops,
+    imports,
     inbound_qc,
+    integrations,
     inventory,
+    inventory_ops,
     logistics,
     meta,
     mock,
     observability,
     operations,
+    ops_center,
+    orders_ops,
     org,
     purchasing,
     replenishment,
@@ -63,13 +71,14 @@ from core.db.models import SchemaMigration, Warehouse
 from core.db.session import dispose_engine, get_session, init_engine
 from core.errors import ApiError, internal, rate_limited
 from core.ids import ulid
+from core.obs import audit_chain
 from core.obs.logging_setup import setup_logging
 from core.obs.ratelimit import RateLimiter
 from mock.adapters.mock_all import register_mock_adapters
 
 log = logging.getLogger("wh.api")
 
-SCHEMA_TARGET = "2026.10.31-auth1"
+SCHEMA_TARGET = "2026.11.11-stock-writes"
 
 
 def bootstrap() -> None:
@@ -77,6 +86,9 @@ def bootstrap() -> None:
     settings = get_settings()
     settings.validate()
     setup_logging(settings.log_level, settings.log_format)
+    # 审计日志的哈希链靠 flush 钩子封存：挂在这里而不是各个写入口，
+    # 新增写入路径才不会漏掉。install() 是幂等的。
+    audit_chain.install()
 
     init_engine(settings.database_url)
     create_all()
@@ -359,6 +371,7 @@ def create_app() -> FastAPI:
         meta.router,
         workbench.router,
         inventory.router,
+        inventory_ops.router,
         replenishment.router,
         discrepancy.router,
         aging.router,
@@ -386,8 +399,23 @@ def create_app() -> FastAPI:
         chain.router,
         finance_fix.router,
         catalog.router,
+        # 商品与运营域（2026-11）：对应商业 ERP 的「商品管理 / 订单 / 自发货 /
+        # 运营 / 促销 / 发票」六组菜单。三块路由按"数据源"拆而不是按菜单拆——
+        # 菜单是给人看的分类，路由应该跟着表走，否则同一个 channel_order
+        # 会被三个文件各查一遍、各写一套筛选条件。
+        catalog_ops.router,
+        orders_ops.router,
+        ops_center.router,
         ai_governance.router,
         ai_feedback.router,
+        # 附件：横跨所有业务域的横向能力（订单面单、发票、退货照片、工单截图），
+        # 它不产生业务单据，所以放在最后。
+        files.router,
+        # 虚拟接口清单：只读外部系统契约与健康状态，不产生业务数据
+        integrations.router,
+        # 批量导入 / 单据导出：补「客户上线第一天导数据」与「单据落地成文件」两个缺口
+        imports.router,
+        exports.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

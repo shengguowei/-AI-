@@ -47,12 +47,17 @@ import {
   BranchesOutlined,
   FileDoneOutlined,
   FileTextOutlined,
+  FolderOpenOutlined,
   GlobalOutlined,
+  ImportOutlined,
   LineChartOutlined,
   MoneyCollectOutlined,
   PayCircleOutlined,
   PercentageOutlined,
   SwapOutlined,
+  SyncOutlined,
+  ApiOutlined,
+  DeploymentUnitOutlined,
   WalletOutlined,
 } from "@ant-design/icons";
 import { api } from "./api/client";
@@ -92,6 +97,18 @@ import P19Sourcing from "./pages/P19Sourcing";
 import P20Orders from "./pages/P20Orders";
 import P22Fba from "./pages/P22Fba";
 import P23Review from "./pages/P23Review";
+import P24Catalog from "./pages/P24Catalog";
+import P25Price from "./pages/P25Price";
+import P26Orders from "./pages/P26Orders";
+import P27Shipment from "./pages/P27Shipment";
+import P28Stockout from "./pages/P28Stockout";
+import P29Nfe from "./pages/P29Nfe";
+import P30OpsCenter from "./pages/P30OpsCenter";
+import P37Files from "./pages/P37Files";
+import P38DataImport from "./pages/P38DataImport";
+import P39Integrations from "./pages/P39Integrations";
+import P40AiClosure from "./pages/P40AiClosure";
+import P41StockOps from "./pages/P41StockOps";
 import F0Overview from "./pages/finance/F0Overview";
 import F1PayPool from "./pages/finance/F1PayPool";
 import F2Payments from "./pages/finance/F2Payments";
@@ -140,6 +157,24 @@ type PageKey =
   | "p20"
   | "p22"
   | "p23"
+  | "p24"
+  | "p25"
+  | "p26"
+  | "p27"
+  | "p28"
+  | "p29"
+  | "p30"
+  | "p31"
+  | "p32"
+  | "p33"
+  | "p34"
+  | "p35"
+  | "p36"
+  | "p37"
+  | "p38"
+  | "p39"
+  | "p40"
+  | "p41"
   | "f0"
   | "f1"
   | "f2"
@@ -178,7 +213,22 @@ type PageDef = {
   /** 进入该页所需的权限点。这是菜单可见性的唯一依据，不写任何角色名。 */
   permission: string;
   desc: string;
-  render: (nav: Nav, deptCode?: string) => React.ReactNode;
+  /**
+   * `tab` 是「一个页面承载多个菜单项」时的默认页签。
+   *
+   * 为什么允许两个菜单项指向同一页：商品、订单、运营三组各自有 3–7 个菜单，
+   * 拆成独立页面会出现大量只有一张表的薄页，且它们共享同一份数据与同一套操作。
+   * 但菜单项仍保留独立入口——用户找东西是按名字找的，不是按页签结构找的。
+   */
+  tab?: string;
+  /**
+   * 帮助条目的 key，默认等于 `key`。
+   *
+   * 存在的意义只有一个：菜单项复用了别的页面（比如「售后工单」直接渲染 P14），
+   * 这时它自己不该再写一份内容相同的说明。指过去，改一处两处都对。
+   */
+  helpKey?: string;
+  render: (nav: Nav, deptCode?: string, tab?: string) => React.ReactNode;
 };
 
 /**
@@ -270,6 +320,23 @@ const PAGES: PageDef[] = [
     render: () => <P17InboundQc />,
   },
   {
+    // 库存作业排在入库质检之后：质检管"货能不能算库存"，这里管"账上的数怎么改"。
+    // 它是三类写动作的入口（盘点/调拨/报损），也是"改数量请走盘点差异"那句话说的地方。
+    //
+    // 菜单权限用 inventory:count 而不是 inventory:read：read 是全角色都有的，
+    // 挂 read 会让客服、财务也看到一个按钮全部禁用的页面——"菜单能点开但什么都做不了"
+    // 和"接口能访问但菜单看不到"是同一种坏体验。
+    // 三类写权限当前由 _STOCK_DOC_ROLES 同授同撤（wh_operator / wh_manager 都拿全三样），
+    // 所以取其中任一个都等价；将来若把三类拆给不同岗位，这里要改成"任一即可"的判定。
+    key: "p41",
+    module: "仓储作业",
+    label: "库存作业",
+    icon: <AuditOutlined />,
+    permission: "inventory:count",
+    desc: "盘点 / 调拨 / 报损",
+    render: () => <P41StockOps />,
+  },
+  {
     // 审核台排在审批页之前：日常入口是"今天有什么事要处理"，而不是"翻审批历史"。
     // 两页分工：这里管处理过程（认领/倒计时/升级/抽检），P6 管单据结果与回放。
     key: "p23",
@@ -335,6 +402,251 @@ const PAGES: PageDef[] = [
     permission: "fba:read",
     desc: "海外仓货件 / 平台回执 / 索赔窗口 / FBA 库存",
     render: () => <P22Fba />,
+  },
+  // ==== 商品与运营（2026-11）====
+  // 这一组菜单的结构直接对标商业 ERP（领星/积加）的侧边栏，22 个条目分 9 组。
+  // 为什么保留这种"条目多、每页不大"的形态：一线运营是按名字找功能的
+  // （"调价队列在哪"），不是按信息架构找的。合并成大页再让人找页签，反而更慢。
+  // 但实现上 13 个条目复用 7 个页面 —— 菜单是导航，页面是工作台，两者不必一一对应。
+  {
+    key: "p31",
+    helpKey: "p19",
+    module: "商品与运营",
+    group: "商品管理",
+    label: "商品管理",
+    icon: <AppstoreOutlined />,
+    permission: "purchase:read",
+    desc: "商品档案与首笔报价（选品与建档）",
+    render: () => <P19Sourcing />,
+  },
+  {
+    key: "p24",
+    module: "商品与运营",
+    group: "商品管理",
+    tab: "listing",
+    label: "Listing",
+    icon: <AppstoreOutlined />,
+    permission: "listing:read",
+    desc: "在售 Listing、价格与库存",
+    render: (_nav, _dept, tab) => <P24Catalog initialTab={tab} />,
+  },
+  {
+    key: "p24",
+    module: "商品与运营",
+    group: "商品管理",
+    tab: "fba",
+    label: "FBA 费差异",
+    icon: <GlobalOutlined />,
+    permission: "listing:read",
+    desc: "平台短收、货值损失与索赔窗口",
+    render: (_nav, _dept, tab) => <P24Catalog initialTab={tab} />,
+  },
+  {
+    key: "p24",
+    module: "商品与运营",
+    group: "商品管理",
+    tab: "publish",
+    label: "刊登管理",
+    icon: <FileTextOutlined />,
+    permission: "listing:read",
+    desc: "按能否上线分组的刊登看板",
+    render: (_nav, _dept, tab) => <P24Catalog initialTab={tab} />,
+  },
+  {
+    key: "p24",
+    module: "商品与运营",
+    group: "商品管理",
+    tab: "aplus",
+    label: "A+ 商品描述",
+    icon: <FileDoneOutlined />,
+    permission: "listing:read",
+    desc: "A+ 图文审核状态与重提",
+    render: (_nav, _dept, tab) => <P24Catalog initialTab={tab} />,
+  },
+  {
+    key: "p25",
+    module: "商品与运营",
+    group: "商品管理",
+    tab: "price",
+    label: "调价队列",
+    icon: <MoneyCollectOutlined />,
+    permission: "listing:read",
+    desc: "调价申请、审批与生效",
+    render: (_nav, _dept, tab) => <P25Price initialTab={tab} />,
+  },
+  {
+    key: "p24",
+    module: "商品与运营",
+    group: "商品管理",
+    tab: "sync",
+    label: "自动同步库存",
+    icon: <SyncOutlined />,
+    permission: "listing:read",
+    desc: "采集时间与滞后告警（未接平台接口，诚实标注）",
+    render: (_nav, _dept, tab) => <P24Catalog initialTab={tab} />,
+  },
+  {
+    key: "p26",
+    module: "商品与运营",
+    group: "平台订单",
+    tab: "list",
+    label: "订单列表",
+    icon: <FileTextOutlined />,
+    permission: "order:read",
+    desc: "订单生命周期与发货进度",
+    render: (_nav, _dept, tab) => <P26Orders initialTab={tab} />,
+  },
+  {
+    key: "p26",
+    module: "商品与运营",
+    group: "平台订单",
+    tab: "after",
+    label: "售后订单",
+    icon: <RollbackOutlined />,
+    permission: "order:read",
+    desc: "退款与售后中的订单行",
+    render: (_nav, _dept, tab) => <P26Orders initialTab={tab} />,
+  },
+  {
+    key: "p32",
+    helpKey: "p12",
+    module: "商品与运营",
+    group: "补货建议",
+    label: "全平台补货建议",
+    icon: <ShoppingOutlined />,
+    permission: "purchase:read",
+    desc: "按 SKU × 仓现算净需求（不区分渠道）",
+    render: () => <P12Purchasing />,
+  },
+  {
+    key: "p27",
+    module: "商品与运营",
+    group: "自发货管理",
+    tab: "orders",
+    label: "订单管理",
+    icon: <FileTextOutlined />,
+    permission: "order:read",
+    desc: "全部自发货订单",
+    render: (_nav, _dept, tab) => <P27Shipment initialTab={tab} />,
+  },
+  {
+    key: "p27",
+    module: "商品与运营",
+    group: "自发货管理",
+    tab: "rules",
+    label: "订单规则",
+    icon: <BranchesOutlined />,
+    permission: "order:read",
+    desc: "自动标发 / 挂起 / 指定承运商",
+    render: (_nav, _dept, tab) => <P27Shipment initialTab={tab} />,
+  },
+  {
+    key: "p27",
+    module: "商品与运营",
+    group: "自发货管理",
+    tab: "ship",
+    label: "订单标发",
+    icon: <CarOutlined />,
+    permission: "order:read",
+    desc: "待标发队列与承运商录入",
+    render: (_nav, _dept, tab) => <P27Shipment initialTab={tab} />,
+  },
+  {
+    key: "p35",
+    helpKey: "p16",
+    module: "商品与运营",
+    group: "自发货分析",
+    label: "物流追踪看板",
+    icon: <OneToOneOutlined />,
+    permission: "logistics:read",
+    desc: "在途批次与 ETA（复用「在途与入仓」）",
+    render: () => <P16Logistics />,
+  },
+  {
+    key: "p28",
+    module: "商品与运营",
+    group: "自发货分析",
+    label: "缺货看板",
+    icon: <AlertOutlined />,
+    permission: "replenishment:read",
+    desc: "断货倒计时与最晚下单日",
+    render: () => <P28Stockout />,
+  },
+  {
+    key: "p29",
+    module: "商品与运营",
+    group: "发票",
+    label: "NFe 发票管理",
+    icon: <FileDoneOutlined />,
+    permission: "finance:read",
+    desc: "巴西电子发票签发与作废",
+    render: (_nav, _dept, tab) => <P29Nfe initialTab={tab} />,
+  },
+  {
+    key: "p30",
+    module: "商品与运营",
+    group: "运营管理",
+    tab: "logs",
+    label: "运营日志",
+    icon: <BookOutlined />,
+    permission: "listing:read",
+    desc: "谁在什么时候动了哪个商品",
+    render: (_nav, _dept, tab) => <P30OpsCenter initialTab={tab} />,
+  },
+  {
+    key: "p33",
+    helpKey: "p13",
+    module: "商品与运营",
+    group: "运营管理",
+    label: "运营计划",
+    icon: <CalendarOutlined />,
+    permission: "promotion:read",
+    desc: "促销方案与清货计划（复用「促销与页面」）",
+    render: () => <P13Operations />,
+  },
+  {
+    key: "p30",
+    module: "商品与运营",
+    group: "运营管理",
+    tab: "todos",
+    label: "运营待办",
+    icon: <CheckSquareOutlined />,
+    permission: "listing:read",
+    desc: "从异常里长出来的待办",
+    render: (_nav, _dept, tab) => <P30OpsCenter initialTab={tab} />,
+  },
+  {
+    key: "p36",
+    helpKey: "p13",
+    module: "商品与运营",
+    group: "促销管理",
+    label: "促销活动",
+    icon: <ExperimentOutlined />,
+    permission: "promotion:read",
+    desc: "促销方案与页面健康",
+    render: () => <P13Operations />,
+  },
+  {
+    key: "p25",
+    module: "商品与运营",
+    group: "促销管理",
+    tab: "discount",
+    label: "商品折扣",
+    icon: <PercentageOutlined />,
+    permission: "listing:read",
+    desc: "折扣设置；低于成本需显式承认",
+    render: (_nav, _dept, tab) => <P25Price initialTab={tab} />,
+  },
+  {
+    key: "p34",
+    helpKey: "p14",
+    module: "商品与运营",
+    group: "售后管理",
+    label: "售后工单",
+    icon: <TeamOutlined />,
+    permission: "service:read",
+    desc: "工单、SLA 与客户声音",
+    render: () => <P14Service />,
   },
   {
     key: "p13",
@@ -592,6 +904,46 @@ const PAGES: PageDef[] = [
     render: () => <P21AiGovernance />,
   },
   {
+    key: "p37",
+    module: "组织与系统",
+    group: "数据与集成",
+    label: "附件中心",
+    icon: <FolderOpenOutlined />,
+    permission: "file:read",
+    desc: "单据附件台账 / 上传下载 / 清理",
+    render: () => <P37Files />,
+  },
+  {
+    key: "p38",
+    module: "组织与系统",
+    group: "数据与集成",
+    label: "数据导入导出",
+    icon: <ImportOutlined />,
+    permission: "file:read",
+    desc: "主数据与期初库存导入 / 单据导出",
+    render: () => <P38DataImport />,
+  },
+  {
+    key: "p39",
+    module: "组织与系统",
+    group: "数据与集成",
+    label: "对外接口",
+    icon: <ApiOutlined />,
+    permission: "observability:read",
+    desc: "六个外部系统的契约与故障注入",
+    render: () => <P39Integrations />,
+  },
+  {
+    key: "p40",
+    module: "组织与系统",
+    group: "AI 治理",
+    label: "AI 治理闭环",
+    icon: <DeploymentUnitOutlined />,
+    permission: "ai:govern",
+    desc: "运行 → 样本 → 评测 → 发布门禁",
+    render: () => <P40AiClosure />,
+  },
+  {
     key: "p11",
     module: "组织与系统",
     label: "我的账号",
@@ -621,6 +973,7 @@ const MODULE_ICONS: Record<string, React.ReactNode> = {
   仓储作业: <InboxOutlined />,
   决策与审计: <AuditOutlined />,
   采购与物流: <ShoppingOutlined />,
+  商品与运营: <AppstoreOutlined />,
   运营与客服: <TeamOutlined />,
   财务与成本: <ReconciliationOutlined />,
   组织与系统: <SafetyOutlined />,
@@ -748,7 +1101,9 @@ function AppShell() {
   }, []);
 
   const openHelp = useCallback((key: string) => {
-    setHelpPage(key);
+    // 复用页面的菜单项自己不带说明，按 helpKey 指回真正那一条。
+    // 解析放在这一个出口，是为了不依赖调用方（顶栏按钮 / AI 助手 / 全局搜索）各自记得转换。
+    setHelpPage(PAGE_BY_KEY.get(key as PageKey)?.helpKey ?? key);
     setHelpOpen(true);
   }, []);
 
@@ -1104,7 +1459,7 @@ function AppShell() {
           </div>
           <Content className="content">
             <ErrorBoundary key={`${page}-${reloadNonce}`} scope={current?.label || "页面"}>
-              {current ? current.render(setPage, route.dept) : <Alert type="warning" message="当前账号没有可访问的页面" />}
+              {current ? current.render(setPage, route.dept, current.tab) : <Alert type="warning" message="当前账号没有可访问的页面" />}
             </ErrorBoundary>
           </Content>
         </Layout>

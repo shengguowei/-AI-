@@ -24,6 +24,7 @@ from core.db.models import (
 from core.errors import not_found
 from core.gate import approval as approval_gate
 from core.gate.rules import ROLE_CAPABILITIES, can_decide
+from core.inventory import stock_docs
 from core.tools.action import ActionService
 
 router = APIRouter(
@@ -353,4 +354,12 @@ def decide(ctx: Ctx, approval_id: str, payload: DecideRequest) -> dict:
     fixed = finance_fix.apply_approved_fix(ctx, approval_id)
     if fixed is not None:
         result = {**result, "finance_fix": fixed}
+    # 库存三类写单据同理：盘点/调拨/报损都是"审批通过才算数"。
+    # 返回 None 表示这张审批单不是库存类，直接跳过——所以上面 finance_fix 那种
+    # `is not None` 的判空写法在这里同样必须保留，不能无脑合并进 result。
+    stock = stock_docs.apply_approved(
+        ctx.session, clock=ctx.clock, approval_id=approval_id, actor=ctx.actor
+    )
+    if stock is not None:
+        result = {**result, "stock_doc": stock}
     return respond(ctx, result)

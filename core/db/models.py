@@ -164,6 +164,12 @@ class PromotionPlan(Base):
     uplift_ratio: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("1.00"))
     status: Mapped[str] = mapped_column(String(16), default="planned")
     source_system: Mapped[str] = mapped_column(String(32), default="scm:mock")
+    # 2026-11 补「商品折扣」菜单时加的：促销活动（uplift_ratio）描述的是**销量倍数**，
+    # 折扣描述的是**价格**。两者不能互推——打折不一定带来等比例的销量提升，
+    # 而销量预测模型用的正是 uplift_ratio。混成一个字段，等于把营销判断当成了数学恒等式。
+    discount_type: Mapped[str | None] = mapped_column(String(8))  # percent / amount
+    discount_value: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
+    discount_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -248,6 +254,136 @@ class InventoryLedger(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     source_system: Mapped[str] = mapped_column(String(32))
     snapshot_version: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# 库存单据共用的状态集合。三个单据（盘点/调拨/报损）走同一台状态机，
+# 所以常量放在一起而不是各写一遍——各写一遍的下场是某天改了一处忘了另一处，
+# 于是"报损单能改而调拨单不能改"这种说不通的差异。
+#   counting  → 只有盘点有：正在录实盘数，可以反复改
+#   submitted → 已提交审批，单据冻结（此时改数量等于绕过审批）
+#   approved  → 审批通过但还没执行
+#   applied   → 已落库（终态，不可回退）
+#   rejected / cancelled → 终态
+STOCK_DOC_STATUSES: tuple[str, ...] = (
+    "counting",
+    "submitted",
+    "approved",
+    "applied",
+    "rejected",
+    "cancelled",
+)
+
+STOCK_DOC_OPEN_STATUSES: tuple[str, ...] = ("counting", "submitted", "approved")
+
+
+class StockCount(Base):
+    """盘点单。
+
+    为什么按**批次**盘而不是按 SKU 盘：本系统里库龄挂在批次上（`first_received_at`），
+    按 SKU 汇总盘出来的差异没法归到批次，也就没法算"少的是老货还是新货"。
+    批次盘更细，但差异能直接落到批次，库龄报表才不失真。
+    """
+
+    __tablename__ = "stock_count"
+    id: Mapped[str] = _id()
+    count_no: Mapped[str] = mapped_column(String(48), unique=True)
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    # 只盘某几个 SKU 时填；空表示全仓盘
+    scope_sku: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="counting")
+    book_qty: Mapped[int] = mapped_column(Integer, default=0)
+    counted_qty: Mapped[int] = mapped_column(Integer, default=0)
+    diff_qty: Mapped[int] = mapped_column(Integer, default=0)
+    diff_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    reason: Mapped[str | None] = mapped_column(Text)
+    approval_id: Mapped[str | None] = mapped_column(String(32))
+    snapshot_version: Mapped[str] = mapped_column(String(32), default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    note: Mapped[str | None] = mapped_column(Text)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    applied_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StockCountLine(Base):
+    """盘点明细：一行 = 一个批次。
+
+    `counted_qty` 为 NULL 表示"这一行还没盘"，与「盘了、数是 0」是两件事。
+    混为一谈的后果是：漏盘的批次被当成全丢，一次盘点凭空写出几十条盘亏。
+    """
+
+    __tablename__ = "stock_count_line"
+    id: Mapped[str] = _id()
+    count_id: Mapped[str] = mapped_column(String(32), ForeignKey("stock_count.id"))
+    batch_id: Mapped[str] = mapped_column(String(32), ForeignKey("batch.id"))
+    batch_no: Mapped[str] = mapped_column(String(32))
+    sku: Mapped[str] = mapped_column(String(64))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    book_qty: Mapped[int] = mapped_column(Integer, default=0)
+    counted_qty: Mapped[int | None] = mapped_column(Integer)
+    diff_qty: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StockTransfer(Base):
+    """调拨单：同一 SKU 从一个仓转到另一个仓。
+
+    只做「仓间转移」，不做「所有权转移」。跨主体调拨涉及货权与转移定价，
+    是另一个量级的问题，这里不假装支持。
+    """
+
+    __tablename__ = "stock_transfer"
+    id: Mapped[str] = _id()
+    transfer_no: Mapped[str] = mapped_column(String(48), unique=True)
+    sku: Mapped[str] = mapped_column(String(64))
+    from_warehouse: Mapped[str] = mapped_column(String(16))
+    to_warehouse: Mapped[str] = mapped_column(String(16))
+    batch_id: Mapped[str] = mapped_column(String(32), ForeignKey("batch.id"))
+    from_batch_no: Mapped[str] = mapped_column(String(32))
+    # 执行时才生成：目标仓可能已经有同名批次，编号要看当时的情况
+    to_batch_no: Mapped[str | None] = mapped_column(String(32))
+    qty: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16), default="submitted")
+    reason: Mapped[str | None] = mapped_column(Text)
+    approval_id: Mapped[str | None] = mapped_column(String(32))
+    snapshot_version: Mapped[str] = mapped_column(String(32), default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    applied_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StockScrap(Base):
+    """报损单。
+
+    `segment` 是必填而不是默认 `available`：报废残次货和报废正品是两件事，
+    前者从 `unsellable` 扣、后者从 `available` 扣。默认值会让"报损"在
+    残次货上报错、在正品上悄悄扣对，等到对账时才发现扣错了池子。
+    """
+
+    __tablename__ = "stock_scrap"
+    id: Mapped[str] = _id()
+    scrap_no: Mapped[str] = mapped_column(String(48), unique=True)
+    batch_id: Mapped[str] = mapped_column(String(32), ForeignKey("batch.id"))
+    batch_no: Mapped[str] = mapped_column(String(32))
+    sku: Mapped[str] = mapped_column(String(64))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    segment: Mapped[str] = mapped_column(String(16), default="available")
+    qty: Mapped[int] = mapped_column(Integer)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    reason: Mapped[str] = mapped_column(Text)
+    # 破损照片 / 保险理赔单，指向 app_file.file_no
+    attachment_no: Mapped[str | None] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16), default="submitted")
+    approval_id: Mapped[str | None] = mapped_column(String(32))
+    snapshot_version: Mapped[str] = mapped_column(String(32), default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    applied_by: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -785,6 +921,14 @@ class ActionLog(Base):
     receipt: Mapped[Any | None] = mapped_column(JSONType)
     trace_id: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # 防篡改链。两列一起构成「写入即封存」：
+    # `prev_hash` 指向上一条日志的 `entry_hash`，`entry_hash` 是
+    # `sha256(prev_hash + 本条内容规范化 JSON)`。改任何一个字段都会让本行的
+    # entry_hash 对不上；删掉一行则下一行的 prev_hash 接不上。
+    # 它防的不是"有权限的人改库"（那是 DBA 干的事），而是**事后无法证明没被改过**——
+    # 而这个系统一直在说自己"审计级"。
+    prev_hash: Mapped[str | None] = mapped_column(String(64))
+    entry_hash: Mapped[str | None] = mapped_column(String(64))
 
 
 class EventInbox(Base):
@@ -1675,6 +1819,18 @@ class Listing(Base):
     last_price_change_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
+    # 以下四列是 2026-11 补「商品管理」菜单时加的，理由各自独立：
+    # ① a_plus_status：A+ 图文是亚马逊的品牌内容模块，有独立的审核周期（通常 24-72h），
+    #    与 listing 本身是否在售不是一回事——在售但 A+ 被驳回是最常见的状态组合，
+    #    只用一个 status 表达不了。
+    # ② description_status：五点描述与 A+ 由不同人维护，改动频率也不同，分开记才知道该催谁。
+    # ③ sync_status / synced_at：平台侧库存与本地库存靠"同步"这个动作拉平，
+    #    没有同步时间戳就无法回答"这个数是什么时候的"，而这正是补货建议失真的第一原因。
+    a_plus_status: Mapped[str] = mapped_column(String(16), default="none")  # none/draft/live/rejected
+    description_status: Mapped[str] = mapped_column(String(16), default="none")  # none/draft/live
+    sync_status: Mapped[str] = mapped_column(String(16), default="idle")  # idle/syncing/stale/failed
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
 
 # ---------------------------------------------------------------------------
 # FBA 域（2026-11 新增）
@@ -2055,3 +2211,334 @@ class ReviewRule(Base):
     assign_role: Mapped[str] = mapped_column(String(32))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# ---------------------------------------------------------------------------
+# 商品与运营域（2026-11 新增）
+#
+# 这一域补的是「领星式菜单」里最容易被做成空壳的一段：商品、订单、自发货、
+# 发票、运营、促销、售后。做之前先确认了一件事——**这些页面背后必须是表，
+# 不是前端拼出来的常量**，否则演示时任何一个数字都答不出"从哪来"。
+#
+# 与仓储域的分界线是「谁对数量负责」：
+# - 仓储域的 inbound_order / batch / inventory_snapshot 记录**我方仓内**的实物；
+# - 这里的 channel_order 记录**平台侧**的订单事实，我方只读不改（除了发货标记）。
+#   平台订单的金额是客户付的，仓里的库存是我方的资产，混在一张表里，
+#   "已售未发"和"已发未收"两种状态会互相污染。
+#
+# 六张表的分工：
+#   channel_order     平台订单明细（订单列表 / 自发货订单 / 标发）
+#   shipment_rule     自发货规则（订单规则；命中靠规则而不是靠人记）
+#   price_change_task 调价队列（改价必须先申请，不能直接改 listing.price）
+#   nfe_invoice       巴西电子发票（NFe 是法定凭证，与内部发票台账分开）
+#   ops_log           运营日志（谁在什么时候动了哪个商品）
+#   ops_todo          运营待办（从日志与异常里长出来的待办，不是手填清单）
+# ---------------------------------------------------------------------------
+
+
+class ChannelOrder(Base):
+    """平台订单明细：一条 = 一个订单里的一行商品。
+
+    为什么按行拆而不按单存：一个订单可能同时含 FBA 与自发货两种履约方式
+    （亚马逊允许混合购物车），按单存就得在 JSON 里塞两套发货信息，
+    而"标发"这个动作恰恰是针对**行**的——标了 FBA 那行就不该出现在待标发列表里。
+
+    `ship_status` 与 `status` 分开是两个维度：
+    - `status` 是订单生命周期（客户侧的）：已付款 / 已发货 / 已签收 / 退款 / 取消；
+    - `ship_status` 是我方履约进度：待标发 / 已出单 / 已交运 / 异常。
+    合并成一个字段，就会出现"客户已签收但系统显示待标发"这种自相矛盾的行——
+    因为签收是平台回传的，标发是我方动作，两者不同步是常态，必须分别记。
+    """
+
+    __tablename__ = "channel_order"
+    __table_args__ = (
+        UniqueConstraint("order_no", "sku", name="uk_channel_order_line"),
+        Index("ix_channel_order_status", "status"),
+        Index("ix_channel_order_ship", "ship_status"),
+        Index("ix_channel_order_date", "ordered_at"),
+    )
+
+    id: Mapped[str] = _id()
+    order_no: Mapped[str] = mapped_column(String(40))
+    channel: Mapped[str] = mapped_column(String(32))
+    store_name: Mapped[str] = mapped_column(String(64))
+    marketplace: Mapped[str] = mapped_column(String(8), default="US")
+    sku: Mapped[str] = mapped_column(String(64))
+    msku: Mapped[str | None] = mapped_column(String(96))
+    qty: Mapped[int] = mapped_column(Integer, default=1)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    item_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    shipping_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    fee_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    refund_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    # paid / shipped / delivered / refunded / cancelled / after_sale
+    status: Mapped[str] = mapped_column(String(16), default="paid")
+    # FBA（平台仓发货）/ FBM（自发货）
+    fulfillment: Mapped[str] = mapped_column(String(8), default="FBA")
+    # pending 待标发 / labeled 已出单 / shipped 已交运 / exception 异常 / not_required（FBA 无需标发）
+    ship_status: Mapped[str] = mapped_column(String(16), default="pending")
+    tracking_no: Mapped[str | None] = mapped_column(String(64))
+    carrier: Mapped[str | None] = mapped_column(String(32))
+    buyer_country: Mapped[str] = mapped_column(String(8), default="US")
+    ordered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # 平台承诺的最晚发货时间。超过它未标发，亚马逊会记一笔迟发，
+    # 而迟发率是账号健康指标，所以这一列必须有，不能靠 ordered_at + 常量推。
+    promised_ship_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    shipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ShipmentRule(Base):
+    """自发货订单规则：满足条件就自动定承运商 / 自动标发 / 挂起待人工。
+
+    `hit_count` 是刻意落的计数而不是实时算：规则有没有用，取决于它到底命中过几次。
+    一条从不命中的规则等于一段死代码，但它在界面上看起来和有用的规则一模一样。
+    """
+
+    __tablename__ = "shipment_rule"
+    __table_args__ = (UniqueConstraint("rule_no", name="uk_shipment_rule_no"),)
+
+    id: Mapped[str] = _id()
+    rule_no: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(80))
+    priority: Mapped[int] = mapped_column(Integer, default=100)
+    condition_text: Mapped[str] = mapped_column(String(200))
+    action_text: Mapped[str] = mapped_column(String(200))
+    # auto_ship 自动标发 / hold 挂起 / assign_carrier 指定承运商 / split 拆单
+    action_type: Mapped[str] = mapped_column(String(24), default="auto_ship")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    hit_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_hit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PriceChangeTask(Base):
+    """调价队列：改价必须先有申请单，不能直接改 `listing.price`。
+
+    原因是价格是多来源的：运营要调、促销要降、清货要清，三方同时改一个 SKU 时，
+    直接改字段就变成"最后保存的人赢"，而输的那一方不会收到任何通知。
+    申请单把"为什么改、改到多少、谁批的"固定下来，price 只在 applied 时被写一次。
+    """
+
+    __tablename__ = "price_change_task"
+    __table_args__ = (
+        UniqueConstraint("task_no", name="uk_price_task_no"),
+        Index("ix_price_task_status", "status"),
+    )
+
+    id: Mapped[str] = _id()
+    task_no: Mapped[str] = mapped_column(String(32))
+    sku: Mapped[str] = mapped_column(String(64))
+    store_name: Mapped[str] = mapped_column(String(64))
+    market: Mapped[str] = mapped_column(String(8), default="US")
+    current_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    target_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    # price_war 跟价 / clearance 清货 / promo 促销 / cost_up 成本上涨 / manual 人工
+    reason_code: Mapped[str] = mapped_column(String(24), default="manual")
+    reason_text: Mapped[str] = mapped_column(String(200), default="")
+    # pending / approved / applied / rejected / expired
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    requested_by: Mapped[str | None] = mapped_column(String(32))
+    decided_by: Mapped[str | None] = mapped_column(String(32))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class NfeInvoice(Base):
+    """巴西电子发票（Nota Fiscal Eletrônica）。
+
+    与 `fin_invoice`（内部发票台账）刻意分表：NFe 是**法定凭证**，有签发号、
+    CFOP 税则编码、买方税号，作废要留理由并受时限约束；内部台账是"我们记了这笔票"，
+    两者对不上时，缺的是税不是账。塞进同一张表，对账时无法区分"没开票"与"开了没登记"。
+    """
+
+    __tablename__ = "nfe_invoice"
+    __table_args__ = (
+        UniqueConstraint("nfe_no", name="uk_nfe_no"),
+        Index("ix_nfe_status", "status"),
+    )
+
+    id: Mapped[str] = _id()
+    nfe_no: Mapped[str] = mapped_column(String(48))
+    access_key: Mapped[str | None] = mapped_column(String(64))
+    order_no: Mapped[str | None] = mapped_column(String(40))
+    store_name: Mapped[str] = mapped_column(String(64))
+    buyer_doc: Mapped[str | None] = mapped_column(String(32))
+    currency: Mapped[str] = mapped_column(String(3), default="BRL")
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    tax_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    cfop: Mapped[str | None] = mapped_column(String(8))
+    # draft 待签发 / issued 已签发 / cancelled 已作废 / rejected 被驳回
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    reject_reason: Mapped[str | None] = mapped_column(String(200))
+    issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OpsLog(Base):
+    """运营日志：谁在什么时候动了哪个商品。
+
+    这张表不替代 `action_log`：`action_log` 记的是**会改变数据状态的业务动作**
+    （下单、审批、收货），带 before/after；运营日志记的是**判断与沟通**
+    （"这个 listing 图片太旧，让设计改"），没有 before/after，但它是运营交接班的依据。
+    合成一张表的结果是：action_log 被大量无状态变更的记录稀释，审计时反而找不到关键动作。
+    """
+
+    __tablename__ = "ops_log"
+    __table_args__ = (Index("ix_ops_log_created", "created_at"),)
+
+    id: Mapped[str] = _id()
+    actor: Mapped[str] = mapped_column(String(32))
+    # listing / price / promotion / stock / service / other
+    object_type: Mapped[str] = mapped_column(String(24), default="other")
+    object_ref: Mapped[str | None] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(32))
+    summary: Mapped[str] = mapped_column(String(300))
+    detail: Mapped[Any | None] = mapped_column(JSONType)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OpsTodo(Base):
+    """运营待办：从异常与日志里长出来的事，不是手填清单。
+
+    `source_type` + `source_ref` 必须指回一个真实对象（订单 / 商品 / 调价单 / 缺货 SKU），
+    否则待办会退化成"一个可以随便勾掉的列表"，勾完什么也没发生。
+    """
+
+    __tablename__ = "ops_todo"
+    __table_args__ = (
+        UniqueConstraint("todo_no", name="uk_ops_todo_no"),
+        Index("ix_ops_todo_status", "status"),
+    )
+
+    id: Mapped[str] = _id()
+    todo_no: Mapped[str] = mapped_column(String(32))
+    title: Mapped[str] = mapped_column(String(200))
+    # order / listing / price / stockout / service / promotion
+    source_type: Mapped[str] = mapped_column(String(24))
+    source_ref: Mapped[str | None] = mapped_column(String(64))
+    # P0 / P1 / P2
+    priority: Mapped[str] = mapped_column(String(4), default="P1")
+    # open / doing / done / dropped
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    assign_role: Mapped[str | None] = mapped_column(String(32))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AppFile(Base):
+    """附件台账：单据扫描件、装箱单、退货照片、导入源文件。
+
+    为什么文件信息必须入库，而不是"放磁盘 + 前端记个路径"：
+    附件要能回答"谁在什么时候给哪张单传了什么"，否则审计问"这张发票是谁传的"
+    只能去翻文件系统时间戳，而时间戳不认人。
+
+    `sha256` 的用途不是去重（同一个人重复传同一张单是正常操作，去重会让第二次上传
+    变成"文件不见了"），而是备份校验与内容比对时能证明两份是同一份文件。
+
+    删除用 `deleted_at` 软删：附件是审计链的一部分，物理删掉之后
+    "这条日志说有个附件"就成了悬空引用。
+    """
+
+    __tablename__ = "app_file"
+    __table_args__ = (
+        UniqueConstraint("file_no", name="uk_app_file_no"),
+        Index("ix_app_file_biz", "biz_type", "biz_ref"),
+        Index("ix_app_file_sha", "sha256"),
+    )
+
+    id: Mapped[str] = _id()
+    file_no: Mapped[str] = mapped_column(String(32))
+    # 原始文件名的展示版（已清洗），不参与任何路径拼接
+    filename: Mapped[str] = mapped_column(String(160))
+    content_type: Mapped[str] = mapped_column(String(96), default="")
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    sha256: Mapped[str] = mapped_column(String(64))
+    storage_path: Mapped[str] = mapped_column(String(200))
+    # order / invoice / ticket / return / fba / import / general
+    biz_type: Mapped[str] = mapped_column(String(24), default="general")
+    biz_ref: Mapped[str] = mapped_column(String(64), default="")
+    uploaded_by: Mapped[str] = mapped_column(String(64), default="")
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[str | None] = mapped_column(String(64))
+    # 病毒扫描结果：passed / infected / skipped / error。
+    # 库里必须留这一列，而不是"扫过就算"——用户有权知道某个附件到底扫没扫过
+    # （没配 ClamAV 时是 skipped，不能显示成"已检查"）。
+    scan_status: Mapped[str] = mapped_column(String(16), default="skipped")
+    scan_detail: Mapped[str | None] = mapped_column(String(200))
+    # 物理清理时间。非空表示"行还在、字节已销毁"，此时下载返回 410。
+    purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AiEvalSample(Base):
+    """人工沉淀的回归样本：线上被改过的案例，变成下次评测的考点。
+
+    为什么需要它：原来评测集是写死在 `core/agents/eval.py` 里的常量，
+    只有开发能加。但真正说明"模型哪里判断得不对"的证据，恰恰产生在业务侧——
+    审核人把结论改了、把动作删了、把证据补了。这些修订如果只躺在 `output_revision`
+    里，下次换模型时同样的错还会再犯一次。
+
+    `source=revision` 表示它来自某次人工修订（`source_ref` 存修订的 run_id#revision_no），
+    `source=manual` 表示人工新建。评测装载时两类一起跑，样本量随业务自然增长。
+    """
+
+    __tablename__ = "ai_eval_sample"
+    __table_args__ = (
+        UniqueConstraint("case_no", name="uk_eval_sample_no"),
+        Index("ix_eval_sample_agent", "agent", "enabled"),
+    )
+
+    id: Mapped[str] = _id()
+    case_no: Mapped[str] = mapped_column(String(48))
+    agent: Mapped[str] = mapped_column(String(32))
+    title: Mapped[str] = mapped_column(String(200))
+    # 触发这次运行需要的输入（sku / warehouse_code 等），与 CASES 里的 input 同构
+    input: Mapped[Any] = mapped_column(JSONType, default=dict)
+    # 断言口径；留空则用默认的结构断言。刻意不存"期望的自然语言"，那东西无法自动判定
+    expect: Mapped[Any] = mapped_column(JSONType, default=dict)
+    source: Mapped[str] = mapped_column(String(16), default="manual")  # revision / manual
+    source_ref: Mapped[str | None] = mapped_column(String(64))
+    note: Mapped[str | None] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AiRelease(Base):
+    """AI 能力发布台账：谁能上线、依据是哪次评测。
+
+    原来 `ai_eval_run.verdict` 已经能判 pass / warn / block，但**没有任何地方消费它**——
+    判定写在库里，发布照旧靠人记得"上次好像没过"。这条门禁把两者接上：
+    最近窗口内存在 block 的评测时，发布申请直接 409，并给出那次评测的单号。
+
+    为什么不是"自动阻止代码部署"：本系统的提示词版本与模型都可由配置切换，
+    没有独立的发布流水线可拦；能拦的是"在系统里登记一次发布"这个动作，
+    让每次上线都有据可查。这比假装拦住了更诚实。
+    """
+
+    __tablename__ = "ai_release"
+    __table_args__ = (
+        UniqueConstraint("release_no", name="uk_ai_release_no"),
+        Index("ix_ai_release_agent", "agent", "created_at"),
+    )
+
+    id: Mapped[str] = _id()
+    release_no: Mapped[str] = mapped_column(String(32))
+    agent: Mapped[str] = mapped_column(String(32))
+    prompt_version: Mapped[str | None] = mapped_column(String(32))
+    model: Mapped[str | None] = mapped_column(String(64))
+    eval_run_no: Mapped[str | None] = mapped_column(String(32))
+    # pass / warn / block —— 与评测判定同一套词，避免"门禁说 A、评测说 B"
+    verdict: Mapped[str] = mapped_column(String(16), default="pass")
+    # approved / blocked / withdrawn
+    status: Mapped[str] = mapped_column(String(16), default="approved")
+    reason: Mapped[str | None] = mapped_column(Text)
+    requested_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

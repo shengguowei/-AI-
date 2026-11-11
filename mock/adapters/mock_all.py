@@ -257,9 +257,22 @@ class MockBi(MockAdapter):
 
 
 def register_mock_adapters() -> None:
-    register_adapter("wms", MockWms())
-    register_adapter("oms", MockOms())
-    register_adapter("erp", MockErp())
-    register_adapter("tms", MockTms())
-    register_adapter("scm", MockScm())
-    register_adapter("bi", MockBi())
+    """注册六个虚拟接口。
+
+    统一经 `core.integrations.wrap` 包一层：延迟、故障注入、调用计数都在那一层，
+    业务实现里不出现任何 `time.sleep` / `random` ——否则将来换成真实实现时，
+    这些"仿真噪声"会被原样复制进生产代码，而它们本来只属于测试与演示。
+    """
+    from core.config import get_settings
+    from core.integrations import wrap
+
+    latency = get_settings().mock_latency_ms
+    for name, adapter in (
+        ("wms", MockWms()),
+        ("oms", MockOms()),
+        ("erp", MockErp()),
+        ("tms", MockTms()),
+        ("scm", MockScm()),
+        ("bi", MockBi()),
+    ):
+        register_adapter(name, wrap(name, adapter, latency_ms=latency))

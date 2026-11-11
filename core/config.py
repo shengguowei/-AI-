@@ -130,6 +130,18 @@ class Settings:
     # 模型定价覆盖：JSON 字符串 {"model": {"in": 0.15, "out": 0.6}}，单位 USD / 1M tokens。
     # 没有它时成本只能按默认价估算，账单口径不精确——所以留一个可配置的口子。
     llm_pricing_json: str = ""
+    # 附件存储：根目录固定在 data 下（与数据库同卷），备份脚本能一起带走。
+    # 单文件上限必须在读取时判断，所以它是配置而不是硬编码常量。
+    upload_max_bytes: int = 20 * 1024 * 1024
+    # 附件保留期：软删超过这么多天才允许物理清理。默认 180 天不是拍脑袋——
+    # 平台纠纷与税务回查的窗口通常在一个财务年度内，删早了等于自证不了。
+    file_retention_days: int = 180
+    # ClamAV 的 clamd 地址。留空表示"没接杀毒"，此时只做内容嗅探（魔数校验）。
+    # 之所以不打包一个内置扫描器：真正的病毒库比对不是靠正则能做出的东西，
+    # 假杀毒比没有杀毒更危险——它会让人以为传上去的文件已经被检查过。
+    clamav_host: str = ""
+    clamav_port: int = 3310
+    clamav_timeout_ms: int = 5000
     root: Path = field(default_factory=lambda: ROOT)
 
     @property
@@ -149,6 +161,18 @@ class Settings:
     @property
     def static_dir(self) -> Path:
         return self.root / "apps" / "web" / "dist"
+
+    @property
+    def files_dir(self) -> Path:
+        """附件根目录。放在 data 下，备份与迁移只要搬一个目录。
+
+        允许用 ``WH_FILES_DIR`` 覆盖：测试与冒烟必须写自己的临时目录，
+        否则会往真实附件区里堆垃圾，既污染手工验证的观察也拖慢清理。
+        """
+        override = os.getenv("WH_FILES_DIR", "").strip()
+        path = Path(override) if override else self.data_dir / "uploads"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> Settings:
@@ -194,6 +218,11 @@ class Settings:
             breaker_failure_threshold=int(os.getenv("BREAKER_FAILURE_THRESHOLD", "5")),
             breaker_cooldown_seconds=int(os.getenv("BREAKER_COOLDOWN_SECONDS", "60")),
             llm_pricing_json=os.getenv("LLM_PRICING_JSON", ""),
+            upload_max_bytes=int(os.getenv("UPLOAD_MAX_BYTES", str(20 * 1024 * 1024))),
+            file_retention_days=int(os.getenv("FILE_RETENTION_DAYS", "180")),
+            clamav_host=os.getenv("CLAMAV_HOST", "").strip(),
+            clamav_port=int(os.getenv("CLAMAV_PORT", "3310")),
+            clamav_timeout_ms=int(os.getenv("CLAMAV_TIMEOUT_MS", "5000")),
             root=ROOT,
         )
 
