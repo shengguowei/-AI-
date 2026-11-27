@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Card, Col, Row, Segmented, Table, Typography } from "antd";
 import { PageTitle } from "../../components/AgentOutput";
 import { KpiCard } from "../../components/ui";
-import { BasisNote, FinPage, KpiGrid, MoneyText, fmt, fmtInt, pct, useFin } from "./shared";
+import { BasisNote, FinPage, KpiGrid, MoneyText, fmt, fmtInt, fmtTotal, pct, useFin } from "./shared";
 
 const { Text } = Typography;
 
@@ -47,13 +47,13 @@ export default function F9Performance() {
             />
             <KpiCard
               title="合计收入"
-              value={fmt(data.by_store.reduce((sum, row) => sum + Number(row.revenue.amount), 0))}
+              value={fmtTotal(data.by_store.map((row) => row.revenue.amount))}
               suffix="USD"
               hint={`近 ${months} 个月`}
             />
             <KpiCard
               title="合计毛利"
-              value={fmt(data.by_store.reduce((sum, row) => sum + Number(row.gross_profit.amount), 0))}
+              value={fmtTotal(data.by_store.map((row) => row.gross_profit.amount))}
               suffix="USD"
               hint="成交额 - 退款 - 成本"
             />

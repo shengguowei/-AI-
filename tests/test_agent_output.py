@@ -118,7 +118,7 @@ def test_prompt_files_exist_and_are_substantial():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent / "modules"
-    prompts = sorted(root.glob("*/prompts/v1.md"))
+    prompts = sorted(root.glob("*/prompts/v*.md"))
     assert len(prompts) >= 4, f"提示词文件缺失：{[str(p) for p in root.glob('*/prompts/*')]}"
     for path in prompts:
         text = path.read_text(encoding="utf-8")
@@ -131,6 +131,6 @@ def test_prompt_rejects_inventing_numbers():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent / "modules"
-    for path in sorted(root.glob("*/prompts/v1.md")):
+    for path in sorted(root.glob("*/prompts/v*.md")):
         text = path.read_text(encoding="utf-8")
         assert "不得自己算" in text or "不得自行计算" in text or "只能引用" in text, f"{path} 未约束数字来源"

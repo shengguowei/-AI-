@@ -10,6 +10,9 @@ dependencies = [
     "pydantic>=2.7,<3.0",
     "httpx>=0.27",
     "pyyaml>=6.0",
+    # AI 中台的热状态（配额/限流/幂等锁）。中台可以单独部署，但依赖声明留在这里，
+    # 避免"代码在仓库里、依赖在另一个 requirements"这种常见坑。
+    "redis>=5.0",
     # 附件上传走 multipart/form-data；Starlette 不带它，缺了会在导入路由时直接报错
     "python-multipart>=0.0.9",
 ]
@@ -22,6 +25,10 @@ dev = [
     "ruff>=0.5",
     "import-linter>=2.0",
 ]
+# 切 PostgreSQL 时才需要。单独成组的原因：默认部署仍是 SQLite，
+# 把驱动塞进主依赖会让镜像多背一个用不上的二进制包；
+# 但 CI 的 postgres job 必须装它，否则测试连不上库、会静默跳过。
+pg = ["psycopg[binary]>=3.1"]
 
 [build-system]
 requires = ["setuptools>=69"]
@@ -39,8 +46,22 @@ addopts = "-q"
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.coverage.run]
-source = ["core", "modules"]
+# apps 必须算进来：62 个路由全在 apps/api/routers/ 下，只测 core 的话
+# 覆盖率再高也说明不了"接口有没有被测到"。
+source = ["core", "apps", "modules"]
 omit = ["core/db/models.py"]
+
+[tool.coverage.report]
+# 门槛锁在实测值（83.1%）下方留 3 个点：新功能先写实现再补测试是常态，
+# 卡太死会逼人删测试或写凑数的用例；但低于 80 就说明是真没人测。
+fail_under = 80
+skip_covered = true
+skip_empty = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "@(abc\\.)?abstractmethod",
+]
 
 [tool.ruff]
 line-length = 120

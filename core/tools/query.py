@@ -50,9 +50,21 @@ def primary_warehouse(session) -> str:
 
 
 def resolve_warehouse(ctx: ToolContext, warehouse_code: str | None) -> tuple[str, bool]:
+    """把仓库参数收敛到范围内。所有工具取数都经过这里，隔离只写一处。"""
+    from core.auth.data_scope import ShopScope, require_warehouse
+
+    scope = getattr(ctx, "shop_scope", None) or ShopScope(None, "unrestricted")
     if warehouse_code:
+        require_warehouse(scope, warehouse_code)
         return warehouse_code, False
-    return primary_warehouse(ctx.session), True
+    default = primary_warehouse(ctx.session)
+    # 默认仓不在白名单里时，改用白名单里的第一个仓，而不是直接拒绝：
+    # 调用方只是"没指定"，不是"要越权访问默认仓"。
+    if scope.warehouses is not None and default not in scope.warehouses:
+        if not scope.warehouses:
+            require_warehouse(scope, default)  # 空集 = 明确无权，拒绝并给出可读原因
+        default = sorted(scope.warehouses)[0]
+    return default, True
 
 
 # ---------------------------------------------------------------------------
@@ -641,14 +653,18 @@ def risk_rows(ctx: ToolContext, warehouse_code: str | None = None) -> list[dict]
     """补货风险扫描：每个 (sku, 仓) 一行。确定性计算，不含 LLM。"""
     from core.calc import calc_coverage_days, simulate_daily_balance
 
+    # snapshot_version 在 WHERE 里已经锁定成当前版本，所以不必再 SELECT + GROUP BY。
+    # 原来把它放进 select 却漏在 group_by 里：SQLite 允许（它按"取值随便挑一行"处理），
+    # PG 直接报 GroupingError。这类"单库能跑、换库就炸"的写法，靠读代码很难发现。
+    version = snapshot_service.current_version(ctx.session)
     rows = ctx.session.execute(
-        select(InventorySnapshotLine.sku, InventorySnapshotLine.warehouse_code, InventorySnapshot.snapshot_version)
+        select(InventorySnapshotLine.sku, InventorySnapshotLine.warehouse_code)
         .join(InventorySnapshot, InventorySnapshot.id == InventorySnapshotLine.snapshot_id)
-        .where(InventorySnapshot.snapshot_version == snapshot_service.current_version(ctx.session))
+        .where(InventorySnapshot.snapshot_version == version)
         .group_by(InventorySnapshotLine.sku, InventorySnapshotLine.warehouse_code)
     ).all()
     output: list[dict] = []
-    for sku, warehouse, version in rows:
+    for sku, warehouse in rows:
         if warehouse_code and warehouse != warehouse_code:
             continue
         summary = snapshot_service.position_summary(ctx.session, sku, warehouse)

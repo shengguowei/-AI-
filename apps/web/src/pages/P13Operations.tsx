@@ -23,6 +23,7 @@ import { api } from "../api/client";
 import { PageTitle } from "../components/AgentOutput";
 import { ErrorState, LoadingState } from "../components/StateViews";
 import { KpiCard, MoneyText } from "../components/ui";
+import { totalOf } from "../calc";
 import { useAsync } from "../hooks/useAsync";
 import { useAuth } from "../auth/AuthProvider";
 
@@ -162,7 +163,8 @@ export default function P13Operations() {
 
   const { promotions, health, clearance } = data;
   const skuOptions = health.items.map((item) => ({ value: item.sku, label: `${item.sku} · ${item.title || ""}` }));
-  const clearanceAmount = clearance.reduce((sum, item) => sum + Number(item.amount.amount), 0);
+  // 金额累加走整数域：几十条清仓单的尾差累起来，会让合计和明细对不上
+  const clearanceAmount = totalOf(clearance.map((item) => item.amount.amount), 0);
 
   return (
     <div>
@@ -196,7 +198,7 @@ export default function P13Operations() {
         <Col xs={12} md={6}>
           <KpiCard
             title="清货在库金额"
-            value={clearanceAmount.toLocaleString("en-US", { maximumFractionDigits: 0 })}
+            value={clearanceAmount}
             suffix="USD"
             hint={`${clearance.length} 个 SKU 超 90 天`}
           />

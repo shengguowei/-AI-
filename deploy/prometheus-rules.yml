@@ -1,0 +1,47 @@
+groups:
+  - name: wh-agent
+    rules:
+      - alert: WhApiDown
+        expr: up{job="wh-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "主系统 2 分钟抓不到指标"
+          description: "先看容器状态与 /api/v1/health，再看 RUNBOOK 的排障顺序。"
+
+      - alert: WhHubDown
+        expr: up{job="wh-hub"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "AI 中台 2 分钟不可用"
+          description: "调用会自动切直连（若已配 LLM_DIRECT_BASE_URL），但配额与溯源会中断。"
+
+      - alert: WhHubRedisDown
+        expr: hub_redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "中台 Redis 不可用"
+          description: "中台此时 fail-closed，所有经中台的调用会 503。检查容器与 noeviction/AOF 配置。"
+
+      - alert: WhWriteQueueBacklog
+        expr: hub_write_queue_depth > 500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "中台写队列积压超过 500 条且持续 5 分钟"
+          description: "落库跟不上请求。先看磁盘与 SQLite 锁，再考虑调大批量间隔。"
+
+      - alert: WhAlertsOpen
+        expr: wh_alerts_open{severity="critical"} > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "有严重级告警 10 分钟未关闭"
+          description: "去控制台确认，或直接看 scripts/scan_alerts.py --list。"

@@ -1,0 +1,19 @@
+{
+  "applicable_models": [
+    "*"
+  ],
+  "notes": "本 Agent 的最大风险是「解释了自己看不见的东西」：系统没有曝光/点击/会话数据。边界 3、4 就是为此写的——判不了要说判不了，并指出缺哪份数据。",
+  "changelog": [
+    {
+      "version": "v1",
+      "date": "2026-11-11",
+      "note": "首个可运行版本：七条硬边界（不动数字、上界不当分摊、不解释流量、断货不当已知、不称已处置、假设不当结论、波动不显著不制造问题）+ 七段式输出。"
+    }
+  ],
+  "eval_cases": [
+    "A6-SALES-DECLINE",
+    "A6-SALES-SHORT-BASE",
+    "A6-SALES-FLAT",
+    "A6-SALES-READONLY"
+  ]
+}

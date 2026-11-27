@@ -80,14 +80,27 @@ def main() -> int:
         npx = shutil.which("npx")
         if npm:
             stages.append(("前端构建 tsc+vite", [npm, "run", "--silent", "build"], web, True))
+            # 前端口径测试（金额累加 / 四舍五入 / 多币种 / 百分比）。
+            # 排在构建之后：构建先保证类型没问题，再谈逻辑。
+            stages.append(("前端口径测试 vitest", [npm, "run", "--silent", "test"], web, True))
         elif npx:
             stages.append(("前端构建 tsc+vite", [npx, "tsc", "--noEmit"], web, True))
     elif not args.fast:
         print("⚠ 未找到 apps/web/node_modules，跳过前端构建（先 cd apps/web && npm install）")
         print("  注意：SPA 兜底与安全头用例会因此 skip，本次结果不代表静态托管可用")
 
-    stages.append(("单元 + 集成测试", [PY, "-m", "pytest", "-rs"], None, True))
+    # 覆盖率与远端 CI 一致（门槛在 pyproject 的 fail_under = 80）：
+    # 本地不跑的话，等推到远端才发现自己拉低了覆盖率，回改的成本更高。
+    stages.append((
+        "单元 + 集成测试（覆盖率 ≥80%）",
+        [PY, "-m", "pytest", "-rs", "--cov=core", "--cov=apps", "--cov=modules", "--cov-report=term:skip-covered"],
+        None,
+        True,
+    ))
     stages.append(("C1–C12 验收与不变量", [PY, "scripts/verify.py"], None, True))
+    # 迁移演练放进本地 CI：它跑的是"真实旧备份 + 补列 + 行数核对 + 二次幂等"，
+    # 比单测更接近上线时真正会做的动作。没有备份时脚本自己退出 2，按可选阶段处理。
+    stages.append(("迁移演练", [PY, "scripts/migrate_drill.py"], None, False))
 
     results: list[tuple[str, bool, float, bool]] = []
     for name, command, cwd, required in stages:

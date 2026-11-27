@@ -15,7 +15,13 @@ const { Text } = Typography;
  * 2. **多币种合计必须显示折算口径**。看到"合计 6,293"却不知道是按哪天的汇率折的，
  *    复核时只能重算一遍。
  * 3. **状态用中文标签 + 颜色**，不直接显示 `pending` 这类枚举值。
+ *
+ * 格式化实现已下沉到 `src/calc`：原来这里的 `toFixed(2)` 在 1.005 这类值上
+ * 会给出 1.00，而后端 `q2()` 给的是 1.01，同一份数据在两个地方显示不同的数。
+ * 这里保留同名函数转出去，40 多个财务页面的调用一处都不用改。
  */
+
+import { fmtAmount, fmtInt as fmtIntExact, fmtPct, totalOf } from "../../calc";
 
 export type Money = { amount: string; currency: string };
 
@@ -27,17 +33,28 @@ export type MoneyBlock = {
   unconverted_note: string | null;
 };
 
+/**
+ * 金额展示。
+ *
+ * `null` 按 0 显示——这是本函数原有的语义（财务表格里的空格子读作 0 比读作
+ * 「无数据」更符合习惯），保留它以免改变现有页面的观感。
+ * 需要区分"没有数据"的地方请直接用 `calc` 的 `fmtAmount`。
+ */
 export function fmt(value?: string | number | null, digits = 2): string {
-  const num = Number(value ?? 0);
-  if (!Number.isFinite(num)) return "—";
-  return num.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  if (value === null || value === undefined) return fmtAmount(0, digits);
+  return fmtAmount(value, digits);
 }
 
 export function fmtInt(value?: string | number | null): string {
-  const num = Number(value ?? 0);
-  if (!Number.isFinite(num)) return "—";
-  return num.toLocaleString("en-US", { maximumFractionDigits: 0 });
+  if (value === null || value === undefined) return fmtIntExact(0);
+  return fmtIntExact(value);
 }
+
+/** 精确合计，替代 `rows.reduce((s, r) => s + Number(r.amount), 0)`。 */
+export function fmtTotal(values: readonly (string | number | null | undefined)[], digits = 2): string {
+  return totalOf(values, digits);
+}
+
 
 /** 单币种金额。 */
 export function MoneyText({ value }: { value?: Money | null }) {
@@ -52,9 +69,9 @@ export function MoneyText({ value }: { value?: Money | null }) {
   );
 }
 
+/** 比率 → 百分比。实现走 `calc`，避免 `(0.0456 * 100).toFixed(1)` 的浮点尾巴。 */
 export function pct(value?: number | null, digits = 1): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  return `${(value * 100).toFixed(digits)}%`;
+  return fmtPct(value, digits);
 }
 
 /**

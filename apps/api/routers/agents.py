@@ -90,6 +90,7 @@ def run_agent(ctx: Ctx, agent: str, payload: RunRequest) -> dict:
         idempotency_key=payload.idempotency_key,
         timeout_ms=payload.timeout_ms,
         max_attempts=payload.max_attempts,
+        shop_scope=ctx.shop_scope,
     )
     data = dict(result["output"])
     data["tool_trace"] = result["tool_trace"]
@@ -143,6 +144,9 @@ def list_runs(
                 "prompt_version": row.prompt_version,
                 # 指纹与版本一起给：只有版本号时，"有人原地改了 md 文件"这件事看不出来
                 "prompt_digest": row.prompt_digest,
+                # 灰度与模型路由的决定理由。没有它，配置改了之后无法回答
+                # "这一版是谁选的"，审计只留配置变更也串不到具体运行。
+                "routing_reason": row.routing_reason,
                 "model": row.model,
                 "model_provider": row.model_provider,
                 "cost_usd": float(row.cost_usd or 0),

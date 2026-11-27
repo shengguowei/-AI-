@@ -1,3 +1,20 @@
+# 一套编排跑完主系统 + 中台 + 配额状态存储 + 告警外发。
+#
+# 之前是两份 compose：主系统一份、中台在 deploy/docker-compose.hub.yml 一份。
+# 两套的后果不是"多一个文件"，而是：启动顺序没人管、网络要手工对齐、
+# 备份只备了其中一半。中台的流水同样是账，丢了照样说不清花了多少。
+#
+# 三个刻意的选择：
+# 1. **api 不依赖 hub 健康**（`service_started` 而非 `service_healthy`）。
+#    中台起不来就把主系统一起拦住，等于把"可降级"变成了"一起死"。
+#    出口切换由 core/agents/route.py 在运行时做，不靠 compose 的依赖图。
+# 2. **hub 强依赖 redis 健康**。中台自己就是这么要求的（自检不过拒绝启动），
+#    compose 只是把这件事提前到编排层。
+# 3. **notifier 独立成服务**。告警要能在主进程不健康时依然发得出去；
+#    塞进 api 进程，等于让告警跟着故障一起消失。
+
+name: wh-agent
+
 services:
   api:
     build: .
@@ -6,17 +23,32 @@ services:
     ports:
       - "8000:8000"
     environment:
-      # 容器内路径固定为 /app/data，由下面挂的卷承载
-      DATABASE_URL: sqlite:////app/data/wh.db
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/wh.db}
       LOG_FORMAT: json
-      LOG_LEVEL: INFO
-      # 演示用 dev 鉴权只信任 X-Role 头；对外暴露前务必改成 token 并配 API_TOKENS
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      # 对外暴露前务必改成 token 并配 API_TOKENS；dev 只信任 X-Role 头
       AUTH_MODE: ${AUTH_MODE:-dev}
       API_TOKENS: ${API_TOKENS:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8000}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      # 主出口指向中台；直连作为降级路径，配了才会启用（不配就只走中台）
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://hub:8088/v1}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_PROVIDER_HINT: ${LLM_PROVIDER_HINT:-deepseek}
+      LLM_DIRECT_BASE_URL: ${LLM_DIRECT_BASE_URL:-}
+      LLM_DIRECT_API_KEY: ${LLM_DIRECT_API_KEY:-}
+      LLM_ROUTE_STATE_FILE: /app/data/llm_route.json
+      # 提示词审计的归属来源。镜像里没有 .git，git log 查不到，只能靠发布流水线注入
+      # （形如 "deploy@ci #142"）。留空则审计里记 unknown——那是如实记录，不是缺陷。
+      WH_DEPLOY_ACTOR: ${WH_DEPLOY_ACTOR:-}
     volumes:
       - ./data:/app/data
+    depends_on:
+      hub:
+        condition: service_started
     restart: unless-stopped
     healthcheck:
       test:
@@ -28,3 +60,132 @@ services:
       timeout: 5s
       retries: 3
       start_period: 25s
+
+  hub:
+    build: .
+    image: wh-agent:local
+    container_name: wh-hub
+    command: ["python", "-m", "apps.hub"]
+    environment:
+      # 必须显式 0.0.0.0。中台默认绑 127.0.0.1（本机直跑时更安全），
+      # 进了容器就变成"只监听容器自己的回环"：容器内部健康检查照样 200，
+      # 宿主机 8088 却连不上——`docker compose ps` 显示 healthy，外面 curl 000。
+      HUB_HOST: "0.0.0.0"
+      HUB_PORT: "8088"
+      HUB_DB_PATH: /app/data/hub/hub.db
+      HUB_REDIS_URL: redis://:${HUB_REDIS_PASSWORD:-hub_local_dev}@redis:6379/0
+      HUB_REQUIRE_REDIS: "true"
+      HUB_ADMIN_TOKEN: ${HUB_ADMIN_TOKEN:-}
+      HUB_KEY_PEPPER: ${HUB_KEY_PEPPER:-}
+      HUB_METRICS_TOKEN: ${HUB_METRICS_TOKEN:-}
+      HUB_UPSTREAM_NAME: ${HUB_UPSTREAM_NAME:-deepseek}
+      HUB_UPSTREAM_BASE_URL: ${HUB_UPSTREAM_BASE_URL:-https://api.deepseek.com/v1}
+      HUB_UPSTREAM_API_KEY: ${HUB_UPSTREAM_API_KEY:-}
+      HUB_MODELS: ${HUB_MODELS:-deepseek-chat}
+      HUB_LOG_LEVEL: ${HUB_LOG_LEVEL:-INFO}
+    ports:
+      - "8088:8088"
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8088/healthz', timeout=4).status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    container_name: wh-hub-redis
+    # noeviction + AOF 是硬要求：LRU 淘汰会把配额键删掉（配额静默重置、账单翻倍），
+    # 关 AOF 会在重启后丢幂等键（同一请求被重复计费）。中台启动自检会拒这两种配置。
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory-policy
+      - noeviction
+      - --save
+      - ""
+      - --requirepass
+      - ${HUB_REDIS_PASSWORD:-hub_local_dev}
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${HUB_REDIS_PASSWORD:-hub_local_dev}", "--no-auth-warning", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  notifier:
+    build: .
+    image: wh-agent:local
+    container_name: wh-alert-push
+    command: ["python", "scripts/alert_push.py", "--loop", "60"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/wh.db}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      api:
+        condition: service_started
+    restart: unless-stopped
+
+  # 定时评测。默认不启动：评测会真实跑 Agent、产生成本，不该随 `up -d` 悄悄开始。
+  # 用 `docker compose --profile eval up -d eval-scheduler` 显式开启，
+  # 周期由 EVAL_INTERVAL_SECONDS 控制（默认 86400 = 每天一次）。
+  eval-scheduler:
+    build: .
+    image: wh-agent:local
+    container_name: wh-eval-scheduler
+    profiles: ["eval"]
+    command: ["python", "scripts/eval_schedule.py", "--loop", "${EVAL_INTERVAL_SECONDS:-86400}"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/wh.db}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ADAPTER_MODE: ${ADAPTER_MODE:-mock}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      WH_PROMPT_SCAN_ON_START: "0"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+
+  # 抓取端。只有 `--profile obs` 时才启动：多数部署会把 /metrics 接到已有的
+  # Prometheus 上，而不是另起一个。
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: wh-prometheus
+    profiles: ["obs"]
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus-rules.yml:/etc/prometheus/rules.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      api:
+        condition: service_started
+      hub:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  redis-data:
+  prometheus-data:

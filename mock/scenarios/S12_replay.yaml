@@ -20,7 +20,8 @@ steps:
       - path: replay.data.replayable
         eq: true
       - path: replay.data.prompt_version
-        eq: v1
+        # 生产已全量 v2，回放必须还原当时实际执行的版本；v1 仅作回退目标保留
+        eq: v2
       - path: replay.data.model
         truthy: true
       - path: replay.data.tool_trace

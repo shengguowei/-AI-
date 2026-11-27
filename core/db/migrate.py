@@ -122,6 +122,34 @@ COLUMN_PATCHES: list[tuple[str, str, list[tuple[str, str, str]]]] = [
             ("action_log", "entry_hash", "VARCHAR(64)"),
         ],
     ),
+    (
+        "2026.11.26-alert-notify",
+        "告警外发：alert_event 记录已推送时间，用于回答「这条到底通知到人没有」",
+        [
+            ("alert_event", "notified_at", "TIMESTAMP"),
+        ],
+    ),
+    (
+        "2026.11.26-prompt-audit",
+        "提示词审计：prompt_snapshot 记录指纹算法版本，避免算法升级被误记成内容变更",
+        [
+            ("prompt_snapshot", "algo", "VARCHAR(16)"),
+        ],
+    ),
+]
+
+
+# 列宽变更只在 PostgreSQL 上有意义：SQLite 不校验 VARCHAR 长度，写超了也不报错，
+# 所以在 SQLite 上"一直没问题"的字段，换库后会在第一次写入时炸。
+# 清单里的每一条都对应一次真实故障，不是预防性调整。
+TYPE_WIDENINGS: list[tuple[str, str, str]] = [
+    # purchase_submitted(18) / service_ticket_transitioned(26) 超过 16
+    ("action_log", "decision", "VARCHAR(32)"),
+    # la-<14位时间>-<用户名前12>-<5位序号> 最长 36，原来只有 32
+    ("login_audit", "id", "VARCHAR(48)"),
+    # partially_approved(18)：三级审批走到第二级时必然出现
+    ("approval", "status", "VARCHAR(32)"),
+    ("action_request", "status", "VARCHAR(32)"),
 ]
 
 
@@ -153,11 +181,56 @@ INDEX_PATCHES: list[tuple[str, str]] = [
 ]
 
 
-def _existing_columns(engine: Engine, table: str) -> set[str]:
-    inspector = inspect(engine)
-    if table not in inspector.get_table_names():
+def _existing_columns(session: Session, table: str, known_tables: set[str] | None = None) -> set[str]:
+    """读表当前有哪些列。
+
+    必须用 `session.connection()` 而不是 `inspect(engine)`：SQLAlchemy 拿到 Engine
+    时会**另建一个反射引擎**去连同一个库（reflection.py 的 `_init_engine`）。
+    SQLite 上那是第二条连接，而连接建立时的 `PRAGMA journal_mode=WAL` 对非 WAL 库
+    需要排他锁——恢复出来的库（从备份复制）恰好还是 DELETE 模式，于是迁移一启动
+    就 `database is locked`。用会话自己的连接反射，既没有第二条连接，也不会有这个锁。
+
+    `known_tables` 由调用方算一次传进来：PG 上 `get_table_names()` 要查
+    information_schema，30 多个补丁各查一次会让启动多几百毫秒。
+    """
+    bind = session.connection()
+    if known_tables is None:
+        known_tables = set(inspect(bind).get_table_names())
+    if table not in known_tables:
         return set()
-    return {column["name"] for column in inspector.get_columns(table)}
+    return {column["name"] for column in inspect(bind).get_columns(table)}
+
+
+def _widen_columns(engine: Engine, session: Session) -> list[str]:
+    """把过窄的 VARCHAR 放宽（仅 PostgreSQL）。
+
+    判断依据是 `character_maximum_length`，不是"跑一次试试"：
+    PG 上 `ALTER COLUMN TYPE` 会取表锁，每次启动都无条件执行等于给发布加一次
+    全表锁——只在真的需要时才改。
+    """
+    if engine.dialect.name != "postgresql":
+        return []
+    widened: list[str] = []
+    for table, column, ddl_type in TYPE_WIDENINGS:
+        try:
+            target = int(ddl_type.removeprefix("VARCHAR(").rstrip(")"))
+            current = session.execute(
+                text(
+                    "SELECT character_maximum_length FROM information_schema.columns "
+                    "WHERE table_name = :t AND column_name = :c"
+                ),
+                {"t": table, "c": column},
+            ).scalar_one_or_none()
+            if current is None or int(current) >= target:
+                continue
+            session.execute(text(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE {ddl_type}"))
+            session.commit()
+            widened.append(f"{table}.{column}→{ddl_type}")
+            log.warning("放宽列宽：%s.%s %s → %s", table, column, current, ddl_type)
+        except Exception as exc:  # noqa: BLE001 - 表不存在/无权限时跳过，不阻断启动
+            session.rollback()
+            log.warning("放宽列宽失败（跳过）：%s.%s %s", table, column, exc)
+    return widened
 
 
 def _applied_versions(session: Session) -> set[str]:
@@ -187,11 +260,12 @@ def apply_migrations(engine: Engine, session: Session) -> dict[str, Any]:
     applied_versions = _applied_versions(session)
     added: list[str] = []
     skipped: list[str] = []
+    known_tables = set(inspect(session.connection()).get_table_names())
 
     for version, description, patches in COLUMN_PATCHES:
         changed: list[str] = []
         for table, column, ddl_type in patches:
-            columns = _existing_columns(engine, table)
+            columns = _existing_columns(session, table, known_tables)
             if not columns:
                 # 表都不存在：create_all 已经处理，这里不重复建
                 continue
@@ -210,6 +284,10 @@ def apply_migrations(engine: Engine, session: Session) -> dict[str, Any]:
 
     # 补列之后要回填，否则老数据在指标窗口里是「不存在」的：
     # created_at 为 NULL 的行会被 coalesce 到业务时钟时间，时间旅行后就落到窗口外。
+    widened = _widen_columns(engine, session)
+    if widened:
+        log.warning("放宽列宽：%s", ", ".join(widened))
+
     created_indexes = _ensure_indexes(session)
     if created_indexes:
         log.warning("补建索引：%s", ", ".join(created_indexes))
@@ -231,14 +309,31 @@ def apply_migrations(engine: Engine, session: Session) -> dict[str, Any]:
         "skipped": skipped,
         "backfilled": backfilled + backfilled_priority + backfilled_qc,
         "indexes": created_indexes,
+        "widened": widened,
     }
 
 
 def _ensure_indexes(session: Session) -> list[str]:
-    """给老库补索引。语句都是 IF NOT EXISTS，执行失败只跳过不阻断启动。"""
+    """给老库补索引。语句都是 IF NOT EXISTS，执行失败只跳过不阻断启动。
+
+    这里必须先查"有没有"再决定记不记：`CREATE INDEX IF NOT EXISTS` 对已存在的索引
+    也返回成功，如果照着执行结果记，每次启动都会打印"补建了 10 个索引"——
+    日志天天喊做过的事其实一件没做，运维很快就会开始忽略这行。
+    """
+    import re
+
+    from sqlalchemy import inspect
+
+    inspector = inspect(session.get_bind())
     created: list[str] = []
     for name, statement in INDEX_PATCHES:
+        table = None
+        match = re.search(r"\bON\s+([A-Za-z_][\w]*)", statement)
+        if match:
+            table = match.group(1)
         try:
+            if table and inspector.has_index(table, name):
+                continue
             session.execute(text(statement))
             session.commit()
             created.append(name)

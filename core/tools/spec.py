@@ -77,6 +77,8 @@ class ToolContext:
     trace_id: str = ""
     parent_span_id: str = ""
     extras: dict[str, Any] = field(default_factory=dict)
+    # 数据范围：默认不限制，兼容所有既有构造点；runner 主链路会显式传入。
+    shop_scope: Any = None
 
 
 class ToolExecutor:

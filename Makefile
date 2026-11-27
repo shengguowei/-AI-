@@ -4,7 +4,7 @@
 PY ?= .venv/Scripts/python.exe
 API ?= .venv/Scripts/python.exe -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
 
-.PHONY: help install start stop status dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci clean
+.PHONY: help install start stop status dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci eval-gate eval-schedule clean
 
 help:
 	@echo "start       一键启动（自检环境 + 端口避让 + 打开浏览器），等同双击 启动.bat"
@@ -26,6 +26,11 @@ help:
 	@echo "obs         打印黄金指标（成功率 / P95 / 工具失败率）"
 	@echo "backup      备份数据库到 data/backups（附带完整性校验与 manifest）"
 	@echo "ci          本地跑一遍完整 CI（ruff + 契约 + 测试 + 验收 + 前端构建）"
+	@echo "eval-gate   AI 评测门禁：跑样本集并与基线对比，block 时退出 1（CI 用）"
+	@echo "eval-schedule 定时评测：trigger=schedule 落库，block 时发告警"
+	@echo "drill       用最近一份备份演练迁移（补列/补索引/回填 + 行数核对 + 幂等）"
+	@echo "push-alerts 推送未外发的告警到企业微信（独立于 API 进程）"
+	@echo "metrics     打印两个 /metrics 端点的前 20 行，确认抓取正常"
 
 start:
 	$(PY) scripts/launcher.py start
@@ -91,6 +96,24 @@ backup:
 
 ci:
 	$(PY) scripts/ci.py
+
+eval-gate:
+	$(PY) scripts/eval_gate.py
+
+eval-schedule:
+	$(PY) scripts/eval_schedule.py
+
+drill:
+	$(PY) scripts/migrate_drill.py
+
+push-alerts:
+	$(PY) scripts/alert_push.py --once
+
+metrics:
+	@echo '--- api :8000 ---'
+	@curl -s --max-time 3 http://127.0.0.1:8000/metrics | head -20 || echo "（未启动）"
+	@echo '--- hub :8088 ---'
+	@curl -s --max-time 3 http://127.0.0.1:8088/metrics | head -20 || echo "（未启动）"
 
 clean:
 	rm -rf .venv data apps/web/dist apps/web/node_modules .pytest_cache

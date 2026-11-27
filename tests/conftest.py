@@ -15,7 +15,12 @@ sys.path.insert(0, str(ROOT))
 
 TEST_DB = ROOT / "data" / "test.db"
 TEST_FILES = ROOT / "data" / "_test_uploads"
-os.environ["DATABASE_URL"] = "sqlite:///" + TEST_DB.as_posix()
+# 默认 SQLite；设 WH_TEST_DATABASE_URL 可让整套用例跑在 PostgreSQL 上（CI 的 pg job 用）。
+# 这层开关不是"顺便支持一下"：SQLite 与 PG 在并发写、NULL 排序、类型严格度上完全不同，
+# 只在 SQLite 上绿过的测试，证明不了换库之后还能跑。
+_TEST_URL = os.environ.get("WH_TEST_DATABASE_URL", "").strip()
+os.environ["DATABASE_URL"] = _TEST_URL or ("sqlite:///" + TEST_DB.as_posix())
+IS_PG = os.environ["DATABASE_URL"].startswith(("postgresql", "postgres"))
 # 附件必须写测试专用目录：附件用例会上传/软删文件，落到真实 data/uploads 会让
 # 手工验证时分不清哪些是测试垃圾、哪些是演示素材。
 os.environ["WH_FILES_DIR"] = str(TEST_FILES)
@@ -24,6 +29,10 @@ os.environ.setdefault("MOCK_LATENCY_MS", "0")
 os.environ["RATE_LIMIT_PER_MINUTE"] = "1000000"
 os.environ["WRITE_RATE_LIMIT_PER_MINUTE"] = "1000000"
 os.environ["LOG_LEVEL"] = "WARNING"
+# 启动时的提示词扫描会往 action_log 写 prompt_registered，而本套用例里有
+# 几十条断言在数 action_log 的行数/取 items[0]。扫描与那些断言无关，
+# 但每次建 app 都灌 6 条进去就会把它们全部冲掉——于是专门测扫描的用例自己显式调 scan()。
+os.environ["WH_PROMPT_SCAN_ON_START"] = "0"
 # 测试必须与本机是否配了 .env 无关：显式置空 LLM 三项，强制回落到 NullLLM。
 # 置成空串而不是 pop，是因为 config._load_env_file 只在 "key not in os.environ"
 # 时才从 .env 读——pop 掉等于让 .env 重新灌进来。空串既挡住 .env，又让
@@ -46,10 +55,21 @@ ADMIN = {"X-Actor-Id": "pytest", "X-Role": "admin"}
 
 def _clean() -> None:
     TEST_DB.parent.mkdir(parents=True, exist_ok=True)
-    for suffix in ("", "-wal", "-shm"):
-        path = Path(str(TEST_DB) + suffix)
-        if path.exists():
-            path.unlink()
+    if IS_PG:
+        # PG 没有"删文件重来"这回事：整库重建比 drop schema 慢得多，直接重建 public。
+        # 只在测试首次建夹具时发生一次，不在每个用例之间跑。
+        from sqlalchemy import create_engine, text
+
+        engine = create_engine(os.environ["DATABASE_URL"], future=True)
+        with engine.begin() as conn:
+            conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+            conn.execute(text("CREATE SCHEMA public"))
+        engine.dispose()
+    else:
+        for suffix in ("", "-wal", "-shm"):
+            path = Path(str(TEST_DB) + suffix)
+            if path.exists():
+                path.unlink()
     # 上次跑崩留下的附件也清掉，否则按 ULID 命名的文件会一直累积。
     if TEST_FILES.exists():
         shutil.rmtree(TEST_FILES, ignore_errors=True)

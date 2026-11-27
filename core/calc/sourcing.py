@@ -98,7 +98,10 @@ def compare_sourcing_options(options: list[SourcingOption], constraints: Constra
         covers_gap = bool(
             option.mode != "demand" and constraints.first_gap_date and option.arrival_date <= constraints.first_gap_date
         )
-        if option.arrival_date > date.today() and constraints.first_gap_date and option.arrival_date > constraints.first_gap_date:
+        # 只拿"到货日 vs 缺口日"比较，不引入 date.today()：
+        # 同一个数据集在不同日期跑必须给出同一结论，否则回归用例会随日历漂移
+        # （到货日一过，TIMING 冲突就凭空消失）。时钟由数据集/仿真时钟决定。
+        if constraints.first_gap_date and option.arrival_date > constraints.first_gap_date:
             if "TIMING" not in [item["code"] for item in conflicts if item["option"] == option.code]:
                 conflicts.append(
                     {

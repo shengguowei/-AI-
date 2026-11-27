@@ -1,0 +1,18 @@
+{
+  "applicable_models": [
+    "*"
+  ],
+  "notes": "读者是财务主管与经营班子，要先回答「净利为什么变了、先查哪里」。当期未过完时天数差是最容易被误读成经营恶化的地方，所以边界 3 单独写。",
+  "changelog": [
+    {
+      "version": "v1",
+      "date": "2026-11-11",
+      "note": "首个可运行版本：六条硬边界（不动数字、不换口径、不把天数差说成恶化、不称已处置、假设不当结论、缺数据就写缺数据）+ 七段式输出。"
+    }
+  ],
+  "eval_cases": [
+    "A5-PROFIT-ADDITIVE",
+    "A5-PROFIT-EMPTY-PERIOD",
+    "A5-PROFIT-CROSS-MONTH"
+  ]
+}

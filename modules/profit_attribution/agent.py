@@ -98,12 +98,22 @@ class ProfitAttributionAgent(BaseAgent):
 
         # 两期都没有任何金额，说明这个库还没开始记账。此时"归因"没有对象，
         # 硬跑会得到一份全是 0 的报告，看起来像"本月利润持平"，那是误导。
-        if all(Decimal(attr["current"][f]) == 0 for f in ("gross", "cost", "expense")) and all(
-            Decimal(attr["baseline"][f]) == 0 for f in ("gross", "cost", "expense")
-        ):
+        cur_empty = all(Decimal(attr["current"][f]) == 0 for f in ("gross", "cost", "expense"))
+        base_empty = all(Decimal(attr["baseline"][f]) == 0 for f in ("gross", "cost", "expense"))
+        if cur_empty and base_empty:
             raise invalid_argument(
                 f"{base_period} 与 {cur_period} 均无销售与费用记录，无法归因",
                 periods=[base_period, cur_period],
+            )
+        # 只有当期是空的：常见于选了尚未开始的月份（默认期间算错、或调用方传了未来月）。
+        # 这时同样不能出报告——"净利从 3435 变为 0"会被读成经营崩塌，
+        # 实际只是那段期间还没有任何单据。宁可报错让人改期间，也不给一份看起来像结论的 0。
+        if cur_empty:
+            raise invalid_argument(
+                f"{cur_period} 没有任何销售与费用记录，无法归因",
+                current_period=cur_period,
+                baseline_period=base_period,
+                hint="若该期尚未开始或期间选错，请改选已经产生流水的月份；本系统不会把空期间当成利润归零",
             )
 
         channels = self._call(tools, "get_channel_contribution", current_period=cur_period, baseline_period=base_period) or {}
@@ -131,7 +141,11 @@ class ProfitAttributionAgent(BaseAgent):
         hypotheses_text = "、".join(f"「{item.statement}」" for item in hypotheses[:2]) or "（无）"
         # 费率那句话有三种情形，混在一个三元表达式里会写错优先级，单独算一遍。
         # 「0.5772 对 0.5772」这种同值对照看着像系统没算，其实是不变——要说出来。
-        if cost_rate.get("rate_baseline") is None:
+        # 当期无收入时 rate_current 是 None（不是 0）：写成「None 对 0.577」比不写更糟，
+        # 读者会以为系统算出了一个叫 None 的费率。这一分支与 _hypotheses.rate_pair 保持一致。
+        if cost_rate.get("rate_current") is None:
+            cost_rate_text = "当期无收入，商品成本率无法计算。"
+        elif cost_rate.get("rate_baseline") is None:
             cost_rate_text = "基期无费用记录，费率对比不成立。"
         elif str(cost_rate["rate_current"]) == str(cost_rate["rate_baseline"]):
             cost_rate_text = f"商品成本率 {cost_rate['rate_current']}，两期一致。"

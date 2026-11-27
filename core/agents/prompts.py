@@ -41,6 +41,10 @@ class PromptTemplate:
     changelog: list[dict[str, Any]] = field(default_factory=list)
     eval_cases: list[str] = field(default_factory=list)
     notes: str = ""
+    # 是否真的存在 vN.meta.json。不能拿 "changelog 非空" 代替：没有元数据时
+    # 下面会用正文一级标题兜出一条变更记录，那样 has_meta 恒真，治理页的
+    # "缺元数据" 清单永远是空的——一个永远报警不了的自检等于没有自检。
+    has_meta: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -53,12 +57,27 @@ class PromptTemplate:
             "changelog": list(self.changelog),
             "eval_cases": list(self.eval_cases),
             "notes": self.notes,
+            "has_meta": self.has_meta,
         }
 
 
-def _digest(text: str) -> str:
-    # 只算内容指纹：路径/文件名不参与，否则改个目录名就让全量运行记录"变了版本"
-    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:12]
+# 指纹算法版本。改算法必须同步改这个常量：旧指纹和新指纹不能用来判断
+# "内容有没有变"，它们算的本来就不是同一个东西。
+DIGEST_ALGO = "sha256-norm-v2"
+
+
+def digest_of(text: str) -> str:
+    """内容指纹。
+
+    **行尾归一化后再算**：Windows 工作区 checkout 出 CRLF、Linux 与 CI 上是 LF，
+    同一份提示词在两边算出的指纹不同。不归一化的话，审计会在每次跨环境部署时
+    报"内容变更"，而实际上一个字符都没动——这种误报比漏报更伤，
+    因为它会让第一个值班的人把审计关掉。
+
+    路径与文件名不参与：否则改个目录名就让所有历史运行记录"变了版本"。
+    """
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
 
 
 def _load_meta(md_path: Path) -> dict[str, Any]:
@@ -104,12 +123,13 @@ def _discover(agent: str) -> dict[str, PromptTemplate]:
             agent=agent,
             version=md.stem,
             text=text,
-            digest=_digest(text),
+            digest=digest_of(text),
             path=str(md.relative_to(MODULES_DIR.parent)).replace("\\", "/"),
             applicable_models=tuple(meta.get("applicable_models") or ()),
             changelog=changelog,
             eval_cases=list(meta.get("eval_cases") or []),
             notes=str(meta.get("notes") or ""),
+            has_meta=bool(meta),
         )
     return templates
 
@@ -146,6 +166,24 @@ def resolve(agent: str, version: str | None = None) -> PromptTemplate | None:
     return table[max(table, key=_sort_key)]
 
 
+def all_templates() -> list[PromptTemplate]:
+    """所有 Agent 的**全部版本**（含正文），按 agent、版本号升序。
+
+    与 `catalog()` 的区别：catalog 是给人看的清单（只有当前版、不含正文），
+    这里是给审计器用的——它必须看到每一个版本，否则"回退到 v1"这种动作
+    永远不会被登记，事后查不到 v1 是什么时候重新上线的。
+    """
+    out: list[PromptTemplate] = []
+    if not MODULES_DIR.is_dir():
+        return out
+    for module_dir in sorted(MODULES_DIR.iterdir()):
+        if not module_dir.is_dir() or module_dir.name.startswith("_"):
+            continue
+        table = _templates(module_dir.name)
+        out.extend(table[version] for version in sorted(table, key=_sort_key))
+    return out
+
+
 def catalog() -> list[dict[str, Any]]:
     """所有 Agent 的 prompt 版本清单，供治理页与文档核对。"""
     out: list[dict[str, Any]] = []
@@ -168,7 +206,7 @@ def catalog() -> list[dict[str, Any]]:
                 "applicable_models": list(table[current_version].applicable_models),
                 "eval_cases": list(table[current_version].eval_cases),
                 "changelog": table[current_version].changelog,
-                "has_meta": bool(table[current_version].applicable_models or table[current_version].changelog),
+                "has_meta": table[current_version].has_meta,
             }
         )
     return out

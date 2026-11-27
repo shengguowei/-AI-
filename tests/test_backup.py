@@ -18,7 +18,16 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import backup as backup_script  # noqa: E402
 
+# SQLite 的热备份测试用 backup API + WAL checkpoint，对 PG 不成立：
+# PG 走 pg_dump -Fc，那是另一套流程，单独在 test_pg_backup.py 里验。
+# 只跳过 SQLite 专属用例，不让整个文件在 PG job 里消失。
+sqlite_only = pytest.mark.skipif(
+    not str(backup_script.get_settings().database_url).startswith("sqlite"),
+    reason="SQLite 热备份专属",
+)
 
+
+@sqlite_only
 def test_backup_is_readable_and_manifest_is_honest(tmp_path):
     out = tmp_path / "backups"
     target = backup_script.backup(out, keep=7)
@@ -35,6 +44,7 @@ def test_backup_is_readable_and_manifest_is_honest(tmp_path):
     assert manifest["snapshot_version"]
 
 
+@sqlite_only
 def test_backup_does_not_touch_other_files(tmp_path):
     """清理旧备份时只删自己产出的文件，别人放进来的东西不能碰。"""
     out = tmp_path / "backups"
@@ -49,6 +59,7 @@ def test_backup_does_not_touch_other_files(tmp_path):
     assert len(list(out.glob("wh-[0-9]*-[0-9]*.db"))) == 1
 
 
+@sqlite_only
 def test_corrupted_backup_is_rejected(tmp_path):
     """坏文件必须被拒，不能拿它去覆盖线上库。"""
     bad = tmp_path / "wh-20260101-000000.db"
@@ -61,6 +72,7 @@ def test_corrupted_backup_is_rejected(tmp_path):
         backup_script.restore(bad, tmp_path / "backups")
 
 
+@sqlite_only
 def test_restore_refuses_without_confirmation(tmp_path, monkeypatch):
     """--yes 是硬门槛：恢复会覆盖线上库，不能靠人记得。"""
     monkeypatch.setattr(sys, "argv", ["backup.py", "--restore", str(tmp_path / "x.db")])
@@ -69,6 +81,7 @@ def test_restore_refuses_without_confirmation(tmp_path, monkeypatch):
     assert "--yes" in str(exc.value)
 
 
+@sqlite_only
 def test_sqlite_backup_reads_through_wal(tmp_path):
     """WAL 里已提交但未落盘的数据必须出现在备份里，否则备份等于丢最近几分钟。"""
     source = tmp_path / "wal.db"

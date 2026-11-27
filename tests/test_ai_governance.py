@@ -36,21 +36,63 @@ def test_prompt_catalog_lists_versions_and_digest(client, reset):
     for name in ("inventory_risk", "discrepancy", "aging_disposition", "returns_grading"):
         assert name in agents, data["items"]
         item = agents[name]
-        assert item["current"] == "v1"
+        assert item["current"] == "v2"
         assert len(item["digest"]) == 12
         assert item["changelog"], "没有变更记录等于不可治理"
+
+
+def test_has_meta_reflects_real_meta_file(tmp_path, monkeypatch):
+    """没有 vN.meta.json 时必须报 has_meta=False。
+
+    这条以前是坏的：无元数据时 changelog 会用正文一级标题兜一条，
+    于是 `has_meta = bool(models or changelog)` 恒真、`missing_meta` 永远为空。
+    一个永远报不出来的自检，比没有自检更糟——它会让人以为治理已经齐了。
+    """
+    from core.agents import prompts as prompt_mod
+
+    agent_dir = tmp_path / "demo_agent" / "prompts"
+    agent_dir.mkdir(parents=True)
+    (agent_dir / "v1.md").write_text("# 演示提示词 v1\n\n只做演示。\n", encoding="utf-8")
+
+    monkeypatch.setattr(prompt_mod, "MODULES_DIR", tmp_path)
+    prompt_mod.invalidate_cache()
+    try:
+        items = prompt_mod.catalog()
+        assert [item["agent"] for item in items] == ["demo_agent"]
+        assert items[0]["has_meta"] is False
+        # 没元数据也要有变更记录（用标题兜底），否则 catalog 里会出现空白的版本
+        assert items[0]["changelog"]
+
+        (agent_dir / "v1.meta.json").write_text(
+            '{"changelog": [{"version": "v1", "date": "2026-11-26", "note": "补元数据"}]}',
+            encoding="utf-8",
+        )
+        prompt_mod.invalidate_cache()
+        assert prompt_mod.catalog()[0]["has_meta"] is True
+    finally:
+        # 缓存是模块级的，不清会把 tmp 目录的模板留给后面的用例
+        prompt_mod.invalidate_cache()
+
+
+def test_every_agent_has_prompt_meta(client, reset):
+    """新增 Agent 时必须同时交 vN.meta.json，否则治理页会点名，这条用例直接红。"""
+    reset()
+    data = _get(client, "/ai/prompts")
+    assert data["summary"]["agents"] == 6
+    assert data["summary"]["with_meta"] == data["summary"]["agents"]
+    assert data["summary"]["missing_meta"] == []
 
 
 def test_run_records_real_prompt_version_not_hardcoded(client, reset, run_agent):
     """运行记录里的 prompt 版本必须来自真实模板，不能是写死的 v1。"""
     reset()
     data = run_agent("inventory_risk", {"sku": "SKU-A", "warehouse_code": "WH-A"}, horizon_days=60)
-    assert data["meta"]["provenance"]["prompt_version"] == "v1"
+    assert data["meta"]["provenance"]["prompt_version"] == "v2"
     assert data["meta"]["provenance"]["prompt_digest"]
 
     runs = _get(client, "/runs?limit=5")
     row = next(item for item in runs if item["run_id"] == data["meta"]["run_id"])
-    assert row["prompt_version"] == "v1"
+    assert row["prompt_version"] == "v2"
     assert row["prompt_digest"] == data["meta"]["provenance"]["prompt_digest"]
 
 
@@ -61,7 +103,7 @@ def test_action_log_prompt_version_is_not_placeholder(client, reset, run_agent):
     logs = _get(client, "/audit/action-logs?limit=50")
     items = [item for item in logs if item.get("run_id") == data["meta"]["run_id"]]
     assert items, logs
-    assert items[0]["prompt_version"] == "v1"
+    assert items[0]["prompt_version"] == "v2"
 
 
 # ---------------------------------------------------------------------------

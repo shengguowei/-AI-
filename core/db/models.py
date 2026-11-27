@@ -31,6 +31,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     event,
+    false,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -416,11 +418,17 @@ class InboundOrderLine(Base):
     # 入库质检卡点状态机（见 core/qc/gates.py）。
     # 之所以挂在「入库行」而不是「批次」：发货前那四关发生时批次还不存在
     # （货还在工厂），挂批次等于要求先有结果再有过程。
-    qc_state: Mapped[str] = mapped_column(String(24), default="pre_ship_qc")
+    #
+    # server_default 不是冗余：这两列是迁移补上去的，老库的列天然可空，
+    # 而 create_all 建出的新库是 NOT NULL。没有库级默认值时，回滚到旧版本后
+    # 旧代码的 INSERT 不带这两列，新库直接 IntegrityError——同一个版本，回滚在
+    # 老库上能过、在新库上炸。默认值必须与 Python 侧一致，否则回滚写进来的
+    # 行会和正常写入的行语义不同。见 scripts/migrate_drill.py --rollback。
+    qc_state: Mapped[str] = mapped_column(String(24), default="pre_ship_qc", server_default="pre_ship_qc")
     # 第几轮质检。拒收转运返工后货件要重建，之前那一轮的检查结论不能继续算数
     # （标签/包装可能已经换了），所以整轮作废、从第 1 关重新来。
     # 用轮次而不是删旧记录：删了就查不出"上一轮到底哪一关没过"。
-    qc_cycle: Mapped[int] = mapped_column(Integer, default=1)
+    qc_cycle: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
@@ -592,7 +600,9 @@ class Approval(Base):
     approval_no: Mapped[str] = mapped_column(String(48), unique=True)
     biz_type: Mapped[str] = mapped_column(String(32))
     biz_id: Mapped[str] = mapped_column(String(32))
-    status: Mapped[str] = mapped_column(String(16), default="pending")
+    # 32 而不是 16：`partially_approved`（部分通过）是 18 字符，三级审批走到第二级时
+    # 必然出现。SQLite 不校验长度，PG 会直接拒——这条只有真跑 PG 才会发现。
+    status: Mapped[str] = mapped_column(String(32), default="pending")
     requested_by: Mapped[str] = mapped_column(String(64))
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[str | None] = mapped_column(String(64))
@@ -666,7 +676,8 @@ class ActionRequest(Base):
     agent: Mapped[str | None] = mapped_column(String(32))
     run_id: Mapped[str | None] = mapped_column(String(32))
     payload: Mapped[Any] = mapped_column(JSONType, default=dict)
-    status: Mapped[str] = mapped_column(String(16), default="draft")
+    # 同 approval.status：`partially_approved`(18) 会写进这里
+    status: Mapped[str] = mapped_column(String(32), default="draft")
     risk_level: Mapped[str] = mapped_column(String(8), default="medium")
     requires_approval: Mapped[bool] = mapped_column(Boolean, default=True)
     approval_id: Mapped[str | None] = mapped_column(String(32))
@@ -721,12 +732,14 @@ class AgentRun(Base):
     # 幂等键：同一把 key 重复提交不该再花一次模型钱
     idempotency_key: Mapped[str | None] = mapped_column(String(96))
     # 第几次尝试。重试不是"再点一次"，而是同一件事的第 N 次，必须能串起来看
-    attempt_no: Mapped[int] = mapped_column(Integer, default=1)
-    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    # 三列的 server_default 见 inbound_order_line.qc_state 的说明：为了让新库
+    # 也能承受代码回滚（旧代码不会写这三列）。
+    attempt_no: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, server_default=text("3"))
     # 超时预算（毫秒）。同步执行中断不了，但超没超必须留痕，否则 SLA 违约是隐形的
     timeout_ms: Mapped[int | None] = mapped_column(Integer)
     # 取消是"请求"，不是"立即生效"：同步跑的任务只能在本轮结束后停手
-    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # 重试链：指向被重试的那次 run，用来回答"这次是第几次、上次为什么失败"
     retry_of: Mapped[str | None] = mapped_column(String(32))
     # —— 模型路由留痕（阶段 6）——
@@ -915,7 +928,10 @@ class ActionLog(Base):
     tokens_in: Mapped[int] = mapped_column(Integer, default=0)
     tokens_out: Mapped[int] = mapped_column(Integer, default=0)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=0)
-    decision: Mapped[str] = mapped_column(String(16))
+    # 32 而不是 16：`purchase_submitted`(18) / `service_ticket_transitioned`(26) 都超过 16。
+    # SQLite 不校验长度所以一直没暴露，PG 在第一次提交采购单时就报 StringDataRightTruncation——
+    # 枚举列的长度要按最长取值算，不能按"看起来够用"算。
+    decision: Mapped[str] = mapped_column(String(32))
     decision_by: Mapped[str | None] = mapped_column(String(64))
     decision_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     receipt: Mapped[Any | None] = mapped_column(JSONType)
@@ -1071,8 +1087,7 @@ for _model in _APPEND_ONLY:
     event.listen(_model, "before_delete", _forbid_delete)
 
 
-VIEW_INVENTORY_POSITION = """
-CREATE VIEW IF NOT EXISTS v_inventory_position AS
+VIEW_INVENTORY_POSITION_BODY = """
 SELECT s.snapshot_version,
        l.sku,
        l.warehouse_code,
@@ -1089,6 +1104,12 @@ JOIN inventory_snapshot s ON s.id = l.snapshot_id
 WHERE s.snapshot_version = (SELECT snapshot_version FROM inventory_snapshot ORDER BY as_of DESC, created_at DESC LIMIT 1)
 GROUP BY s.snapshot_version, l.sku, l.warehouse_code
 """
+
+# 视图 DDL 不能共用一份字符串：SQLite 认 `CREATE VIEW IF NOT EXISTS`，
+# PostgreSQL 不认（它只有 `CREATE OR REPLACE VIEW`）。写死任何一种，
+# 换库时都会在启动第一步就报语法错——这正是"切 PG 只改 DATABASE_URL"
+# 这句话最容易翻车的地方。
+VIEW_INVENTORY_POSITION = "CREATE VIEW IF NOT EXISTS v_inventory_position AS" + VIEW_INVENTORY_POSITION_BODY
 
 
 # ======================================================================
@@ -1172,6 +1193,10 @@ class AlertEvent(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     dedup_key: Mapped[str | None] = mapped_column(String(64), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # 已经推送到外部通道的时间。NULL = 还没推出去。
+    # 用"记录已推送"而不是"推送时删除"，是为了保留"这条告警到底有没有通知到人"的凭据：
+    # 出了事要能回答"当时发了吗、几点发的"，而不是只有一个空空的告警列表。
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class OutputRevision(Base):
@@ -1333,7 +1358,10 @@ class LoginAudit(Base):
 
     __tablename__ = "login_audit"
     __table_args__ = (Index("ix_login_audit_at", "at"), Index("ix_login_audit_username", "username"))
-    id: Mapped[str] = _id()
+    # 48 而不是 32：id 由 `la-<14位时间>-<用户名前12>-<5位序号>` 拼成，最长 36 字符。
+    # SQLite 不校验 VARCHAR 长度，PG 会直接报 StringDataRightTruncation——
+    # 这类"只在生产库炸"的字段长度问题，只有真的跑过 PG 才会暴露。
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
     username: Mapped[str] = mapped_column(String(64))
     user_id: Mapped[str | None] = mapped_column(String(32))
     dept_code: Mapped[str | None] = mapped_column(String(16))
@@ -1826,9 +1854,9 @@ class Listing(Base):
     # ② description_status：五点描述与 A+ 由不同人维护，改动频率也不同，分开记才知道该催谁。
     # ③ sync_status / synced_at：平台侧库存与本地库存靠"同步"这个动作拉平，
     #    没有同步时间戳就无法回答"这个数是什么时候的"，而这正是补货建议失真的第一原因。
-    a_plus_status: Mapped[str] = mapped_column(String(16), default="none")  # none/draft/live/rejected
-    description_status: Mapped[str] = mapped_column(String(16), default="none")  # none/draft/live
-    sync_status: Mapped[str] = mapped_column(String(16), default="idle")  # idle/syncing/stale/failed
+    a_plus_status: Mapped[str] = mapped_column(String(16), default="none", server_default="none")  # none/draft/live/rejected
+    description_status: Mapped[str] = mapped_column(String(16), default="none", server_default="none")  # none/draft/live
+    sync_status: Mapped[str] = mapped_column(String(16), default="idle", server_default="idle")  # idle/syncing/stale/failed
     synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -2471,7 +2499,7 @@ class AppFile(Base):
     # 病毒扫描结果：passed / infected / skipped / error。
     # 库里必须留这一列，而不是"扫过就算"——用户有权知道某个附件到底扫没扫过
     # （没配 ClamAV 时是 skipped，不能显示成"已检查"）。
-    scan_status: Mapped[str] = mapped_column(String(16), default="skipped")
+    scan_status: Mapped[str] = mapped_column(String(16), default="skipped", server_default="skipped")
     scan_detail: Mapped[str | None] = mapped_column(String(200))
     # 物理清理时间。非空表示"行还在、字节已销毁"，此时下载返回 410。
     purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -2541,4 +2569,82 @@ class AiRelease(Base):
     status: Mapped[str] = mapped_column(String(16), default="approved")
     reason: Mapped[str | None] = mapped_column(Text)
     requested_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PromptSnapshot(Base):
+    """提示词内容级登记：某个 (Agent, 版本号, 内容指纹) 曾在什么时候生效过。
+
+    **为什么不能只靠 git。** 提示词改动走的是编辑器和提交，不经过任何 API，
+    所以"改了什么"能靠 digest 比对发现，但"谁在什么时候改的"必须另找来源。
+    而镜像里没有 `.git`（Dockerfile 只 COPY 源码），生产上 git 归属根本不可用——
+    只靠 git 的审计在开发机上是完整的、上线后是空的。
+
+    **为什么存全文而不只存指纹。** 审计必须能回答"原来写的是什么、改成了什么"。
+    只存指纹只能证明"不一样"，证明不了"差在哪"；更关键的是，旧版正文没了，
+    就没法把旧提示词重跑一遍去对比结论——而那正是排查"同一份数据为什么这次结论变了"
+    的唯一手段。
+
+    **为什么时间用墙上时间而不是业务时钟。** 本系统有业务时钟，可以时间旅行到
+    上个月演示。审计时间如果跟着业务时钟走，一次演示就能让"提示词是上周改的"
+    变成"提示词是一个月前改的"，审计价值直接归零。
+    """
+
+    __tablename__ = "prompt_snapshot"
+    __table_args__ = (
+        # 同一版本号可以被改多次（这正是要抓的事），所以唯一键必须带上 digest：
+        # 只用 (agent, version) 会在第一次发现"内容变了"时直接插不进去。
+        UniqueConstraint("agent", "version", "digest", name="uk_prompt_snapshot"),
+        Index("ix_prompt_snapshot_agent", "agent", "last_seen_at"),
+    )
+
+    id: Mapped[str] = _id()
+    agent: Mapped[str] = mapped_column(String(32))
+    version: Mapped[str] = mapped_column(String(16))
+    # 12 位：这是"内容有没有变"的标记，不是密码学用途
+    digest: Mapped[str] = mapped_column(String(16))
+    text: Mapped[str] = mapped_column(Text)
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    path: Mapped[str] = mapped_column(String(255))
+    # git / env / unknown。**必须记来源**：`unknown` 容易被读成"没人改"，
+    # 有这一列才能区分"确实查不到"和"还没查"。
+    origin: Mapped[str] = mapped_column(String(16), default="unknown")
+    origin_actor: Mapped[str | None] = mapped_column(String(64))
+    # 首次被看到（登记）与最近一次被看到（每次扫描刷新）。
+    # 后者用来回答"这一版还在不在线"，而不是"曾经存在过"。
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # 指纹算法版本。没有它，算法一旦升级（比如加行尾归一化），旧行会被
+    # 新算法算出不同的指纹，于是"一次正常升级"会被记成几十条"提示词被偷改"。
+    # 有了这一列，算法不同就当"未登记过"重新记一条，而不是编造一次内容变更。
+    algo: Mapped[str] = mapped_column(String(16), default="", server_default="")
+
+
+class DataScope(Base):
+    """数据范围：账号可见的仓库（店铺）白名单。
+
+    为什么不直接给 app_user 加一列 String：范围是多值、会变、要审计，
+    塞进用户表就变成"改一个字段"而不是"一次授权"，也没法追溯是谁改的。
+
+    **无记录 = 不限制**。这不是偷懒，是迁移路径：
+    现存账号没有被配过范围，硬收紧会让所有人第二天看不到数据；
+    只有显式写过白名单的账号才进入隔离状态。
+
+    显式空集用哨兵 `warehouse_code="__DENY_ALL__"` 落库：无行表示"没配过"，
+    哨兵行表示"配过，但什么都不给看"。两者在 API 上必须表现出不同语义。
+    """
+
+    __tablename__ = "data_scope"
+    __table_args__ = (
+        UniqueConstraint("subject_type", "subject_id", "warehouse_code", name="uk_data_scope"),
+        Index("ix_data_scope_subject", "subject_type", "subject_id"),
+    )
+
+    id: Mapped[str] = _id()
+    # user / role。用户级优先于角色级：调岗时改角色一次生效，
+    # 临时授权某个人看另一个仓时只加一行，不必新建角色。
+    subject_type: Mapped[str] = mapped_column(String(16))
+    subject_id: Mapped[str] = mapped_column(String(64))
+    warehouse_code: Mapped[str] = mapped_column(String(16))
+    created_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

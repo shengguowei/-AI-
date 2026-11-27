@@ -1,0 +1,12 @@
+# 已合并到根目录的 docker-compose.yml。
+#
+# 原来这里是"中台单独一套编排"，与主系统那份各管各的，后果是：启动顺序没人管、
+# 网络要手工对齐、备份只备了其中一半（中台流水同样是账）。
+# 现在根目录那套同时包含 api / hub / redis / notifier，一条 `docker compose up -d`。
+#
+# Redis 的三条红线（noeviction / appendonly / save ""）连同理由一起搬到了根文件里，
+# 不要在这里重新定义一份——两份配置迟早会分叉，而分叉的那天就是配额静默重置的那天。
+#
+# 保留本文件只是为了不让仍指向旧路径的脚本直接报"文件不存在"。
+include:
+  - ../docker-compose.yml

@@ -22,9 +22,12 @@ WORKDIR /app
 # 先装依赖再拷源码：改代码不会让依赖层失效
 COPY pyproject.toml README.md ./
 COPY core/__init__.py core/__init__.py
+# redis：中台（apps/hub）的配额状态存储；psycopg：切 PostgreSQL 时用。
+# 两个都装在同一个镜像里，是因为 hub 与 api 共用这个镜像（见 docker-compose.yml）——
+# 分成两个镜像会让"版本对不上"变成一个新的故障源。
 RUN pip install --no-cache-dir "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.30" \
     "sqlalchemy>=2.0.30,<2.1" "pydantic>=2.7,<3.0" "httpx>=0.27" "pyyaml>=6.0" \
-    "python-multipart>=0.0.9"
+    "python-multipart>=0.0.9" "redis>=5.0" "psycopg[binary]>=3.1"
 
 COPY . .
 COPY --from=web /web/dist ./apps/web/dist

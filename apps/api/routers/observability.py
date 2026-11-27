@@ -276,13 +276,17 @@ def health_ready(ctx: Ctx) -> dict:
     except Exception as exc:  # noqa: BLE001
         add("database", False, f"{type(exc).__name__}: {exc}")
 
-    try:
+    # 先看方言再决定查不查，而不是"查了再吞异常"：PostgreSQL 上一条失败的语句
+    # 会把整个事务置为 aborted，后面每一条查询都会报 InFailedSqlTransaction——
+    # 表面上只是"表数检查跳过"，实际把整个 ready 探针打成了 500。
+    dialect = ctx.session.get_bind().dialect.name
+    if dialect == "sqlite":
         tables = ctx.session.execute(
             text("SELECT count(*) FROM sqlite_master WHERE type='table'")
         ).scalar_one()
         add("schema", int(tables) >= 30, f"{tables} 张表")
-    except Exception:  # noqa: BLE001
-        add("schema", True, "非 SQLite，跳过表数检查")
+    else:
+        add("schema", True, f"{dialect}：表数检查仅对 SQLite 生效", critical=False)
 
     add("llm", ctx.settings.llm_enabled, f"mode={ctx.settings.llm_mode}", critical=False)
 
@@ -383,3 +387,48 @@ def observability_stats(ctx: Ctx) -> dict:
             "retention_days": ctx.settings.span_retention_days,
         },
     )
+
+
+# ----------------------------------------------------------------------
+# LLM 出口热路由：中台 ↔ 直连
+# ----------------------------------------------------------------------
+class RouteModeRequest(BaseModel):
+    mode: str = Field(pattern="^(auto|hub|direct)$")
+    reason: str = Field(default="", max_length=200)
+
+
+@router.get("/observability/llm-route")
+def get_llm_route(ctx: Ctx) -> dict:
+    """当前出口、是否配置了降级路径、探测阈值。
+
+    单独做一个端点而不是塞进 /summary：故障时要能一条命令看清"现在到底走哪"，
+    而不是在一大坨指标里找。
+    """
+    ctx.require("read")
+    from core.agents.route import get_route
+
+    return respond(ctx, get_route(ctx.settings).snapshot())
+
+
+@router.put("/observability/llm-route")
+def set_llm_route(ctx: Ctx, body: RouteModeRequest) -> dict:
+    """人工切出口。切到直连是故障处置动作，必须留操作人与原因。"""
+    ctx.require("ack_alert")
+    from core.agents.route import get_route
+
+    try:
+        snapshot = get_route(ctx.settings).set_mode(body.mode, actor=ctx.actor, reason=body.reason)
+    except ValueError as exc:
+        from core.errors import ApiError
+
+        raise ApiError(400, "WH-400-INVALID_ARGUMENT", str(exc), {"field": "mode"}) from exc
+
+    # 切换是运维动作，必须进审计流水：事后要能回答"是谁在几点把流量切走的"
+    from apps.api.audit import record
+
+    record(
+        ctx,
+        "llm_route_switched",
+        {"mode": body.mode, "reason": body.reason or "未说明", "active": snapshot["active"]},
+    )
+    return respond(ctx, snapshot)

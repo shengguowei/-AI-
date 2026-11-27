@@ -361,23 +361,51 @@ def resolve_plan(
     return plan
 
 
-def build_client(settings: Settings, plan: RoutingPlan, mode: str = "auto") -> Any:
+def build_client(
+    settings: Settings,
+    plan: RoutingPlan,
+    mode: str = "auto",
+    extra_headers: dict[str, str] | None = None,
+) -> Any:
     """按路由计划组装 LLM 客户端。
 
     返回单模型 / 模型链 / NullLLM 三种之一。调用方不需要知道自己拿到的是哪种——
     这正是路由层的意义：换供应商与换模型不该改 Agent 代码。
     """
     from core.agents.llm import HttpLLM, ModelChainLLM, NullLLM
+    from core.agents.route import get_route
 
     if mode == "off" or plan.degraded_by or not plan.selected:
         return NullLLM()
     ordered = list(plan.survivors) or ([plan.selected] if plan.selected else [])
+    headers = dict(settings.llm_extra_headers)
+    headers.update(extra_headers or {})
+    # 出口地址在运行时决定（中台 / 直连），模型选择仍由上面的 plan 决定。
+    # 两者分开：出口故障时不该顺带改掉"用哪个模型"。
+    route = get_route(settings)
+    route_base, route_key = route.resolve()
+    on_direct = route.is_direct()
+    if on_direct:
+        # 直连供应商时不带 X-Hub-*：这些头是给中台认应用与 trace 的，
+        # 发给供应商既无意义，也可能因为陌生头被网关拒掉。
+        headers = {key: value for key, value in headers.items() if not key.lower().startswith("x-hub")}
     clients: list[Any] = []
     for item in ordered:
         model, base_url = _split_model(item)
         if not model:
             continue
-        clients.append(HttpLLM(base_url or settings.llm_base_url, model, settings.llm_api_key, settings.llm_timeout_ms))
+        clients.append(
+            HttpLLM(
+                base_url or route_base,
+                model,
+                settings.llm_api_key if base_url else route_key,
+                settings.llm_timeout_ms,
+                extra_headers=headers,
+                # 只有走统一入口（配置的出口地址）时提示才成立；
+                # 模型自带 base_url 或已切到直连时，按域名识别更准。
+                provider_hint=None if (base_url or on_direct) else settings.llm_provider_hint,
+            )
+        )
     if not clients:
         return NullLLM()
     if len(clients) == 1:

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   App as AntApp,
@@ -8,6 +8,7 @@ import {
   Dropdown,
   Layout,
   Menu,
+  Skeleton,
   Space,
   Spin,
   Tag,
@@ -70,66 +71,83 @@ import ForcePassword from "./components/ForcePassword";
 import GlobalSearch from "./components/GlobalSearch";
 import OnboardingTour, { markTourDone, resetTour, tourDone } from "./components/OnboardingTour";
 import PageHelp from "./components/PageHelp";
+import { AppearanceButton } from "./components/AppearanceDrawer";
 import TodoCenter from "./components/TodoCenter";
 import Login from "./pages/Login";
-import P0Company from "./pages/P0Company";
-import DeptWorkbench from "./pages/DeptWorkbench";
-import P1Workbench from "./pages/P1Workbench";
-import P2Replenishment from "./pages/P2Replenishment";
-import P3Discrepancy from "./pages/P3Discrepancy";
-import P4Aging from "./pages/P4Aging";
-import P5Returns from "./pages/P5Returns";
-import P6Audit from "./pages/P6Audit";
-import P7Mock from "./pages/P7Mock";
-import P8Observability from "./pages/P8Observability";
-import P21AiGovernance from "./pages/P21AiGovernance";
-import P9Users from "./pages/P9Users";
-import P10Roles from "./pages/P10Roles";
-import P11Profile from "./pages/P11Profile";
-import P12Purchasing from "./pages/P12Purchasing";
-import P13Operations from "./pages/P13Operations";
-import P14Service from "./pages/P14Service";
-import P15Finance from "./pages/P15Finance";
-import P16Logistics from "./pages/P16Logistics";
-import P17InboundQc from "./pages/P17InboundQc";
-import P18Help from "./pages/P18Help";
-import P19Sourcing from "./pages/P19Sourcing";
-import P20Orders from "./pages/P20Orders";
-import P22Fba from "./pages/P22Fba";
-import P23Review from "./pages/P23Review";
-import P24Catalog from "./pages/P24Catalog";
-import P25Price from "./pages/P25Price";
-import P26Orders from "./pages/P26Orders";
-import P27Shipment from "./pages/P27Shipment";
-import P28Stockout from "./pages/P28Stockout";
-import P29Nfe from "./pages/P29Nfe";
-import P30OpsCenter from "./pages/P30OpsCenter";
-import P37Files from "./pages/P37Files";
-import P38DataImport from "./pages/P38DataImport";
-import P39Integrations from "./pages/P39Integrations";
-import P40AiClosure from "./pages/P40AiClosure";
-import P41StockOps from "./pages/P41StockOps";
-import F0Overview from "./pages/finance/F0Overview";
-import F1PayPool from "./pages/finance/F1PayPool";
-import F2Payments from "./pages/finance/F2Payments";
-import F3Receipts from "./pages/finance/F3Receipts";
-import F4Ledger from "./pages/finance/F4Ledger";
-import F5Settlement from "./pages/finance/F5Settlement";
-import F6PeriodClose from "./pages/finance/F6PeriodClose";
-import F7Invoices from "./pages/finance/F7Invoices";
-import F8Profit from "./pages/finance/F8Profit";
-import F9Performance from "./pages/finance/F9Performance";
-import F10Expenses from "./pages/finance/F10Expenses";
-import F11Receivable from "./pages/finance/F11Receivable";
-import F12Shipment from "./pages/finance/F12Shipment";
-import F13ChannelOrders from "./pages/finance/F13ChannelOrders";
-import F14Tax from "./pages/finance/F14Tax";
-import F15Fx from "./pages/finance/F15Fx";
-import F16Chain from "./pages/finance/F16Chain";
-import F17Fix from "./pages/finance/F17Fix";
+const P0Company = lazy(() => import("./pages/P0Company"));
+const DeptWorkbench = lazy(() => import("./pages/DeptWorkbench"));
+const P1Workbench = lazy(() => import("./pages/P1Workbench"));
+const P2Replenishment = lazy(() => import("./pages/P2Replenishment"));
+const P3Discrepancy = lazy(() => import("./pages/P3Discrepancy"));
+const P4Aging = lazy(() => import("./pages/P4Aging"));
+const P5Returns = lazy(() => import("./pages/P5Returns"));
+const P6Audit = lazy(() => import("./pages/P6Audit"));
+const P7Mock = lazy(() => import("./pages/P7Mock"));
+const P8Observability = lazy(() => import("./pages/P8Observability"));
+const P21AiGovernance = lazy(() => import("./pages/P21AiGovernance"));
+const P9Users = lazy(() => import("./pages/P9Users"));
+const P10Roles = lazy(() => import("./pages/P10Roles"));
+const P11Profile = lazy(() => import("./pages/P11Profile"));
+const P12Purchasing = lazy(() => import("./pages/P12Purchasing"));
+const P13Operations = lazy(() => import("./pages/P13Operations"));
+const P14Service = lazy(() => import("./pages/P14Service"));
+const P15Finance = lazy(() => import("./pages/P15Finance"));
+const P16Logistics = lazy(() => import("./pages/P16Logistics"));
+const P17InboundQc = lazy(() => import("./pages/P17InboundQc"));
+const P18Help = lazy(() => import("./pages/P18Help"));
+const P19Sourcing = lazy(() => import("./pages/P19Sourcing"));
+const P20Orders = lazy(() => import("./pages/P20Orders"));
+const P22Fba = lazy(() => import("./pages/P22Fba"));
+const P23Review = lazy(() => import("./pages/P23Review"));
+const P24Catalog = lazy(() => import("./pages/P24Catalog"));
+const P25Price = lazy(() => import("./pages/P25Price"));
+const P26Orders = lazy(() => import("./pages/P26Orders"));
+const P27Shipment = lazy(() => import("./pages/P27Shipment"));
+const P28Stockout = lazy(() => import("./pages/P28Stockout"));
+const P29Nfe = lazy(() => import("./pages/P29Nfe"));
+const P30OpsCenter = lazy(() => import("./pages/P30OpsCenter"));
+const P37Files = lazy(() => import("./pages/P37Files"));
+const P38DataImport = lazy(() => import("./pages/P38DataImport"));
+const P39Integrations = lazy(() => import("./pages/P39Integrations"));
+const P40AiClosure = lazy(() => import("./pages/P40AiClosure"));
+const P41StockOps = lazy(() => import("./pages/P41StockOps"));
+const P42AiMonitor = lazy(() => import("./pages/P42AiMonitor"));
+const F0Overview = lazy(() => import("./pages/finance/F0Overview"));
+const F1PayPool = lazy(() => import("./pages/finance/F1PayPool"));
+const F2Payments = lazy(() => import("./pages/finance/F2Payments"));
+const F3Receipts = lazy(() => import("./pages/finance/F3Receipts"));
+const F4Ledger = lazy(() => import("./pages/finance/F4Ledger"));
+const F5Settlement = lazy(() => import("./pages/finance/F5Settlement"));
+const F6PeriodClose = lazy(() => import("./pages/finance/F6PeriodClose"));
+const F7Invoices = lazy(() => import("./pages/finance/F7Invoices"));
+const F8Profit = lazy(() => import("./pages/finance/F8Profit"));
+const F9Performance = lazy(() => import("./pages/finance/F9Performance"));
+const F10Expenses = lazy(() => import("./pages/finance/F10Expenses"));
+const F11Receivable = lazy(() => import("./pages/finance/F11Receivable"));
+const F12Shipment = lazy(() => import("./pages/finance/F12Shipment"));
+const F13ChannelOrders = lazy(() => import("./pages/finance/F13ChannelOrders"));
+const F14Tax = lazy(() => import("./pages/finance/F14Tax"));
+const F15Fx = lazy(() => import("./pages/finance/F15Fx"));
+const F16Chain = lazy(() => import("./pages/finance/F16Chain"));
+const F17Fix = lazy(() => import("./pages/finance/F17Fix"));
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
+
+/**
+ * 页面懒加载占位。
+ *
+ * 用骨架而不是 Spin：切页时 Spin 是个小圆环浮在空白里，内容一到位整页高度
+ * 突然撑开，看起来像"闪了一下"。骨架先把大致高度占住，眼睛就不会被拽动。
+ */
+function PageSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="页面加载中" style={{ paddingTop: 4 }}>
+      <Skeleton active title={{ width: 220 }} paragraph={{ rows: 1, width: ["55%"] }} />
+      <Skeleton active title={false} paragraph={{ rows: 7 }} style={{ marginTop: 24 }} />
+    </div>
+  );
+}
 
 type PageKey =
   | "home"
@@ -175,6 +193,7 @@ type PageKey =
   | "p39"
   | "p40"
   | "p41"
+  | "p42"
   | "f0"
   | "f1"
   | "f2"
@@ -904,6 +923,18 @@ const PAGES: PageDef[] = [
     render: () => <P21AiGovernance />,
   },
   {
+    // 紧挨 AI 治理：前者回答"这套 AI 判得准不准"，这里回答"它在怎么跑、花在哪"。
+    // 两者共用 ai:govern —— 看得到治理报告的人才有必要看中台流水，
+    // 反过来单开一个权限点会让"能看成本却看不到评测"变成常态。
+    key: "p42",
+    module: "组织与系统",
+    label: "中台监测",
+    icon: <LineChartOutlined />,
+    permission: "ai:govern",
+    desc: "按模型看调用 / 成本 / 延迟 / 配额，可添加模型",
+    render: () => <P42AiMonitor />,
+  },
+  {
     key: "p37",
     module: "组织与系统",
     group: "数据与集成",
@@ -1287,6 +1318,7 @@ function AppShell() {
             <kbd className="topbar-kbd">Ctrl K</kbd>
           </Button>
           <TodoCenter onNavigate={setPage} />
+          <AppearanceButton />
           <Dropdown
             placement="bottomRight"
             menu={{
@@ -1459,7 +1491,12 @@ function AppShell() {
           </div>
           <Content className="content">
             <ErrorBoundary key={`${page}-${reloadNonce}`} scope={current?.label || "页面"}>
-              {current ? current.render(setPage, route.dept, current.tab) : <Alert type="warning" message="当前账号没有可访问的页面" />}
+              {/* 页面按需加载：62 个页面全打进一个包时首屏 2.6MB，其中绝大多数
+                  这个用户一次都不会打开。Suspense 的 fallback 用骨架而不是"加载中"
+                  文字——切页时布局高度不变，不会出现整页跳一下。 */}
+              <Suspense fallback={<PageSkeleton />}>
+                {current ? current.render(setPage, route.dept, current.tab) : <Alert type="warning" message="当前账号没有可访问的页面" />}
+              </Suspense>
             </ErrorBoundary>
           </Content>
         </Layout>

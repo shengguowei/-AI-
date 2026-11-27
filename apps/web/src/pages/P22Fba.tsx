@@ -804,7 +804,7 @@ export default function P22Fba() {
               );
               return (
                 <Tooltip title={`0-90 天 ${row.age.d0_90} · 91-180 ${row.age.d91_180} · 181-270 ${row.age.d181_270} · 271-365 ${row.age.d271_365} · 365+ ${row.age.d365_plus}`}>
-                  <div style={{ display: "flex", height: 8, borderRadius: 4, overflow: "hidden", background: "#f0f0f0" }}>
+                  <div style={{ display: "flex", height: 8, borderRadius: 4, overflow: "hidden", background: "var(--wb-border)" }}>
                     {segment(row.age.d0_90, "#52c41a")}
                     {segment(row.age.d91_180, "#95de64")}
                     {segment(row.age.d181_270, "#faad14")}

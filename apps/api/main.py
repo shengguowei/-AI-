@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlalchemy import func, select
 
 from apps.api.deps import finalize_request
@@ -28,6 +28,7 @@ from apps.api.routers import (
     aging,
     ai_feedback,
     ai_governance,
+    ai_monitor,
     approvals,
     assistant,
     audit,
@@ -217,11 +218,53 @@ def _record_migration() -> None:
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+def _scan_prompt_changes() -> None:
+    """启动时登记提示词变化，让"文件被改"变成一条可查的审计。
+
+    放在 lifespan 而不是 `create_app`：`create_app` 在测试里被反复调用，
+    每次扫都会往审计里灌 `prompt_registered`，把业务用例的断言冲掉。
+
+    失败不能让服务起不来——审计是旁路观察者，不是业务链路的一部分。
+    但必须留一条 ERROR：静默降级会让人以为"每次启动都扫过了"，
+    而实际上一次都没跑成。
+    """
+    settings = get_settings()
+    if not settings.prompt_scan_on_start:
+        return
+    try:
+        from core.agents.prompt_audit import scan as scan_prompts
+
+        with get_session() as session:
+            report = scan_prompts(session, actor="startup")
+            session.commit()
+    except Exception:  # noqa: BLE001
+        log.exception("启动时的提示词扫描失败：本次未登记、未审计")
+        return
+    if report["audited"]:
+        log.warning(
+            "提示词登记变更：首个版本 %s，新增版本 %s，内容变更 %s",
+            len(report["registered"]),
+            [f"{item['agent']}/{item['version']}" for item in report["added_version"]],
+            [f"{item['agent']}/{item['version']}" for item in report["changed"]],
+        )
+
+
+async def lifespan(app: FastAPI):
     bootstrap()
-    yield
-    dispose_engine()
-    log.info("服务已优雅关闭，数据库连接已释放")
+    _scan_prompt_changes()
+    # 出口探测只在 auto + 配了直连时才会真正起线程（见 LlmRoute.start_probe_loop）。
+    # 放在 lifespan 而不是 create_app：create_app 会在测试里被反复调用，
+    # 每次调用都起线程会让用例之间互相干扰。
+    route = getattr(app.state, "llm_route", None)
+    if route is not None:
+        route.start_probe_loop()
+    try:
+        yield
+    finally:
+        if route is not None:
+            route.stop_probe_loop()
+        dispose_engine()
+        log.info("服务已优雅关闭，数据库连接已释放")
 
 
 def create_app() -> FastAPI:
@@ -237,6 +280,9 @@ def create_app() -> FastAPI:
     write_limiter = RateLimiter(settings.write_rate_limit_per_minute)
     app.state.read_limiter = read_limiter
     app.state.write_limiter = write_limiter
+    from core.agents.route import get_route
+
+    app.state.llm_route = get_route(settings)
 
     @app.middleware("http")
     async def trace_middleware(request: Request, call_next):
@@ -408,6 +454,9 @@ def create_app() -> FastAPI:
         ops_center.router,
         ai_governance.router,
         ai_feedback.router,
+        # 中台监测：只读中台流水库 + 转发模型增删。挂在治理模块之后，
+        # 因为它解释的是"治理数据从哪来"，而不是另一块业务。
+        ai_monitor.router,
         # 附件：横跨所有业务域的横向能力（订单面单、发票、退货照片、工单截图），
         # 它不产生业务单据，所以放在最后。
         files.router,
@@ -449,6 +498,26 @@ def create_app() -> FastAPI:
                 },
             )
 
+    @app.get("/metrics", include_in_schema=False)
+    def prometheus_metrics(request: Request) -> Response:
+        """Prometheus 抓取端点。
+
+        放在 SPA 兜底之前注册，否则 `/metrics` 会被当成前端路由返回 index.html，
+        抓取端拿到 200 + HTML 后静默当成"没有指标"——比 404 更难发现。
+        """
+        if settings.metrics_token:
+            supplied = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+            supplied = supplied or request.query_params.get("token", "")
+            from core.obs import prometheus as _prom
+
+            if not _prom.authorized(settings.metrics_token, supplied):
+                raise ApiError(401, "WH-401-UNAUTHORIZED", "抓取指标需要令牌", {"header": "Authorization"})
+        with get_session() as session:
+            from core.obs import prometheus
+
+            body = prometheus.render(session)
+        return Response(content=body, media_type=prometheus.CONTENT_TYPE)
+
     static_dir: Path = settings.static_dir
     if static_dir.exists():
         from fastapi.staticfiles import StaticFiles
@@ -457,9 +526,16 @@ def create_app() -> FastAPI:
 
         root = static_dir.resolve()
 
+        # index.html 必须每次回源校验。它是唯一引用带哈希资源名的入口：
+        # 一旦被浏览器按启发式缓存住，重新构建后用户仍然加载旧的 JS 包，
+        # 表现就是"新加的功能在菜单里根本不存在"——这种"代码明明在、页面就是没有"
+        # 的现场，排查成本远高于每次多一个 304。
+        # assets/ 下的文件名自带内容哈希，默认缓存即可。
+        no_cache = {"Cache-Control": "no-cache, must-revalidate"}
+
         @app.get("/", include_in_schema=False)
         def index() -> FileResponse:
-            return FileResponse(root / "index.html")
+            return FileResponse(root / "index.html", headers=no_cache)
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def spa(full_path: str) -> FileResponse:
@@ -474,7 +550,7 @@ def create_app() -> FastAPI:
             candidate = (root / full_path).resolve()
             if candidate.is_file() and candidate.is_relative_to(root):
                 return FileResponse(candidate)
-            return FileResponse(root / "index.html")
+            return FileResponse(root / "index.html", headers=no_cache)
 
     return app
 

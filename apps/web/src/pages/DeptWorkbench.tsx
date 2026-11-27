@@ -9,6 +9,7 @@ import {
   type RiskRow,
 } from "../api/client";
 import { useAuth } from "../auth/AuthProvider";
+import { sumAmountsAsNumber } from "../calc";
 import { KpiCard, LevelTag } from "../components/ui";
 import { describeError, ErrorState, LoadingState, shortHint } from "../components/StateViews";
 import { useAsync } from "../hooks/useAsync";
@@ -375,10 +376,7 @@ export default function DeptWorkbench({
   const maxBucket = Math.max(1, ...(data.aging?.buckets || []).map((item) => item.qty));
   // 金额按库龄桶拆开给财务看。右栏那个是件数结构，财务真正要报的是钱：
   // 同一个"1,540 件"在 0-30 天和 90+ 天里，对资金的意义完全相反。
-  const agingAmountTotal = (data.aging?.buckets || []).reduce(
-    (sum, bucket) => sum + Number(bucket.amount || 0),
-    0,
-  );
+  const agingAmountTotal = sumAmountsAsNumber((data.aging?.buckets || []).map((bucket) => bucket.amount));
   const viewingOther = canCross && dept.code !== profile.dept.code;
 
   return (

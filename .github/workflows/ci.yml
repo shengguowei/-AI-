@@ -52,8 +52,23 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
-      - name: 测试
-        run: python -m pytest -rs
+      # 前端只有这一层自动化测试，覆盖的是**计算口径**而不是组件渲染：
+      # 金额累加、四舍五入、多币种分组、百分比。这些地方错了不会报错，
+      # 只会让页面上的数字和后端对不上——所以必须在 CI 里拦住。
+      # 组件本身靠 build 的 tsc 检查 + 手工验收，不追求覆盖率数字。
+      - name: 前端口径测试
+        working-directory: apps/web
+        run: npm run test
+
+      # 覆盖率门槛在 pyproject 的 [tool.coverage.report] 里（fail_under = 80）。
+      # 本地 `pytest` 不带 --cov，跑得快；只在 CI 采集，避免开发时为了一行数字
+      # 多等几分钟。
+      - name: 测试（覆盖率门槛 80%）
+        run: |
+          python -m pytest -rs \
+            --cov=core --cov=apps --cov=modules \
+            --cov-report=term:skip-covered \
+            --cov-report=xml:coverage.xml
 
       - name: C1–C12 验收与不变量
         run: python scripts/verify.py
@@ -66,5 +81,53 @@ jobs:
           path: |
             data/*.log
             data/backups/**
+            coverage.xml
           if-no-files-found: ignore
           retention-days: 7
+
+  # 专门跑 PostgreSQL：SQLite 上绿不代表换库能跑。
+  # 这个 job 存在的理由已经被三个真实缺陷证明过了——`CREATE VIEW IF NOT EXISTS`、
+  # VARCHAR(32) 装不下 33 字符的 id、GROUP BY 漏列，三者都是"SQLite 容忍、PG 拒绝"。
+  postgres:
+    name: PostgreSQL（全量测试 + 迁移演练）
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: wh
+          POSTGRES_PASSWORD: wh_ci
+          POSTGRES_DB: wh_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U wh"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      WH_TEST_DATABASE_URL: postgresql+psycopg://wh:wh_ci@127.0.0.1:5432/wh_test
+      DATABASE_URL: postgresql+psycopg://wh:wh_ci@127.0.0.1:5432/wh_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir -e ".[dev]" "psycopg[binary]>=3.1"
+
+      # 前端 dist 缺失时 test_serving 会静默 skip，这里只需要 dist 存在即可，
+      # 不必重复跑一遍 npm build（那是 backend job 的事）。
+      - name: 占位静态目录
+        run: mkdir -p apps/web/dist/assets && echo "<html></html>" > apps/web/dist/index.html
+
+      - name: 全量测试（PostgreSQL）
+        run: python -m pytest -q -rs
+
+      - name: 迁移演练（补列 + 幂等）
+        run: python scripts/migrate_drill.py --pg-url "$DATABASE_URL"

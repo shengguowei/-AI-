@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Card, Col, Progress, Row, Segmented, Space, Table, Typography } from "antd";
 import { PageTitle } from "../../components/AgentOutput";
 import { KpiCard } from "../../components/ui";
-import { BasisNote, FinPage, KpiGrid, MoneyBlockView, MoneyText, StatusTag, fmt, useFin } from "./shared";
+import { BasisNote, FinPage, KpiGrid, MoneyBlockView, MoneyText, StatusTag, fmt, pct, useFin } from "./shared";
+import { share } from "../../calc";
 
 const { Text } = Typography;
 
@@ -73,7 +74,7 @@ export default function F10Expenses() {
                         <div style={{ display: "flex", justifyContent: "space-between" }}>
                           <Text>{row.label}</Text>
                           <Text type="secondary" style={{ fontSize: 12 }}>
-                            {fmt(value)} · {total ? `${((value / total) * 100).toFixed(1)}%` : "—"}
+                            {fmt(value)} · {pct(share(value, total))}
                           </Text>
                         </div>
                         <Progress

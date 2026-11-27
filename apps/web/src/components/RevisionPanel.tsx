@@ -263,7 +263,7 @@ export function RevisionPanel(props: {
             children: (
               <Space direction="vertical" style={{ width: "100%" }} size="middle">
                 {(output?.actions || []).map((action, index) => (
-                  <Card key={index} size="small" style={{ background: "#fafafa" }}>
+                  <Card key={index} size="small" style={{ background: "var(--wb-surface-2)" }}>
                     <Space direction="vertical" style={{ width: "100%" }}>
                       <Space>
                         <Tag>{action.priority}</Tag>

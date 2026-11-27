@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 from dataclasses import dataclass, field
@@ -44,6 +45,20 @@ def _load_env_file(path: Path) -> None:
             os.environ[key] = value
 
 
+def _parse_headers(raw: str) -> dict[str, str]:
+    """`LLM_EXTRA_HEADERS` 的解析。只接受字符串到字符串，其它形态一律忽略。"""
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(key): str(value) for key, value in data.items() if isinstance(value, (str, int, float))}
+
+
 def _resolve_auth_secret() -> str:
     """令牌签名密钥。三级来源：环境变量 → data/.auth_secret 文件 → 首次生成后落盘。
 
@@ -74,6 +89,15 @@ def _resolve_auth_secret() -> str:
 @dataclass(frozen=True)
 class Settings:
     database_url: str = "sqlite:///./data/wh.db"
+    # PostgreSQL 连接池。默认值按「单进程 5 常驻 + 10 突发」给，配合 4 worker
+    # 就是 60 个上限连接——留在 PG 默认 100 连接以内，给运维与迁移工具留余量。
+    # 这三个数都可覆盖：调 pool_size 前先算 worker 数，别让 web 进程把连接吃光。
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_timeout_seconds: int = 30
+    # 长时间空闲的连接会被中间设备（LB / 防火墙）掐断，pre_ping 会先探活再取用。
+    # recycle 比常见设备的 5 分钟空闲超时短一半，取到旧连接的概率压到很低。
+    db_pool_recycle_seconds: int = 120
     adapter_mode: str = "mock"
     clock_start: str | None = None
     random_seed: int = 42
@@ -81,6 +105,22 @@ class Settings:
     llm_model: str | None = None
     llm_api_key: str | None = None
     llm_timeout_ms: int = 20000
+    # 走 AI 中台时附带的请求头（JSON）。用于 X-Hub-App / X-Trace-Id 等透传；
+    # 解不出来就当空字典——配置写坏不该让整个系统起不来。
+    llm_extra_headers: dict[str, str] = field(default_factory=dict)
+    # 中台域名会被 provider_of 识别成 local/custom；由响应头 X-Hub-Provider 纠正，
+    # 拿不到响应头时用这个提示值兜底。
+    llm_provider_hint: str | None = None
+    # 中台管理令牌。只在"从面板增删模型"时用到，运行期调用模型不需要它。
+    # 留空则该能力关闭，不影响其它一切——把可选能力做成"没配就是不可用"
+    # 比做成"没配就用一个默认值"安全。
+    hub_admin_token: str = ""
+    # 直连出口（绕过中台）。中台故障或维护时用，由 core/agents/route.py 在运行时切换，
+    # 不需要改 .env 重启。为空表示"没有可用降级路径"，route 会明确说出来而不是假装有。
+    llm_direct_base_url: str | None = None
+    llm_direct_api_key: str | None = None
+    # 路由状态文件：记住上次的出口模式，重启后不会被悄悄重置成 auto
+    llm_route_state_file: str = "data/llm_route.json"
     mock_latency_ms: int = 0
     log_level: str = "INFO"
     log_format: str = "json"
@@ -108,6 +148,17 @@ class Settings:
     slow_tool_ms: int = 1500
     slow_request_ms: int = 3000
     span_retention_days: int = 14
+    # /metrics 的口令。为空则不校验（只适合"抓取端与业务在同一内网/同机"的部署）；
+    # 一旦这个端口对公网可达，必须设非空——指标本身不含业务数据，但它暴露流量水位
+    # 与故障状态，等于给对手一张"什么时候打最疼"的时间表。
+    metrics_token: str = ""
+    # 启动时扫一遍提示词文件、为变化写审计。默认开：不开的话，"提示词什么时候被换掉"
+    # 就只能等有人想起来手点一次；而审计最不该依赖"有人记得"。
+    # 测试要关掉——每次建 app 都会写一批 prompt_registered，把审计断言全冲掉。
+    prompt_scan_on_start: bool = True
+    # 提示词灰度状态文件。与 LLM 出口状态同一类：运维动作，重启后仍生效，
+    # 多 worker 读同一份原子替换的 JSON。
+    prompt_gray_state_file: str = "data/prompt_gray.json"
     # 审批
     approval_ttl_hours: int = 24
     # 模型成本治理：单次运行的成本预算（美元）。超过只告警不阻断——
@@ -174,6 +225,39 @@ class Settings:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    @property
+    def hub_control_base(self) -> str:
+        """中台控制面根地址（不含 `/v1`）。
+
+        `LLM_BASE_URL` 指向的是 OpenAI 兼容的推理路径，管理端点在根上；
+        两者共用一个 host 但路径不同，所以在这里剥一次后缀，
+        而不是让运维再配一个变量——多一个必须填对的变量就多一处配置漂移。
+        """
+        base = (self.llm_base_url or "").strip().rstrip("/")
+        for suffix in ("/v1/chat/completions", "/chat/completions", "/v1"):
+            if base.endswith(suffix):
+                return base[: -len(suffix)]
+        return base
+
+    @property
+    def hub_db_path(self) -> Path:
+        """中台流水库路径（只读用途）。
+
+        「按模型看延迟分位和 attempt 瀑布」这两件事，中台的 `/admin/usage/*`
+        给不了——那边只有聚合结果。所以面板直读库，代价是多知道一个路径，
+        换来的是排障时能一路点到单次调用。
+
+        只读连接 + WAL：不参与写锁，对中台吞吐没有影响。
+        """
+        override = os.getenv("WH_HUB_DB_PATH", "").strip()
+        return Path(override) if override else self.root / "data" / "hub.db"
+
+    @property
+    def hub_demo_db_path(self) -> Path:
+        """演示库。刻意与真实库分开：合成数据一旦混进 `hub.db`，
+        「这个月到底花了多少钱」就再也说不清了。"""
+        return self.data_dir / "hub_demo.db"
+
     @classmethod
     def load(cls, env_file: Path | None = None) -> Settings:
         _load_env_file(env_file or (ROOT / ".env"))
@@ -183,6 +267,10 @@ class Settings:
         tokens = cls._parse_tokens(os.getenv("API_TOKENS", ""))
         return cls(
             database_url=os.getenv("DATABASE_URL", "sqlite:///./data/wh.db"),
+            db_pool_size=int(os.getenv("DB_POOL_SIZE", "5")),
+            db_max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "10")),
+            db_pool_timeout_seconds=int(os.getenv("DB_POOL_TIMEOUT_SECONDS", "30")),
+            db_pool_recycle_seconds=int(os.getenv("DB_POOL_RECYCLE_SECONDS", "120")),
             adapter_mode=os.getenv("ADAPTER_MODE", "mock"),
             clock_start=os.getenv("CLOCK_START") or None,
             random_seed=int(os.getenv("RANDOM_SEED", "42")),
@@ -190,6 +278,12 @@ class Settings:
             llm_model=os.getenv("LLM_MODEL") or None,
             llm_api_key=os.getenv("LLM_API_KEY") or None,
             llm_timeout_ms=int(os.getenv("LLM_TIMEOUT_MS", "20000")),
+            llm_extra_headers=_parse_headers(os.getenv("LLM_EXTRA_HEADERS", "")),
+            llm_direct_base_url=os.getenv("LLM_DIRECT_BASE_URL") or None,
+            llm_direct_api_key=os.getenv("LLM_DIRECT_API_KEY") or None,
+            llm_route_state_file=os.getenv("LLM_ROUTE_STATE_FILE", "data/llm_route.json"),
+            llm_provider_hint=os.getenv("LLM_PROVIDER_HINT") or None,
+            hub_admin_token=os.getenv("HUB_ADMIN_TOKEN", "").strip(),
             mock_latency_ms=int(os.getenv("MOCK_LATENCY_MS", "0")),
             log_level=os.getenv("LOG_LEVEL", "INFO"),
             log_format=os.getenv("LOG_FORMAT", "json"),
@@ -201,6 +295,11 @@ class Settings:
             write_rate_limit_per_minute=int(os.getenv("WRITE_RATE_LIMIT_PER_MINUTE", "300")),
             max_body_bytes=int(os.getenv("MAX_BODY_BYTES", str(2 * 1024 * 1024))),
             request_timeout_ms=int(os.getenv("REQUEST_TIMEOUT_MS", "60000")),
+            metrics_token=os.getenv("METRICS_TOKEN", "").strip(),
+            prompt_scan_on_start=os.getenv("WH_PROMPT_SCAN_ON_START", "1").strip().lower()
+            not in ("0", "false", "no", "off"),
+            prompt_gray_state_file=os.getenv("WH_PROMPT_GRAY_STATE_FILE", "data/prompt_gray.json").strip()
+            or "data/prompt_gray.json",
             cors_origins=tuple(
                 item.strip()
                 for item in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
@@ -264,6 +363,12 @@ class Settings:
             problems.append("配了 LLM_BASE_URL/LLM_MODEL 但没有 LLM_API_KEY")
         if self.rate_limit_per_minute <= 0:
             problems.append("RATE_LIMIT_PER_MINUTE 必须为正数")
+        if self.db_pool_size < 1 or self.db_max_overflow < 0:
+            problems.append("DB_POOL_SIZE 必须 >=1、DB_MAX_OVERFLOW 必须 >=0")
+        if self.db_pool_size + self.db_max_overflow > 100:
+            problems.append("单进程 DB_POOL_SIZE + DB_MAX_OVERFLOW 不得超过 100（PG 默认最大连接数）")
+        if self.db_pool_timeout_seconds < 1 or self.db_pool_recycle_seconds < 1:
+            problems.append("DB_POOL_TIMEOUT_SECONDS 与 DB_POOL_RECYCLE_SECONDS 必须 >=1")
         if "*" in self.cors_origins:
             # allow_credentials=True 配 "*" 会被浏览器直接拒掉，属于「配了等于没配」
             problems.append('CORS_ORIGINS 不允许写 "*"，请列出具体来源（本服务带凭据）')

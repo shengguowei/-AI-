@@ -835,7 +835,9 @@ def _llm_route(ctx: Ctx, question: str) -> str | None:
     if not ctx.settings.llm_enabled:
         return None
     options = "、".join(f"{intent.key}={intent.title}" for intent in INTENTS)
-    llm = get_llm(ctx.settings)
+    # 助手是唯一绕开 AgentRun 的调用路径；带 trace 后，它在中台流水里
+    # 也能归到"助手"这个 agent 下，不再是查不到来源的花费。
+    llm = get_llm(ctx.settings, extra_headers={"X-Trace-Id": ctx.trace_id, "X-Hub-Agent": "assistant"})
     result = llm.complete(
         "你是电商中台助手的问题分类器。只能输出候选列表中的一个 key，不要输出任何其他文字。"
         f"候选：{options}。无法归类时输出 none。",

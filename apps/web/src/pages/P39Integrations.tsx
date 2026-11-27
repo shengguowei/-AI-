@@ -194,7 +194,7 @@ export default function P39Integrations() {
                   </Paragraph>
 
                   {canFault ? (
-                    <Card size="small" style={{ background: "#fafafa" }} styles={{ body: { padding: 10 } }}>
+                    <Card size="small" style={{ background: "var(--wb-surface-2)" }} styles={{ body: { padding: 10 } }}>
                       <Space direction="vertical" size={4} style={{ width: "100%" }}>
                         <Space size={8}>
                           <ExperimentOutlined />

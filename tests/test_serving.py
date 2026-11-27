@@ -55,6 +55,20 @@ def test_spa_fallback_still_serves_deep_links(client):
     assert "<div id=\"root\">" in response.text
 
 
+@needs_dist
+def test_index_html_is_not_cached(client):
+    """index.html 必须每次回源。
+
+    它是唯一引用带哈希资源名的入口：被浏览器按启发式缓存住之后，
+    重新构建的新页面就"进不了菜单"——代码明明在、页面就是没有，
+    而现场看到的只是一个正常的旧系统。
+    """
+    for path in ("/", "/p42"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert "no-cache" in response.headers.get("cache-control", ""), f"{path} 未禁缓存"
+
+
 def test_security_headers_present(client):
     """基础安全响应头：缺了这些，等保/安全扫描会直接判不合规。"""
     response = client.get("/api/v1/health")

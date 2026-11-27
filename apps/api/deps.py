@@ -21,6 +21,7 @@ from fastapi import Depends, Header, Request
 from sqlalchemy.orm import Session
 
 from core.auth import rbac
+from core.auth.data_scope import ShopScope, resolve_scope
 from core.auth.service import identity_from_token
 from core.clock import DbClock
 from core.config import Settings, get_settings
@@ -61,6 +62,9 @@ class RequestCtx:
     username: str = ""
     display_name: str = ""
     permissions: frozenset[str] = field(default_factory=frozenset)
+    # 数据范围（仓库/店铺白名单）。None 表示未配范围、不限制；
+    # 与空集不同——空集是"明确配置了什么都看不到"。
+    shop_scope: ShopScope | None = None
 
     def require(self, capability: str) -> None:
         """业务闸门：能否执行某类动作（run_agent / decide / execute）。"""
@@ -310,6 +314,12 @@ def get_ctx(
     if info is not None:
         info["actor"] = identity.actor
         info["dept"] = identity.dept
+    scope = resolve_scope(
+        session,
+        user_id=identity.user_id,
+        role=identity.role,
+        is_admin=identity.is_admin,
+    )
     return RequestCtx(
         session=session,
         clock=DbClock(session),
@@ -323,6 +333,7 @@ def get_ctx(
         username=identity.username or identity.actor,
         display_name=identity.display_name or identity.actor,
         permissions=identity.permissions,
+        shop_scope=scope,
     )
 
 

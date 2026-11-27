@@ -34,12 +34,31 @@ def init_engine(url: str | None = None) -> Any:
     """初始化（或替换）全局引擎。测试可传临时库。"""
     global _engine, _SessionLocal, _URL
     url = url or os.getenv("DATABASE_URL", "sqlite:///./data/wh.db")
+    # 替换前先释放旧池。不释放的话，旧连接会一直挂在旧文件上（SQLite 上就是
+    # 一个持续的文件锁），脚本里连着切几个库时会撞上 "database is locked"，
+    # 而现象看起来像是新库坏了。
+    if _engine is not None:
+        _engine.dispose()
     _URL = url
     path = _sqlite_path(url)
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    _engine = create_engine(url, future=True, connect_args=connect_args, pool_pre_ping=True)
+    # 连接池参数只对 PG 有意义：SQLite 是单写者，QueuePool 的并发度调上去只会
+    # 把「database is locked」来得更早。PG 则相反——不设上限时每个请求都能开连接，
+    # 流量一冲就把 PG 的 max_connections 打满，表现为随机 503，排查方向全错。
+    pool_kwargs: dict[str, Any] = {"pool_pre_ping": True}
+    if not url.startswith("sqlite"):
+        from core.config import get_settings
+
+        settings = get_settings()
+        pool_kwargs.update(
+            pool_size=settings.db_pool_size,
+            max_overflow=settings.db_max_overflow,
+            pool_timeout=settings.db_pool_timeout_seconds,
+            pool_recycle=settings.db_pool_recycle_seconds,
+        )
+    _engine = create_engine(url, future=True, connect_args=connect_args, **pool_kwargs)
     if url.startswith("sqlite"):
 
         @event.listens_for(_engine, "connect")

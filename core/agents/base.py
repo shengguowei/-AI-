@@ -81,14 +81,16 @@ class BaseAgent(ABC):
         version = request.options.get("prompt_version") if request.options else None
         template = resolve_prompt(self.name, str(version) if version else None)
         if template is None and fallback_path is not None:
-            text = Path(fallback_path).read_text(encoding="utf-8")
-            import hashlib
+            from core.agents.prompts import digest_of
 
+            text = Path(fallback_path).read_text(encoding="utf-8")
             template = PromptTemplate(
                 agent=self.name,
                 version=str(version or "v1"),
                 text=text,
-                digest=hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:12],
+                # 用 digest_of 而不是就地算一次 sha256：指纹算法（含行尾归一化）
+                # 只允许有一个定义，否则"同一份内容"在登记表和未登记路径上会算出两个值。
+                digest=digest_of(text),
                 path=str(fallback_path),
                 changelog=[{"version": str(version or "v1"), "date": None, "note": "未纳入版本登记的即用文件"}],
             )

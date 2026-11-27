@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from core.agents import prompts as prompt_service
 from core.agents import routing
 from core.agents.base import AgentRequest
 from core.agents.llm import NullLLM, get_llm
@@ -79,6 +80,7 @@ class AgentRunner:
         max_attempts: int = 3,
         timeout_ms: int | None = None,
         retry_of: str | None = None,
+        shop_scope: Any = None,
     ) -> dict[str, Any]:
         options = options or {}
         meta = get_agent_meta(agent_name)
@@ -86,6 +88,15 @@ class AgentRunner:
             raise not_found("Agent", agent_name)
         if not meta.enabled:
             raise agent_disabled(agent_name)
+
+        # 数据范围前置校验：越权在 Agent 执行之前就拒绝，
+        # 不让 403 被工具的 _require 包成 400，也不浪费一次模型调用。
+        if shop_scope is not None and shop_scope.warehouses is not None:
+            from core.auth.data_scope import require_warehouse
+
+            for key in ("warehouse_code", "warehouse"):
+                if payload.get(key):
+                    require_warehouse(shop_scope, str(payload[key]), actor=actor)
 
         # 幂等：同一把 key 重复提交不该再花一次模型钱。
         # 最典型的场景是事件重投——同一条盘点完成事件被推两次，
@@ -104,6 +115,21 @@ class AgentRunner:
         # agent span 若用业务时钟，时间旅行后它在瀑布图里会和自己的子节点排到不同年份。
         started_wall = datetime.now(UTC)
         trace = trace_id or ulid()
+        # 提示词灰度：只影响"调用方没指定版本"的请求；同一 trace 永远落同一桶，
+        # 保证重试与复盘拿到同一份提示词。决定写进 routing_reason，运行后可查。
+        from core.agents import prompt_gray
+
+        gray = prompt_gray.decide(
+            meta.name,
+            explicit_version=str(options.get("prompt_version")) if options.get("prompt_version") else None,
+            trace_key=trace,
+            available_versions=set(prompt_service.versions(meta.name)),
+            settings=self.settings,
+        )
+        if gray.source == "gray" and gray.version:
+            options = dict(options)
+            options["prompt_version"] = gray.version
+        gray_reason = f"提示词：{gray.reason}"
         record = AgentRun(
             id=ulid(),
             run_id=run_id,
@@ -151,6 +177,7 @@ class AgentRunner:
             snapshot_version=snapshot.snapshot_version,
             trace_id=trace,
             parent_span_id=run_span.span_id,
+            shop_scope=shop_scope,
         )
         executor = ToolExecutor(ctx, meta.allowed_tools)
         # 路由在调用模型之前：先按任务画像选模型、按近期健康度淘汰坏模型、
@@ -164,17 +191,20 @@ class AgentRunner:
             estimated_input_tokens=_estimate_input_tokens(prompt_template.text if prompt_template else "", payload),
         )
         mode = str(options.get("llm_mode", "auto"))
+        # 把运行级 trace 透传到中台：中台流水按 trace_id 反查，就能看到
+        # "这次业务运行花了多少次模型调用"。不透传的话，调用与运行只能靠时间猜。
+        hub_headers = {"X-Trace-Id": trace, "X-Hub-Agent": meta.name}
         if plan.selected:
-            llm = routing.build_client(self.settings, plan, mode)
+            llm = routing.build_client(self.settings, plan, mode, extra_headers=hub_headers)
         elif not self.settings.llm_enabled or mode == "off":
             # 根本没配模型：仍走默认工厂，而不是在这里直接 new 一个 NullLLM——
             # 默认工厂是可替换的，注入替身才能验证"模型编数字时会不会被拦下"。
-            llm = get_llm(self.settings, mode)
+            llm = get_llm(self.settings, mode, extra_headers=hub_headers)
         else:
             # 配了模型但本次不该出钱（输入超预算 / 候选全被淘汰）：必须真的不调用
             llm = NullLLM()
         record.routing_policy = plan.policy
-        record.routing_reason = plan.reason
+        record.routing_reason = f"{plan.reason}；{gray_reason}"[:240]
         record.cost_cap_usd = Decimal(str(plan.cost_cap_usd))
         self.session.flush()
         request = AgentRequest(input=payload, trigger=trigger, options=options, actor=actor, run_id=run_id)

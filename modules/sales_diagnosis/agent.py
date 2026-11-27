@@ -281,7 +281,11 @@ class SalesDiagnosisAgent(BaseAgent):
             else [],
             "DEMAND_SHIFT": [
                 f"'已排除' {len([i for i in diag['items'] if i['verdict'] == 'ruled_out'])} 个可控维度，"
-                f"剩余 {diag.get('unexplained_daily')} 件/天无解释"
+                + (
+                    f"剩余 {diag.get('unexplained_daily')} 件/天无解释"
+                    if diag.get("unexplained_daily") is not None
+                    else "但基期无可比数据，剩余量无法计算"
+                )
             ],
         }
 
@@ -344,12 +348,21 @@ class SalesDiagnosisAgent(BaseAgent):
         far_window = "~".join(windows.get("far", []))
         rate = diag.get("change_rate")
 
-        head = (
-            f"{sku}：近 {diag['window_days']} 天（{near_window}）日均 {near.get('avg_daily')} 件，"
-            f"前 {diag['window_days']} 天（{far_window}）{far.get('avg_daily')} 件，"
-            f"日均变化 {diag.get('delta_daily')} 件"
-            + (f"（{round(rate * 100, 2)}%）。" if rate is not None else "。")
-        )
+        # 基期没有任何可比天数时（新上架 SKU、窗口拉得比上架时间还长），
+        # avg_daily / delta_daily / change_rate 全是 None。写「None 件」比不写更糟：
+        # 读者会以为系统算出了一个叫 None 的数。这时候该说的是「没有基期，算不出变化」。
+        if diag.get("delta_daily") is None or far.get("avg_daily") is None:
+            head = (
+                f"{sku}：近 {diag['window_days']} 天（{near_window}）日均 {near.get('avg_daily')} 件，"
+                f"前 {diag['window_days']} 天（{far_window}）无可比销售记录，日均变化无法计算。"
+            )
+        else:
+            head = (
+                f"{sku}：近 {diag['window_days']} 天（{near_window}）日均 {near.get('avg_daily')} 件，"
+                f"前 {diag['window_days']} 天（{far_window}）{far.get('avg_daily')} 件，"
+                f"日均变化 {diag.get('delta_daily')} 件"
+                + (f"（{round(rate * 100, 2)}%）。" if rate is not None else "。")
+            )
 
         # 持平或落在噪声区间时，不能套"解释 / 排除 / 无法解释"那一套话术：
         # 那会让一次 3% 的波动读起来像出了事。这时候"没有异动"就是结论本身。
@@ -389,6 +402,9 @@ class SalesDiagnosisAgent(BaseAgent):
             )
         elif explained and unexplained is not None:
             tail = f"剩余 {unexplained} 件/天在这些维度上找不到解释，属于需求端。"
+        elif unexplained is None:
+            # 基期没有可比数据时，日均变化本身算不出来，"剩余多少没解释"也就不成立。
+            tail = "基期无可比销售记录，变化量本身无法计算，因此没有可归因的剩余量。"
         else:
             tail = f"剩下的 {unexplained} 件/天没有解释，属于需求端。"
 
@@ -474,9 +490,16 @@ class SalesDiagnosisAgent(BaseAgent):
             Evidence(
                 id="EV-0001",
                 claim=(
-                    f"{sku} 近 {window_days} 天日均 {diag['near'].get('avg_daily')} 件，"
-                    f"前 {window_days} 天 {diag['far'].get('avg_daily')} 件，"
-                    f"变化 {diag.get('delta_daily')} 件"
+                    (
+                        f"{sku} 近 {window_days} 天日均 {diag['near'].get('avg_daily')} 件，"
+                        f"前 {window_days} 天无可比销售记录，变化无法计算"
+                    )
+                    if diag.get("delta_daily") is None
+                    else (
+                        f"{sku} 近 {window_days} 天日均 {diag['near'].get('avg_daily')} 件，"
+                        f"前 {window_days} 天 {diag['far'].get('avg_daily')} 件，"
+                        f"变化 {diag.get('delta_daily')} 件"
+                    )
                 ),
                 value=diag.get("delta_daily"),
                 unit="件/天",
