@@ -49,7 +49,12 @@ jobs:
           BASE: /${{ github.event.repository.name }}/
         run: python3 demo/build_demo.py --skip-build --base "$BASE"
 
+      # enablement: true —— 仓库第一次发布时 Pages 尚未启用，configure-pages 会直接报
+      # 「Get Pages site failed」。带上这个开关它就用 pages: write 权限把站点建起来，
+      # 新克隆的仓库 / 改过仓库名之后都不用再回 Settings 手点一次。
       - uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - uses: actions/upload-pages-artifact@v3
         with:
