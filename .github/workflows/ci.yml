@@ -182,3 +182,31 @@ jobs:
 
       - name: 迁移演练（补列 + 幂等）
         run: python scripts/migrate_drill.py --pg-url "$DATABASE_URL"
+
+  # 清单也是一种代码：字段名写错要等到 apply 才发现，代价太大。
+  # 这里只渲染 + 静态断言，不需要集群，也不碰任何真实环境。
+  k8s:
+    name: K8s 清单自检
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 只用 kubectl 自带的 kustomize 渲染能力，不连集群。
+      - name: 安装 kubectl
+        run: |
+          curl -sSLo /tmp/kubectl "https://dl.k8s.io/release/v1.31.0/bin/linux/amd64/kubectl"
+          sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
+          kubectl version --client
+
+      - name: 安装 PyYAML
+        run: pip install --no-cache-dir pyyaml
+
+      # 不带 --strict：占位符是允许的（真实密钥不在仓库里），
+      # 但探针、资源上限、安全上下文、副本数、连接池预算这些必须成立。
+      - name: 清单自检
+        run: python scripts/k8s_check.py
