@@ -27,6 +27,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import sqlite3
@@ -226,6 +227,38 @@ def pg_backup(out_dir: Path, keep: int) -> Path:
     return target
 
 
+# pg_dump 17 起会在归档头部无条件写 `SET transaction_timeout = 0;`。PG16 及更早的服务端
+# 不认识这个 GUC，pg_restore 执行到它就报错并返回非零——而「新客户端 + 老服务端」恰恰是
+# 常态：新机器上 apt 装的 pg_dump 一定比生产库的服务端新。归档本身没问题，不能因此判死。
+_UNSUPPORTED_GUC = re.compile(r'unrecognized configuration parameter "([A-Za-z0-9_]+)"')
+
+_RESTORE_FLAGS = ("--clean", "--if-exists", "--no-owner", "--no-privileges")
+
+
+def _toc_without_unsupported(path: Path, env: dict[str, str], params: set[str]) -> Path | None:
+    """把 TOC 里目标库不认识的 SET 条目剔掉，返回过滤后的目录表文件。
+
+    只动 SET 条目：那是 pg_restore 自己的会话设置，删掉不影响数据。
+    其余条目一行不碰——宁可恢复失败，也不能悄悄少恢复一张表。
+    """
+    listed = _pg_run([*pg_tool("pg_restore"), "--list"], env, stdin=path.read_bytes())
+    if listed.returncode != 0:
+        return None
+    kept: list[str] = []
+    dropped = 0
+    for line in listed.stdout.decode("utf-8", "replace").splitlines():
+        match = re.search(r"\bSET\s+([A-Za-z0-9_]+)\s*=", line)
+        if match and match.group(1) in params:
+            dropped += 1
+            continue
+        kept.append(line)
+    if dropped == 0:
+        return None
+    out = path.parent / f".{path.stem}.toc.list"
+    out.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    return out
+
+
 def pg_restore_archive(path: Path, out_dir: Path) -> None:
     args, env = pg_dsn()
     info = _pg_inspect(path)
@@ -236,16 +269,23 @@ def pg_restore_archive(path: Path, out_dir: Path) -> None:
     safety = pg_backup(out_dir / "pre-restore", keep=3)
     print(f"当前库已另存：{safety}")
 
-    result = _pg_run(
-        [*pg_tool("pg_restore"), "--clean", "--if-exists", "--no-owner", "--no-privileges", *args],
-        env,
-        stdin=path.read_bytes(),
-    )
+    archive = path.read_bytes()
+    command = [*pg_tool("pg_restore"), *_RESTORE_FLAGS]
+    result = _pg_run([*command, *args], env, stdin=archive)
     if result.returncode != 0:
         # 截断到 300 字符会正好砍在「could not execute query:」之后，
         # 把真正出错的那条 SQL 丢掉；留 1200 字符够装下语句本身。
-        err = (result.stderr or b"").decode("utf-8", "replace").strip()[:1200]
-        raise SystemExit(f"pg_restore 失败：{err}")
+        err = (result.stderr or b"").decode("utf-8", "replace").strip()
+        params = set(_UNSUPPORTED_GUC.findall(err))
+        toc = _toc_without_unsupported(path, env, params) if params else None
+        if toc is None:
+            raise SystemExit(f"pg_restore 失败：{err[:1200]}")
+        print(f"目标库不认识 {', '.join(sorted(params))}（客户端比服务端新），剔除该 SET 后重试")
+        result = _pg_run([*command, "--list", str(toc), *args], env, stdin=archive)
+        toc.unlink(missing_ok=True)
+        if result.returncode != 0:
+            err2 = (result.stderr or b"").decode("utf-8", "replace").strip()
+            raise SystemExit(f"pg_restore 失败（已剔除 {', '.join(sorted(params))}）：{err2[:1200]}")
     print(f"已恢复：{path.name} → {args[-1]}")
     print(f"  归档条目 {info['toc_entries']}")
 
