@@ -25,6 +25,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -49,12 +50,51 @@ jobs:
           BASE: /${{ github.event.repository.name }}/
         run: python3 demo/build_demo.py --skip-build --base "$BASE"
 
+      # 先探一下站点是否已存在。没启用时 configure-pages 只会吐一句
+      # 「Get Pages site failed」，翻日志的人未必知道该去点哪里，所以这里先问一次 API。
+      - name: 探测 Pages 站点状态
+        id: pages_state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          code=$(curl -sS -o /tmp/pages.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/pages")
+          echo "status=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" = "200" ]; then
+            echo "站点已存在："
+            python3 -c "import json;d=json.load(open('/tmp/pages.json'));print('  build_type =',d.get('build_type'));print('  url        =',d.get('html_url'))"
+          else
+            echo "站点不存在（HTTP $code），交给下一步尝试自启用。"
+          fi
+
       # enablement: true —— 仓库第一次发布时 Pages 尚未启用，configure-pages 会直接报
-      # 「Get Pages site failed」。带上这个开关它就用 pages: write 权限把站点建起来，
-      # 新克隆的仓库 / 改过仓库名之后都不用再回 Settings 手点一次。
+      # 「Get Pages site failed」。带上这个开关它会用 pages: write 权限把站点建起来。
+      # 注意：GITHUB_TOKEN 建站点是否被受理取决于仓库状态，受理不了就走下面的自救提示。
       - uses: actions/configure-pages@v5
         with:
           enablement: true
+
+      - name: Pages 未启用时的自救指引
+        if: failure() && steps.pages_state.outputs.status != '200'
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## 构建产物是好的，只是 Pages 站点还没启用
+
+          本工作流每一步都通过了（装依赖 / 构建 / 注入演示层），只卡在「把站点建起来」。
+          这是仓库级设置，\`GITHUB_TOKEN\` 建不了，必须由有仓库管理权限的账号点一次：
+
+          1. 打开 https://github.com/$REPO/settings/pages
+          2. **Build and deployment → Source** 下拉选 **GitHub Actions**
+          3. 点 **Save**，回来重跑本工作流（Actions → pages → Re-run all jobs）
+
+          启用后本站地址：https://$(echo $REPO | cut -d/ -f1).github.io/$(echo $REPO | cut -d/ -f2)/
+          EOF
+          echo "::error title=需要手动启用 Pages::打开 https://github.com/$REPO/settings/pages ，Source 选 GitHub Actions 并 Save，然后重跑本工作流。"
 
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -63,9 +103,13 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: 记录站点地址
+        run: echo "已发布：${{ steps.deployment.outputs.page_url }}" >> "$GITHUB_STEP_SUMMARY"
