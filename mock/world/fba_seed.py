@@ -111,8 +111,20 @@ def seed_fba(session, clock) -> dict[str, int]:
         session.flush()
         created_shipments += 1
         row_lines: list[FbaShipmentLine] = []
+        by_sku: dict[str, FbaShipmentLine] = {}
         for product_idx, planned, shipped, received, boxes in lines:
             product = sku_at(product_idx)
+            # 一票货里同一 SKU 只能有一行（uk_fba_line_ship_sku）。数据集 SKU 数量少于
+            # 基线写死的条数时，下标会绕回同一个 SKU——按 SKU 合并数量，而不是让唯一键
+            # 在首次建库时直接炸掉；row_lines 仍按原下标返回，调用方取行语义不变。
+            existing = by_sku.get(product.sku)
+            if existing is not None:
+                existing.qty_planned += planned
+                existing.qty_shipped += shipped
+                existing.qty_received += received
+                existing.box_count += boxes
+                row_lines.append(existing)
+                continue
             line = FbaShipmentLine(
                 id=ulid(),
                 shipment_id=shipment.id,
@@ -128,6 +140,7 @@ def seed_fba(session, clock) -> dict[str, int]:
                 created_at=shipment.created_at,
             )
             session.add(line)
+            by_sku[product.sku] = line
             row_lines.append(line)
         session.flush()
         return shipment, row_lines
@@ -344,6 +357,7 @@ def seed_fba(session, clock) -> dict[str, int]:
 
     # 库存快照：可售/预留/在途/不可售 + 库龄结构
     created_inventory = 0
+    inventory_by_key: dict[tuple[str, str, object], FbaInventory] = {}
     inventory_spec = [
         (0, "ONT8", 820, 60, 600, 8, 420, 260, 90, 40, 10, 268.4, 42.0),
         (1, "ONT8", 310, 18, 400, 0, 250, 40, 12, 8, 0, 96.2, 0.0),
@@ -354,30 +368,48 @@ def seed_fba(session, clock) -> dict[str, int]:
     ]
     for idx, (product_idx, fc, av, rv, inb, un, a90, a180, a270, a365, a365p, fee, lt_fee) in enumerate(inventory_spec):
         product = sku_at(product_idx)
-        session.add(
-            FbaInventory(
-                id=ulid(),
-                sku=product.sku,
-                marketplace="US",
-                fulfillment_center=fc,
-                # 最后一条故意用 5 天前的快照：数据过期要有真实样本
-                snapshot_date=today - timedelta(days=5 if idx == len(inventory_spec) - 1 else 0),
-                available_qty=av,
-                reserved_qty=rv,
-                inbound_qty=inb,
-                unfulfillable_qty=un,
-                age_0_90=a90,
-                age_91_180=a180,
-                age_181_270=a270,
-                age_271_365=a365,
-                age_365_plus=a365p,
-                storage_fee_usd=Decimal(str(fee)),
-                long_term_storage_fee_usd=Decimal(str(lt_fee)),
-                source="import",
-                synced_at=now - timedelta(days=1),
-                created_at=now - timedelta(days=1),
-            )
+        # 快照的唯一键是 (sku, 仓, 日期)。小数据集里下标会绕回同一个 SKU，同一仓同一天
+        # 就会出现两行——合并数量与费用，保持"一行 = 一个 SKU 在一个仓一天的快照"。
+        snapshot_date = today - timedelta(days=5 if idx == len(inventory_spec) - 1 else 0)
+        key = (product.sku, fc, snapshot_date)
+        merged_row = inventory_by_key.get(key)
+        if merged_row is not None:
+            merged_row.available_qty += av
+            merged_row.reserved_qty += rv
+            merged_row.inbound_qty += inb
+            merged_row.unfulfillable_qty += un
+            merged_row.age_0_90 += a90
+            merged_row.age_91_180 += a180
+            merged_row.age_181_270 += a270
+            merged_row.age_271_365 += a365
+            merged_row.age_365_plus += a365p
+            merged_row.storage_fee_usd += Decimal(str(fee))
+            merged_row.long_term_storage_fee_usd += Decimal(str(lt_fee))
+            continue
+        row = FbaInventory(
+            id=ulid(),
+            sku=product.sku,
+            marketplace="US",
+            fulfillment_center=fc,
+            # 最后一条故意用 5 天前的快照：数据过期要有真实样本
+            snapshot_date=snapshot_date,
+            available_qty=av,
+            reserved_qty=rv,
+            inbound_qty=inb,
+            unfulfillable_qty=un,
+            age_0_90=a90,
+            age_91_180=a180,
+            age_181_270=a270,
+            age_271_365=a365,
+            age_365_plus=a365p,
+            storage_fee_usd=Decimal(str(fee)),
+            long_term_storage_fee_usd=Decimal(str(lt_fee)),
+            source="import",
+            synced_at=now - timedelta(days=1),
+            created_at=now - timedelta(days=1),
         )
+        session.add(row)
+        inventory_by_key[key] = row
         created_inventory += 1
 
     session.flush()
