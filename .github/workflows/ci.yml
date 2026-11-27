@@ -141,23 +141,28 @@ jobs:
       - name: 全量测试（PostgreSQL）
         run: |
           set +e
-          python -m pytest -q -rs -rf > /tmp/pt.log 2>&1
+          python -m pytest -q -rs -rf --tb=line > /tmp/pt.log 2>&1
           code=$?
           cat /tmp/pt.log
           if [ $code -ne 0 ]; then
-            # Actions 日志要登录才能下载（匿名 API 返回 403），把失败用例名写进
-            # commit status 的 description，匿名 GET /commits/<sha>/statuses 就能读到，
-            # 省得为了看一眼失败名反复推。
-            summary=$(grep -E '^(FAILED|ERROR) ' /tmp/pt.log | head -3 \
-              | sed -E 's/^(FAILED|ERROR) //' | tr -d '"' | cut -c1-38 | tr '\n' ';')
-            [ -z "$summary" ] && summary=$(tail -4 /tmp/pt.log | tr -d '"' | tr '\n' ' ' | cut -c1-130)
-            curl -s -X POST \
-              -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-              -H "Accept: application/vnd.github+json" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "https://api.github.com/repos/${{ github.repository }}/statuses/${{ github.sha }}" \
-              -d "{\"state\":\"failure\",\"context\":\"pg-diag\",\"description\":\"$summary\"}" \
-              > /dev/null || true
+            # Actions 日志要登录才能下载（匿名 API 返回 403）。把失败用例名和第一行
+            # 错误写进 commit status，匿名 GET /commits/<sha>/statuses 能读到，
+            # 省得为了看一眼失败原因反复推。description 上限 140 字符。
+            names=$(grep -E '^(FAILED|ERROR) ' /tmp/pt.log | head -2 \
+              | sed -E 's/^(FAILED|ERROR) //' | tr -d '"' | cut -c1-60 | tr '\n' ';')
+            line=$(grep -m1 -E '\.py:[0-9]+: ' /tmp/pt.log | tr -d '"' \
+              | sed -E 's#^.*[\\/]tests[\\/]#tests/#' | cut -c1-120)
+            post_status() {
+              body=$(python -c "import json,sys;print(json.dumps({'state':'failure','context':sys.argv[1],'description':sys.argv[2][:140]}))" "$1" "$2")
+              curl -s -X POST \
+                -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+                -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/${{ github.repository }}/statuses/${{ github.sha }}" \
+                -d "$body" > /dev/null || true
+            }
+            [ -n "$names" ] && post_status pg-diag "$names"
+            [ -n "$line" ] && post_status pg-error "$line"
           fi
           exit $code
 
