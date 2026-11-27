@@ -17,6 +17,9 @@ from core.db import session as db_session
 
 def test_pg_engine_applies_pool_settings(monkeypatch):
     """PG 引擎必须带上 pool_size / max_overflow / timeout / recycle。"""
+    # 只装 sqlite 依赖时不测 PG 池参数：没有驱动连方言都建不起来，这种"环境缺包"
+    # 不该算失败——CI 的 postgres 作业装了 psycopg[binary]，那里会真正跑一遍。
+    pytest.importorskip("psycopg")
     settings = replace(get_settings(), db_pool_size=3, db_max_overflow=4, db_pool_timeout_seconds=11, db_pool_recycle_seconds=77)
     monkeypatch.setattr(config_module, "get_settings", lambda: settings)
 
