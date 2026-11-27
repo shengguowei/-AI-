@@ -1,0 +1,66 @@
+name: pages
+
+# 只做一件事：把前端构建成只读演示站，发到 GitHub Pages。
+# 演示数据是仓库里提交好的 demo/api-snapshot.json，构建过程不需要后端、不需要数据库，
+# 所以这一步永远是绿的，不会因为后端测试挂了就连带失败。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/web/**"
+      - "demo/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: 安装前端依赖
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+
+      - name: 构建（base 取仓库名，换仓库不用改代码）
+        working-directory: apps/web
+        env:
+          BASE: /${{ github.event.repository.name }}/
+        run: npx vite build --base="$BASE" --outDir=../../dist-demo --emptyOutDir
+
+      - name: 注入演示层
+        env:
+          BASE: /${{ github.event.repository.name }}/
+        run: python3 demo/build_demo.py --skip-build --base "$BASE"
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-demo
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -23,3 +23,6 @@ _dev/
 
 # AI 中台本地配置（含上游密钥），不入库
 .env.hub
+
+# 演示站构建产物（由 demo/build_demo.py 生成，不入库）
+dist-demo/
