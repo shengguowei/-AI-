@@ -1,0 +1,51 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 预发：够验证功能即可，容量与生产无关。
+namespace: wh-agent-staging
+
+resources:
+  - ../../base
+
+images:
+  - name: ghcr.io/shengguowei/wh-agent
+    newTag: 0.1.0-rc
+
+patches:
+  # 单副本 + 不设 PDB 冗余要求：预发节点少，留一个副本就够压测冒烟。
+  - target:
+      kind: Deployment
+      name: wh-agent-api
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: wh-agent-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3
+  - target:
+      kind: Ingress
+      name: wh-agent-api
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: wh-agent.staging.example.com
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: wh-agent.staging.example.com

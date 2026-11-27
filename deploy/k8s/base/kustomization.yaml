@@ -1,0 +1,38 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 只有一套 workload（api），依赖是 PG / Redis / LLM 出口，不值得为它引入 Helm 模板层。
+# base 只写"任何环境都必须成立的东西"（探针、安全上下文、资源边界），
+# 差异（副本数、域名、容量）全部落到 overlays。
+
+resources:
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - hpa.yaml
+  - pdb.yaml
+  - networkpolicy.yaml
+  - job-migrate.yaml
+
+# 配置与密钥用 generator：改名时会自动带 hash 后缀触发滚动更新。
+# 但这里关掉后缀是刻意的——deployment 用 envFrom 引用固定名字，
+# 想要"改配置即滚动"请走 overlays 里的 configMapGenerator + checksum 注解（见 README）。
+configMapGenerator:
+  - name: wh-agent-config
+    envs:
+      - config.env
+    options:
+      disableNameSuffixHash: true
+secretGenerator:
+  - name: wh-agent-secrets
+    envs:
+      - secrets.env
+    options:
+      disableNameSuffixHash: true
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: wh-agent
+      app.kubernetes.io/part-of: wh-agent
+    includeSelectors: false

@@ -1,0 +1,10 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: wh-agent-api
+spec:
+  # 节点排水时至少留一个能服务的副本，滚动更新不受影响（它是 Deployment 自己控制的）。
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: wh-agent-api
