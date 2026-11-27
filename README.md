@@ -4,7 +4,7 @@
 金额全程十进制（后端 `Decimal` 四位小数、前端 BigInt 最小单位整数域），不出现浮点累加误差；
 每个结论都能点回来源行、快照版本与执行链路。
 
-[![在线演示](https://img.shields.io/badge/demo-在线试用-2f6feb)](https://shengguowei.github.io/-AI-/)
+[![在线演示](https://img.shields.io/badge/demo-在线试用-2f6feb)](https://wh-core-demo.app.workbuddy.host/?sharecode=LGY2T7KZHS)
 [![ci](https://github.com/shengguowei/-AI-/actions/workflows/ci.yml/badge.svg)](https://github.com/shengguowei/-AI-/actions/workflows/ci.yml)
 ![coverage](https://img.shields.io/badge/coverage-83%25-brightgreen)
 ![tests](https://img.shields.io/badge/tests-784%20passed-brightgreen)
@@ -29,7 +29,7 @@
 
 ## 先看一眼
 
-不想装环境？**[在线演示](https://shengguowei.github.io/-AI-/)** —— 浏览器里直接打开，登录页点任意部门卡片即可进入。
+不想装环境？**[在线演示](https://wh-core-demo.app.workbuddy.host/?sharecode=LGY2T7KZHS)** —— 浏览器里直接打开，登录页点任意部门卡片即可进入。
 
 演示站是**只读**的：数据来自真实跑起来的静态快照（71 个页面、132 个接口响应，`demo/api-snapshot.json`），
 点得到、看得见、筛得了，但写操作不会落库，会明确提示。
@@ -37,6 +37,9 @@
 做法不复杂：构建时注入一层 `window.fetch` 包装，命中快照就直接返回，**一个请求都不发出去**。
 所以它没有后端、没有数据库、不会挂、不花钱——代价是数据冻结在录制那一刻。
 快照由 `demo/record_snapshot.py` 逐页访问真实服务录得，`demo/verify_demo.py` 负责巡检有没有页面失配。
+
+> 同一份产物在仓库启用 Pages 后也会自动发布（`.github/workflows/pages.yml`），
+> 仓库名换了不用改代码——base 从 `github.event.repository.name` 取。
 
 ## 60 秒跑起来
 
