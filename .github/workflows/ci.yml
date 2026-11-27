@@ -123,8 +123,12 @@ jobs:
 
       # 前端 dist 缺失时 test_serving 会静默 skip，这里只需要 dist 存在即可，
       # 不必重复跑一遍 npm build（那是 backend job 的事）。
+      # 但占位文件必须包含 <div id="root">：测试会校验深链兜底返回的确实是入口页，
+      # 写成空 <html></html> 会让 test_spa_fallback_still_serves_deep_links 断言失败。
       - name: 占位静态目录
-        run: mkdir -p apps/web/dist/assets && echo "<html></html>" > apps/web/dist/index.html
+        run: |
+          mkdir -p apps/web/dist/assets
+          printf '<html><body><div id="root"></div></body></html>' > apps/web/dist/index.html
 
       - name: 全量测试（PostgreSQL）
         run: python -m pytest -q -rs
