@@ -1,0 +1,114 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wh-agent-api
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    # 先起新的再停旧的：8000 端口上任何时刻都有可服务的 Pod。
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: wh-agent-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: wh-agent-api
+    spec:
+      serviceAccountName: wh-agent
+      automountServiceAccountToken: false
+      # uvicorn 收到 SIGTERM 会等在途请求结束，30s 足够；preStop 再垫 5s
+      # 让 Service 先把 endpoint 摘掉，避免"还在接流量就被杀"。
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: wh-agent-api
+      containers:
+        - name: api
+          image: ghcr.io/shengguowei/wh-agent:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: wh-agent-config
+            - secretRef:
+                name: wh-agent-secrets
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          # 请求=调度保证，上限=防单 Pod 打爆节点。Python 进程的常驻内存
+          # 主要被 SQLAlchemy + FastAPI 占住，512Mi 起、1Gi 封顶是实测水位。
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          # 启动探针放宽到 90s：首次建表 / 补列 / 灌种子都比稳态慢，
+          # 用 liveness 硬套会把"启动慢"误判成"死了"从而反复重启收不了场。
+          startupProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http
+            periodSeconds: 3
+            failureThreshold: 30
+          # 存活探针只探端口，不查数据库：库抖一下就让全部 Pod 重启，
+          # 等于把小故障放大成全站雪崩。
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # 就绪探针查 /api/v1/health：它会真的查库，库连不上就该摘流量。
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # 走 PG 时 data 只放附件与路由状态，emptyDir 足够（丢了可重建）。
+        # 若继续用 SQLite，prod overlay 必须换成 PVC——emptyDir 会让数据随 Pod 消失。
+        - name: data
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi

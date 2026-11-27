@@ -1,0 +1,53 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 生产：只改"与容量和暴露面有关"的差异，其余继承 base——
+# 让「预发验证过的东西 = 生产要跑的东西」尽可能成立。
+namespace: wh-agent-prod
+
+resources:
+  - ../../base
+
+images:
+  - name: ghcr.io/shengguowei/wh-agent
+    # 发布时必须换成不可变 tag（版本号或 git sha）；用 latest 会被 scripts/k8s_check.py 拦下。
+    newTag: 0.1.0
+
+patches:
+  - target:
+      kind: Deployment
+      name: wh-agent-api
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 3
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+          limits:
+            cpu: "2"
+            memory: 2Gi
+      # 生产必须打散到不同节点，宁可 Pending 也不要两副本落在一台机器上。
+      - op: add
+        path: /spec/template/spec/topologySpreadConstraints/0/whenUnsatisfiable
+        value: DoNotSchedule
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: wh-agent-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 3
+      - op: replace
+        path: /spec/maxReplicas
+        value: 8
+  - target:
+      kind: PodDisruptionBudget
+      name: wh-agent-api
+    patch: |-
+      - op: replace
+        path: /spec/minAvailable
+        value: 2

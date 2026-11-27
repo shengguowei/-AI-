@@ -10,6 +10,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# 默认给只读，pg-diag 那条诊断要回写 commit status，单独放开 statuses。
+permissions:
+  contents: read
+  statuses: write
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -35,8 +40,11 @@ jobs:
       - name: 静态检查
         run: python -m ruff check .
 
+      # import-linter 只提供控制台脚本，没有 `python -m lint_imports` 入口。
+      # scripts/ci.py 里早就绕开了这个坑，但这份 YAML 一直没跟着改，
+      # 所以第一次真跑 CI 就报 No module named lint_imports。
       - name: 分层依赖契约
-        run: python -m lint_imports
+        run: lint-imports
 
       # 顺序不能反：test_serving.py 验证 SPA 兜底与安全头，需要 dist 存在，
       # 否则这几条会静默 skip，CI 变绿但静态托管其实是坏的。
@@ -123,11 +131,82 @@ jobs:
 
       # 前端 dist 缺失时 test_serving 会静默 skip，这里只需要 dist 存在即可，
       # 不必重复跑一遍 npm build（那是 backend job 的事）。
+      # 但占位文件必须包含 <div id="root">：测试会校验深链兜底返回的确实是入口页，
+      # 写成空 <html></html> 会让 test_spa_fallback_still_serves_deep_links 断言失败。
       - name: 占位静态目录
-        run: mkdir -p apps/web/dist/assets && echo "<html></html>" > apps/web/dist/index.html
+        run: |
+          mkdir -p apps/web/dist/assets
+          printf '<html><body><div id="root"></div></body></html>' > apps/web/dist/index.html
 
       - name: 全量测试（PostgreSQL）
-        run: python -m pytest -q -rs
+        run: |
+          set +e
+          # --tb=short 而不是 --tb=line：line 模式只留异常消息的首行，
+          # pg_restore 的报错是「could not execute query:」+ 换行 + 具体语句，
+          # 首行正好把关键信息切掉了。
+          python -m pytest -q -rs -rf --tb=short > /tmp/pt.log 2>&1
+          code=$?
+          cat /tmp/pt.log
+          if [ $code -ne 0 ]; then
+            # Actions 日志要登录才能下载（匿名 API 返回 403）。把失败用例名和第一行
+            # 错误写进 commit status，匿名 GET /commits/<sha>/statuses 能读到，
+            # 省得为了看一眼失败原因反复推。description 上限 140 字符。
+            names=$(grep -E '^(FAILED|ERROR) ' /tmp/pt.log | head -2 \
+              | sed -E 's/^(FAILED|ERROR) //' | tr -d '"' | cut -c1-60 | tr '\n' ';')
+            line=$(grep -m1 -E '\.py:[0-9]+: ' /tmp/pt.log | tr -d '"' \
+              | sed -E 's#^.*[\\/]tests[\\/]#tests/#' | cut -c1-120)
+            post_status() {
+              body=$(python -c "import json,sys;print(json.dumps({'state':'failure','context':sys.argv[1],'description':sys.argv[2][:140]}))" "$1" "$2")
+              curl -s -X POST \
+                -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+                -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/${{ github.repository }}/statuses/${{ github.sha }}" \
+                -d "$body" > /dev/null || true
+            }
+            [ -n "$names" ] && post_status pg-diag "$names"
+            [ -n "$line" ] && post_status pg-error "$line"
+
+            # commit status 的 description 上限 140 字符，装不下多行报错。
+            # 注解（check-run annotations）匿名的 GET /check-runs/<id>/annotations 就能读到，
+            # 且不限长度——把日志尾部整体编码进去，省掉「推一次才看到一行」的来回。
+            python - > /tmp/annot.txt 2>/dev/null <<'PY' || true
+          import pathlib, urllib.parse
+          lines = pathlib.Path('/tmp/pt.log').read_text(encoding='utf-8', errors='replace').splitlines()
+          tail = '\n'.join(lines[-30:])[-3500:]
+          print('::error title=PG 失败上下文::' + urllib.parse.quote(tail))
+          PY
+            cat /tmp/annot.txt
+          fi
+          exit $code
 
       - name: 迁移演练（补列 + 幂等）
         run: python scripts/migrate_drill.py --pg-url "$DATABASE_URL"
+
+  # 清单也是一种代码：字段名写错要等到 apply 才发现，代价太大。
+  # 这里只渲染 + 静态断言，不需要集群，也不碰任何真实环境。
+  k8s:
+    name: K8s 清单自检
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 只用 kubectl 自带的 kustomize 渲染能力，不连集群。
+      - name: 安装 kubectl
+        run: |
+          curl -sSLo /tmp/kubectl "https://dl.k8s.io/release/v1.31.0/bin/linux/amd64/kubectl"
+          sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
+          kubectl version --client
+
+      - name: 安装 PyYAML
+        run: pip install --no-cache-dir pyyaml
+
+      # 不带 --strict：占位符是允许的（真实密钥不在仓库里），
+      # 但探针、资源上限、安全上下文、副本数、连接池预算这些必须成立。
+      - name: 清单自检
+        run: python scripts/k8s_check.py

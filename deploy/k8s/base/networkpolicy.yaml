@@ -1,0 +1,69 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  # 默认拒绝：新起的任何 Pod 都不自动获得连通性，要通必须显式加规则。
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: wh-agent-api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: wh-agent-api
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # 只接网关的流量，集群内其它 Pod 不能直连业务端口。
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8000
+    # 抓指标与探针（Prometheus 在 monitoring 命名空间）。
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 数据库
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: wh-agent-pg
+      ports:
+        - protocol: TCP
+          port: 5432
+    # 中台
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: wh-agent-hub
+      ports:
+        - protocol: TCP
+          port: 8088
+    # 模型直连 / 告警 webhook：只放通 443，其余出站一律拒绝
+    - ports:
+        - protocol: TCP
+          port: 443

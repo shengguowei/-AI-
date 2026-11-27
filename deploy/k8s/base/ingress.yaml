@@ -1,0 +1,28 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: wh-agent-api
+  annotations:
+    # 20MiB 与 upload_max_bytes 对齐：网关先拦掉，比让应用读到一半再报错强。
+    nginx.ingress.kubernetes.io/proxy-body-size: 20m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "60"
+    # AI 会话是流式的，关掉缓冲才不会把逐字输出攒成一坨。
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - wh-agent.example.com
+      secretName: wh-agent-tls
+  rules:
+    - host: wh-agent.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: wh-agent-api
+                port:
+                  name: http

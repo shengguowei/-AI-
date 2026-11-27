@@ -27,6 +27,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import sqlite3
@@ -226,6 +227,38 @@ def pg_backup(out_dir: Path, keep: int) -> Path:
     return target
 
 
+# pg_restore 17 起会先给自己的会话发一串 SET。其中 transaction_timeout 是 PG17 才有的
+# GUC：服务端是 PG16 及更早时，这条 SET 会整份恢复报「unrecognized configuration parameter」
+# 并以非零退出，尽管数据已经恢复完（stderr 会写 errors ignored on restore: 1）。
+#
+# 关键点：这条 SET 是 pg_restore 自己发的，**不在归档 TOC 里**（pg_restore -l 看不到），
+# 所以没法用 -L 剔除，只能判读 stderr。踩过这个坑，注释留在这里省下一个人两小时。
+_UNSUPPORTED_GUC = re.compile(r'unrecognized configuration parameter "([A-Za-z0-9_]+)"')
+_BENIGN_BLOCK = re.compile(
+    r'could not execute query: ERROR:\s+unrecognized configuration parameter "[A-Za-z0-9_]+"'
+    r"\s*\n\s*Command was: SET ",
+)
+
+_RESTORE_FLAGS = ("--clean", "--if-exists", "--no-owner", "--no-privileges")
+
+
+def _tolerable_restore_errors(stderr: str) -> list[str]:
+    """全部报错都是"目标库不认识的会话参数"时，返回这些参数名；否则返回空列表。
+
+    判定必须严格：只要有一条报错不是这个形状，就当恢复失败。
+    宁可让人来处理，也不能把「少恢复了一张表」咽下去。
+    """
+    blocks = [b for b in re.split(r"(?=pg_restore: error:)", stderr) if b.startswith("pg_restore: error:")]
+    if not blocks:
+        return []
+    params: list[str] = []
+    for block in blocks:
+        if not _BENIGN_BLOCK.search(block):
+            return []
+        params.extend(_UNSUPPORTED_GUC.findall(block))
+    return params
+
+
 def pg_restore_archive(path: Path, out_dir: Path) -> None:
     args, env = pg_dsn()
     info = _pg_inspect(path)
@@ -236,14 +269,19 @@ def pg_restore_archive(path: Path, out_dir: Path) -> None:
     safety = pg_backup(out_dir / "pre-restore", keep=3)
     print(f"当前库已另存：{safety}")
 
-    result = _pg_run(
-        [*pg_tool("pg_restore"), "--clean", "--if-exists", "--no-owner", "--no-privileges", *args],
-        env,
-        stdin=path.read_bytes(),
-    )
+    result = _pg_run([*pg_tool("pg_restore"), *_RESTORE_FLAGS, *args], env, stdin=path.read_bytes())
     if result.returncode != 0:
-        err = (result.stderr or b"").decode("utf-8", "replace").strip()[:300]
-        raise SystemExit(f"pg_restore 失败：{err}")
+        # 截断到 300 字符会正好砍在「could not execute query:」之后，
+        # 把真正出错的那条 SQL 丢掉；留 1200 字符够装下语句本身。
+        err = (result.stderr or b"").decode("utf-8", "replace").strip()
+        tolerated = _tolerable_restore_errors(err)
+        if not tolerated:
+            raise SystemExit(f"pg_restore 失败：{err[:1200]}")
+        print(
+            f"⚠ 目标库不认识会话参数 {', '.join(sorted(set(tolerated)))}：pg_restore 比服务端新。"
+            f"该 SET 只影响 pg_restore 自己的会话，不影响数据，已忽略。"
+            f"想消掉这条告警，把 pg_restore 换成与服务端同版本。"
+        )
     print(f"已恢复：{path.name} → {args[-1]}")
     print(f"  归档条目 {info['toc_entries']}")
 

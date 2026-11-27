@@ -1,0 +1,130 @@
+name: pages
+
+# 只做一件事：把前端构建成只读演示站，发到 GitHub Pages。
+# 演示数据是仓库里提交好的 demo/api-snapshot.json，构建过程不需要后端、不需要数据库，
+# 所以这一步永远是绿的，不会因为后端测试挂了就连带失败。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/web/**"
+      - "demo/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # 站点是否可用由 configure-pages 的真实结果决定，供 deploy 判断要不要跑
+    outputs:
+      pages_ready: ${{ steps.pages.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: 安装前端依赖
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+
+      - name: 构建（base 取仓库名，换仓库不用改代码）
+        working-directory: apps/web
+        env:
+          BASE: /${{ github.event.repository.name }}/
+        run: npx vite build --base="$BASE" --outDir=../../dist-demo --emptyOutDir
+
+      - name: 注入演示层
+        env:
+          BASE: /${{ github.event.repository.name }}/
+        run: python3 demo/build_demo.py --skip-build --base "$BASE"
+
+      # 先探一下站点是否已存在，顺便把 build_type / base 打进日志，方便排查错配。
+      - name: 探测 Pages 站点状态
+        id: pages_state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          code=$(curl -sS -o /tmp/pages.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/pages")
+          echo "status=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" = "200" ]; then
+            echo "站点已存在："
+            python3 -c "import json;d=json.load(open('/tmp/pages.json'));print('  build_type =',d.get('build_type'));print('  url        =',d.get('html_url'))"
+          else
+            echo "站点不存在或不可读（HTTP $code），交给 configure-pages 尝试自启用。"
+          fi
+
+      # enablement: true —— 仓库首次发布时 Pages 尚未启用，configure-pages 会尝试建站。
+      # 建站这一步用的是 GITHUB_TOKEN（GitHub App 安装令牌），平台不允许它调用
+      # 「创建 Pages 站点」，会返回 Resource not accessible by integration。
+      # 所以这里允许它失败：失败只代表"这次不发布"，不该把整个 CI 拖红。
+      # 站点启用后同一步会自动变绿并输出 base_path，deploy 随之启动。
+      - id: pages
+        uses: actions/configure-pages@v5
+        continue-on-error: true
+        with:
+          enablement: true
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.pages.outcome == 'success'
+        with:
+          path: dist-demo
+
+      # 站点没启用时：构建产物照旧是好的，只是不发。用 warning 而不是 error，
+      # 让分支上的红叉消失，同时把"该去点哪里"钉在 Job Summary 和注解里。
+      - name: 站点未启用，本次跳过发布
+        if: steps.pages.outcome != 'success'
+        env:
+          REPO: ${{ github.repository }}
+          PROBE: ${{ steps.pages_state.outputs.status }}
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## 构建成功，但没有发布：Pages 站点还没启用
+
+          装依赖 / 构建 / 注入演示层全部通过，\`dist-demo\` 已生成。
+          卡住的只有一件事——仓库的 Pages 站点不存在，而 \`GITHUB_TOKEN\`
+          无权创建站点（\`Resource not accessible by integration\`）。
+          探测接口返回：\`HTTP $PROBE\`。
+
+          启用方式（只需一次，需要仓库管理权限）：
+
+          1. 打开 https://github.com/$REPO/settings/pages
+          2. **Build and deployment → Source** 选 **GitHub Actions**，点 **Save**
+          3. 回到 Actions → pages → **Re-run all jobs**
+
+          启用后站点地址：https://$(echo $REPO | cut -d/ -f1).github.io/$(echo $REPO | cut -d/ -f2)/
+          EOF
+          echo "::warning title=Pages 站点未启用，本次跳过发布::打开 https://github.com/$REPO/settings/pages 把 Source 选为 GitHub Actions 并 Save，然后重跑本工作流。启用后本步骤会自动让位给正常发布。"
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.pages_ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: 记录站点地址
+        run: echo "已发布：${{ steps.deployment.outputs.page_url }}" >> "$GITHUB_STEP_SUMMARY"
