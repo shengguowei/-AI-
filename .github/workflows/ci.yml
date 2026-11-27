@@ -141,7 +141,10 @@ jobs:
       - name: 全量测试（PostgreSQL）
         run: |
           set +e
-          python -m pytest -q -rs -rf --tb=line > /tmp/pt.log 2>&1
+          # --tb=short 而不是 --tb=line：line 模式只留异常消息的首行，
+          # pg_restore 的报错是「could not execute query:」+ 换行 + 具体语句，
+          # 首行正好把关键信息切掉了。
+          python -m pytest -q -rs -rf --tb=short > /tmp/pt.log 2>&1
           code=$?
           cat /tmp/pt.log
           if [ $code -ne 0 ]; then
@@ -163,6 +166,17 @@ jobs:
             }
             [ -n "$names" ] && post_status pg-diag "$names"
             [ -n "$line" ] && post_status pg-error "$line"
+
+            # commit status 的 description 上限 140 字符，装不下多行报错。
+            # 注解（check-run annotations）匿名的 GET /check-runs/<id>/annotations 就能读到，
+            # 且不限长度——把日志尾部整体编码进去，省掉「推一次才看到一行」的来回。
+            python - > /tmp/annot.txt 2>/dev/null <<'PY' || true
+          import pathlib, urllib.parse
+          lines = pathlib.Path('/tmp/pt.log').read_text(encoding='utf-8', errors='replace').splitlines()
+          tail = '\n'.join(lines[-30:])[-3500:]
+          print('::error title=PG 失败上下文::' + urllib.parse.quote(tail))
+          PY
+            cat /tmp/annot.txt
           fi
           exit $code
 

@@ -242,7 +242,9 @@ def pg_restore_archive(path: Path, out_dir: Path) -> None:
         stdin=path.read_bytes(),
     )
     if result.returncode != 0:
-        err = (result.stderr or b"").decode("utf-8", "replace").strip()[:300]
+        # 截断到 300 字符会正好砍在「could not execute query:」之后，
+        # 把真正出错的那条 SQL 丢掉；留 1200 字符够装下语句本身。
+        err = (result.stderr or b"").decode("utf-8", "replace").strip()[:1200]
         raise SystemExit(f"pg_restore 失败：{err}")
     print(f"已恢复：{path.name} → {args[-1]}")
     print(f"  归档条目 {info['toc_entries']}")
