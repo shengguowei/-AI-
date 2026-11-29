@@ -13,7 +13,7 @@ help:
 	@echo "k8s-check   渲染 K8s 清单并做上线前静态自检（探针/资源/权限/容量）"
 	@echo "preflight   上线前自检：运行档位 / 母钥 / 备份新鲜度 / 磁盘 / K8s 清单"
 	@echo "preflight-strict  同上，按生产口径（--expect-prod --strict），WARN 也算失败"
-	@echo "install     创建 .venv 并安装依赖"
+	@echo "install     按 uv.lock 安装依赖（自动建 .venv；需先装 uv）"
 	@echo "migrate     初始化/升级数据库结构"
 	@echo "seed        导入演示数据集 sku_a_v1（含 SKU-A/SKU-B）"
 	@echo "reset       清库并重新 seed"
@@ -44,11 +44,15 @@ stop:
 status:
 	$(PY) scripts/launcher.py status
 
+# 依赖只从 uv.lock 装。`--locked` 会校验"锁文件与 pyproject 一致"，不一致就报错——
+# 改了声明忘了重锁，在本地就炸，别等到 CI 或镜像里。要升包先 `uv lock --upgrade-package <名字>`，
+# 单独提交一次，别让"装依赖"这一步顺手改掉别人的环境。
 install:
-	python -m venv .venv
-	$(PY) -m pip install --no-cache-dir -U pip
-	$(PY) -m pip install --no-cache-dir -e ".[dev,stores]"
-	cd apps/web && npm install
+	@command -v uv >/dev/null 2>&1 || { \
+		echo "缺 uv。装法：pip install uv（或 pipx install uv），见 PRODUCTION.md 3.5 A"; \
+		exit 1; }
+	uv sync --locked --extra dev --extra pg --extra stores
+	cd apps/web && npm ci --no-audit --no-fund
 
 migrate:
 	$(PY) scripts/init_db.py

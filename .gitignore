@@ -1,6 +1,9 @@
 __pycache__/
 *.pyc
 .venv/
+# 本地工具与校验用的隔离环境，都不入库
+.venv-lock/
+.uvtool/
 data/
 .env
 .pytest_cache/

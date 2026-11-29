@@ -30,12 +30,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
 
-      - name: 安装依赖
+      # 依赖由 uv.lock 决定。用 `--locked` 而不是 `--frozen`：前者会校验"锁与 pyproject 是否一致"，
+      # 改了声明却没重锁就直接报 The lockfile needs to be updated；后者只是照锁装、不校验。
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: 安装依赖（按 uv.lock）
         run: |
-          python -m pip install --upgrade pip
-          pip install --no-cache-dir -e ".[dev,stores]"
+          uv sync --locked --extra dev --extra stores
+          # 后面几十步都直接调 python / ruff / lint-imports；把 .venv 放到 PATH 最前，
+          # 不必逐条改成 `uv run`（改漏一条就会用回系统解释器，那种红最难看出原因）。
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: 静态检查
         run: python -m ruff check .
@@ -122,12 +131,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
 
-      - name: 安装依赖
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      # `pg` extra 只在切 PostgreSQL 时需要，但**CI 这个 job 必须装**：
+      # 缺驱动时测试连不上库、会静默跳过，job 变绿而实际一条 SQL 都没在 PG 上跑过。
+      - name: 安装依赖（按 uv.lock）
         run: |
-          python -m pip install --upgrade pip
-          pip install --no-cache-dir -e ".[dev,stores]" "psycopg[binary]>=3.1"
+          uv sync --locked --extra dev --extra pg --extra stores
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       # 前端 dist 缺失时 test_serving 会静默 skip，这里只需要 dist 存在即可，
       # 不必重复跑一遍 npm build（那是 backend job 的事）。
@@ -196,6 +212,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
       # 只用 kubectl 自带的 kustomize 渲染能力，不连集群。
       - name: 安装 kubectl
         run: |
@@ -203,8 +225,12 @@ jobs:
           sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
           kubectl version --client
 
-      - name: 安装 PyYAML
-        run: pip install --no-cache-dir pyyaml
+      # 这个 job 其实只用到 pyyaml，也走同一份锁：否则它会成为"另一个依赖真相"，
+      # 某天 pyyaml 大版本一升，这里绿、镜像红，或者反过来。
+      - name: 安装依赖（按 uv.lock）
+        run: |
+          uv sync --locked
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       # 不带 --strict：占位符是允许的（真实密钥不在仓库里），
       # 但探针、资源上限、安全上下文、副本数、连接池预算、
@@ -228,15 +254,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
 
-      - name: 安装依赖
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: 安装依赖（按 uv.lock）
         run: |
-          python -m pip install --upgrade pip
-          pip install --no-cache-dir -e ".[dev,stores]" pip-audit
+          uv sync --locked --extra dev --extra stores
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
+      # pip-audit 是审计工具，不进锁文件（它自己不参与运行）；`--with` 把它临时装进
+      # 项目环境，这样它审的是"我们真正发布的依赖"，而不是一个隔离的工具环境。
       - name: 后端依赖审计
-        run: pip-audit --skip-editable --progress-spinner off
+        run: uv run --locked --with pip-audit python -m pip_audit --skip-editable --progress-spinner off
 
       - uses: actions/setup-node@v4
         with:

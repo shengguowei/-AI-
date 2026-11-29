@@ -72,8 +72,9 @@ make start                          # 或 python scripts/launcher.py start
 python scripts/launcher.py start --port 8010 --no-browser --rebuild
 
 # 手动分步（想控制每一步时用）
-# stores = cryptography，店铺凭证加解密用；漏装则凭证接口 503（不回落明文），不是"功能没开"
-make install          # 或：python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev,stores]"
+# 依赖只从 uv.lock 装（含 pg / stores 两个 extra），版本不随"安装当天的 PyPI"漂移
+pip install uv        # 只装 uv 本身；下一步按锁文件装项目依赖
+make install          # 或：uv sync --locked --extra dev --extra pg --extra stores
 make migrate && make seed          # 空库首次启动其实会自动 seed
 make build-web && make dev         # http://127.0.0.1:8000
 ```

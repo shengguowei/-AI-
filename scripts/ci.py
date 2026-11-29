@@ -75,7 +75,9 @@ def main() -> int:
     )
     if probe.returncode != 0:
         print("✗ 缺少 cryptography（店铺凭证 AES-256-GCM 的加解密依赖）")
-        print("  安装：pip install -e '.[dev,stores]'")
+        print("  安装：uv sync --locked --extra dev --extra pg --extra stores")
+        print("  （依赖由 uv.lock 决定；用 pip install -e \".[dev,stores]\" 会绕过锁，")
+        print("   版本随当天 PyPI 漂移，本地与 CI 就对不上）")
         print("  说明：店铺域缺它时接口按设计返回 503、不回落明文，")
         print("       所以这 60 余条用例会红，而不是被跳过。")
         return 1
