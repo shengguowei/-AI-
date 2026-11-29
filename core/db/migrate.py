@@ -182,6 +182,10 @@ TYPE_WIDENINGS: list[tuple[str, str, str]] = [
     # partially_approved(18)：三级审批走到第二级时必然出现
     ("approval", "status", "VARCHAR(32)"),
     ("action_request", "status", "VARCHAR(32)"),
+    # 2026-11-29 CI 实测：`2026.11.28-store-credential-source`（34 字符）插不进去，
+    # 报 StringDataRightTruncation。这条必须在补列之前生效——补列本身要写这张台账，
+    # 台账写不进去，迁移就在中途断掉，PG 上等于整个启动失败。
+    ("schema_migration", "version", "VARCHAR(64)"),
 ]
 
 
@@ -289,6 +293,13 @@ def _record(session: Session, version: str, description: str, applied: list[str]
 
 def apply_migrations(engine: Engine, session: Session) -> dict[str, Any]:
     """返回 {applied: [...], skipped: [...]}，启动日志里会打出来。"""
+    # 顺序有讲究：先放宽列宽，再补列。补列本身要往 schema_migration 写台账，
+    # 台账的 version 列太窄时（PG 上 34 字符 > VARCHAR(32)）会在写台账处中断，
+    # 迁移只做了一半、还没有任何记录——比"完全没跑"更难排查。
+    widened = _widen_columns(engine, session)
+    if widened:
+        log.warning("放宽列宽：%s", ", ".join(widened))
+
     applied_versions = _applied_versions(session)
     added: list[str] = []
     skipped: list[str] = []
@@ -316,10 +327,6 @@ def apply_migrations(engine: Engine, session: Session) -> dict[str, Any]:
 
     # 补列之后要回填，否则老数据在指标窗口里是「不存在」的：
     # created_at 为 NULL 的行会被 coalesce 到业务时钟时间，时间旅行后就落到窗口外。
-    widened = _widen_columns(engine, session)
-    if widened:
-        log.warning("放宽列宽：%s", ", ".join(widened))
-
     created_indexes = _ensure_indexes(session)
     if created_indexes:
         log.warning("补建索引：%s", ", ".join(created_indexes))
