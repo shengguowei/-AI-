@@ -99,7 +99,7 @@ def list_alerts(
         stmt = stmt.where(AlertEvent.severity == severity)
     if code:
         stmt = stmt.where(AlertEvent.code == code)
-    return list(session.execute(stmt.order_by(AlertEvent.created_at.desc()).limit(limit)).scalars().all())
+    return list(session.execute(stmt.order_by(AlertEvent.created_at.desc(), AlertEvent.id.desc()).limit(limit)).scalars().all())
 
 
 def ack_alert(session: Session, alert_no: str, *, actor: str, note: str) -> AlertEvent:

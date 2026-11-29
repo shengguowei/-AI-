@@ -177,7 +177,7 @@ def list_files(
     if after or mode == "keyset":
         rows, pagination = paginate_keyset(ctx.session, stmt, AppFile.created_at, pg, cursor=after)
     else:
-        rows, pagination = paginate_stmt(ctx.session, stmt.order_by(AppFile.created_at.desc()), pg)
+        rows, pagination = paginate_stmt(ctx.session, stmt.order_by(AppFile.created_at.desc(), AppFile.id.desc()), pg)
     items = [_view(row) for row in rows]
     return respond(
         ctx,

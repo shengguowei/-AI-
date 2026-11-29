@@ -120,11 +120,11 @@ def list_items(
         stmt = stmt.where(ReviewItem.title.like(like) | ReviewItem.source_no.like(like) | ReviewItem.review_no.like(like))
 
     if scope == "done":
-        stmt = stmt.order_by(ReviewItem.decided_at.desc())
+        stmt = stmt.order_by(ReviewItem.decided_at.desc(), ReviewItem.id.desc())
     else:
         # 待办按到期时间升序：最急的排最上面。按创建时间排只会让人先看到
         # 刚来的单，而快超时的那张一直在下面。
-        stmt = stmt.order_by(ReviewItem.due_at.asc())
+        stmt = stmt.order_by(ReviewItem.due_at.asc(), ReviewItem.id)
     params = pg if pg.enabled else PageParams(page=1, page_size=limit)
     rows, pagination = paginate_stmt(ctx.session, stmt, params)
     items = [channel.item_view(row, now=now, actor=ctx.actor, role=ctx.role) for row in rows]

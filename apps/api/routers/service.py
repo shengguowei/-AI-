@@ -141,7 +141,7 @@ def tickets(
         # 只要最新的 10 条含少数 urgent，返回的就会少于 10 条，而且不报错。
         stmt = stmt.where(TaskTicket.priority == priority)
     params = pg if pg.enabled else PageParams(page=1, page_size=limit)
-    rows, pagination = paginate_stmt(ctx.session, stmt.order_by(TaskTicket.created_at.desc()), params)
+    rows, pagination = paginate_stmt(ctx.session, stmt.order_by(TaskTicket.created_at.desc(), TaskTicket.id.desc()), params)
     now = ctx.clock.now()
     items = [_row(row, now) for row in rows]
     return respond(

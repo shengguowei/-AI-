@@ -382,7 +382,7 @@ def approval_ledger(ctx: Ctx, status: str | None = None) -> dict:
     财务不批单，但必须能回答"这个月有多少钱在等批、有多少被驳回"。
     """
     ctx.require("read")
-    stmt = select(Approval).where(Approval.amount.is_not(None)).order_by(Approval.requested_at.desc())
+    stmt = select(Approval).where(Approval.amount.is_not(None)).order_by(Approval.requested_at.desc(), Approval.id.desc())
     if status:
         stmt = stmt.where(Approval.status == status)
     rows = ctx.session.execute(stmt).scalars().all()

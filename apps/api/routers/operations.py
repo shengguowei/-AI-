@@ -80,7 +80,7 @@ def _sku_signal(ctx: Ctx, sku: str) -> dict:
 def promotions(ctx: Ctx, status: str | None = None) -> dict:
     """促销方案列表。让利按成本口径测算，不含毛利——没有售价数据就不编售价。"""
     ctx.require("read")
-    stmt = select(PromotionPlan).order_by(PromotionPlan.start_date.desc())
+    stmt = select(PromotionPlan).order_by(PromotionPlan.start_date.desc(), PromotionPlan.id.desc())
     if status:
         stmt = stmt.where(PromotionPlan.status == status)
     rows = ctx.session.execute(stmt).scalars().all()
@@ -89,7 +89,7 @@ def promotions(ctx: Ctx, status: str | None = None) -> dict:
     items = []
     for row in rows:
         cost_row = ctx.session.execute(
-            select(Batch.unit_cost).where(Batch.sku == row.sku).order_by(Batch.first_received_at.desc()).limit(1)
+            select(Batch.unit_cost).where(Batch.sku == row.sku).order_by(Batch.first_received_at.desc(), Batch.id.desc()).limit(1)
         ).first()
         unit_cost = Decimal(str(cost_row[0] or 0)) if cost_row else Decimal("0")
         demand, _ = query_tools.get_demand_signal(tool_ctx, row.sku)

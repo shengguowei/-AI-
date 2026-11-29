@@ -79,7 +79,7 @@ def get_inventory_position(ctx: ToolContext, sku: str, warehouse_code: str | Non
     ).scalar_one_or_none()
     summary["box_qty"] = int(mapping.box_qty) if mapping else 50
     latest_batch = ctx.session.execute(
-        select(Batch).where(Batch.sku == sku).order_by(Batch.first_received_at.desc())
+        select(Batch).where(Batch.sku == sku).order_by(Batch.first_received_at.desc(), Batch.id.desc())
     ).scalars().first()
     summary["unit_cost"] = f"{q4(latest_batch.unit_cost):.4f}" if latest_batch else "0.0000"
     summary["transfer_capacity"] = int(
@@ -183,7 +183,7 @@ def get_inbound_orders(
         stmt = stmt.where(InboundOrder.warehouse_code == warehouse_code)
     if not include_received:
         stmt = stmt.where(InboundOrderLine.status.in_(["open", "in_transit", "arrived"]))
-    rows = ctx.session.execute(stmt.order_by(InboundOrderLine.expected_sellable_date)).all()
+    rows = ctx.session.execute(stmt.order_by(InboundOrderLine.expected_sellable_date, InboundOrderLine.id)).all()
     data = [
         {
             "po_no": order.po_no,
@@ -207,7 +207,7 @@ def get_supplier_leadtime(ctx: ToolContext, sku: str, supplier_id: str | None = 
         select(SupplierLeadtime, Supplier)
         .join(Supplier, Supplier.id == SupplierLeadtime.supplier_id)
         .where((SupplierLeadtime.sku == sku) | (SupplierLeadtime.sku.is_(None)))
-        .order_by(SupplierLeadtime.effective_from.desc())
+        .order_by(SupplierLeadtime.effective_from.desc(), SupplierLeadtime.id.desc())
     )
     if supplier_id:
         stmt = stmt.where(SupplierLeadtime.supplier_id == supplier_id)
@@ -305,7 +305,7 @@ def get_ledger_events(
     stmt = select(InventoryLedger).where(InventoryLedger.sku == sku, InventoryLedger.occurred_at >= since)
     if batch_id:
         stmt = stmt.where(InventoryLedger.batch_id == batch_id)
-    rows = ctx.session.execute(stmt.order_by(InventoryLedger.occurred_at)).scalars().all()
+    rows = ctx.session.execute(stmt.order_by(InventoryLedger.occurred_at, InventoryLedger.id)).scalars().all()
     data = [
         {
             "id": row.id,
@@ -365,7 +365,7 @@ def get_count_result(
         stmt = stmt.where(EventInbox.sku == sku)
     if warehouse_code:
         stmt = stmt.where(EventInbox.warehouse_code == warehouse_code)
-    rows = ctx.session.execute(stmt.order_by(EventInbox.occurred_at.desc())).scalars().all()
+    rows = ctx.session.execute(stmt.order_by(EventInbox.occurred_at.desc(), EventInbox.id.desc())).scalars().all()
     if count_task_id:
         rows = [row for row in rows if ((row.payload or {}).get("count_task_id") == count_task_id)]
     row = rows[0] if rows else None
@@ -510,7 +510,7 @@ def get_return_case(ctx: ToolContext, rma_no: str | None = None, case_id: str | 
     if row is None:
         return {"found": False}, _src(ctx, "oms:mock", "missing")
     qc = ctx.session.execute(
-        select(QcTask).where(QcTask.return_case_id == row.id).order_by(QcTask.created_at.desc())
+        select(QcTask).where(QcTask.return_case_id == row.id).order_by(QcTask.created_at.desc(), QcTask.id.desc())
     ).scalars().first()
     return (
         {
@@ -587,7 +587,7 @@ def get_return_reason_text(ctx: ToolContext, case_id: str) -> tuple[dict, Source
 # ---------------------------------------------------------------------------
 def latest_discrepancy_cases(ctx: ToolContext, limit: int = 20) -> list[dict]:
     rows = ctx.session.execute(
-        select(DiscrepancyCase).order_by(DiscrepancyCase.detected_at.desc()).limit(limit)
+        select(DiscrepancyCase).order_by(DiscrepancyCase.detected_at.desc(), DiscrepancyCase.id.desc()).limit(limit)
     ).scalars().all()
     return [
         {

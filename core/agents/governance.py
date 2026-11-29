@@ -55,7 +55,7 @@ def gate_status(session, *, window_hours: int = GATE_WINDOW_HOURS) -> dict[str, 
     """
     since = _now() - timedelta(hours=window_hours)
     latest = session.execute(
-        select(AiEvalRun).where(AiEvalRun.created_at >= since).order_by(AiEvalRun.created_at.desc()).limit(1)
+        select(AiEvalRun).where(AiEvalRun.created_at >= since).order_by(AiEvalRun.created_at.desc(), AiEvalRun.id.desc()).limit(1)
     ).scalar_one_or_none()
 
     if latest is None:
@@ -138,7 +138,7 @@ def request_release(
 
 
 def list_releases(session, limit: int = 20) -> list[dict[str, Any]]:
-    rows = session.execute(select(AiRelease).order_by(AiRelease.created_at.desc()).limit(limit)).scalars()
+    rows = session.execute(select(AiRelease).order_by(AiRelease.created_at.desc(), AiRelease.id.desc()).limit(limit)).scalars()
     return [
         {
             "release_no": row.release_no,
@@ -213,7 +213,7 @@ def add_sample_from_revision(
 
 def list_samples(session, limit: int = 50) -> list[dict[str, Any]]:
     rows = session.execute(
-        select(AiEvalSample).order_by(AiEvalSample.created_at.desc()).limit(limit)
+        select(AiEvalSample).order_by(AiEvalSample.created_at.desc(), AiEvalSample.id.desc()).limit(limit)
     ).scalars()
     return [
         {

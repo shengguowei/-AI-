@@ -117,7 +117,7 @@ def list_counts(
         )
     else:
         rows, pagination = paginate_stmt(
-            ctx.session, stmt.order_by(StockCount.created_at.desc()), pg
+            ctx.session, stmt.order_by(StockCount.created_at.desc(), StockCount.id.desc()), pg
         )
     items = [stock_docs.count_view(row) for row in rows]
     return respond(
@@ -249,7 +249,7 @@ def list_transfers(
     if sku:
         stmt = stmt.where(StockTransfer.sku == sku)
     rows, pagination = paginate_stmt(
-        ctx.session, stmt.order_by(StockTransfer.created_at.desc()), pg
+        ctx.session, stmt.order_by(StockTransfer.created_at.desc(), StockTransfer.id.desc()), pg
     )
     items = [stock_docs.transfer_view(row) for row in rows]
     return respond(
@@ -335,7 +335,7 @@ def list_scraps(
     if sku:
         stmt = stmt.where(StockScrap.sku == sku)
     rows, pagination = paginate_stmt(
-        ctx.session, stmt.order_by(StockScrap.created_at.desc()), pg
+        ctx.session, stmt.order_by(StockScrap.created_at.desc(), StockScrap.id.desc()), pg
     )
     items = [stock_docs.scrap_view(row) for row in rows]
     return respond(

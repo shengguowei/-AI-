@@ -51,7 +51,7 @@ def list_cases(
     total = ctx.session.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
     rows = (
         ctx.session.execute(
-            stmt.order_by(DiscrepancyCase.detected_at.desc()).limit(limit).offset(offset)
+            stmt.order_by(DiscrepancyCase.detected_at.desc(), DiscrepancyCase.id.desc()).limit(limit).offset(offset)
         )
         .scalars()
         .all()
@@ -133,7 +133,7 @@ def timeline(ctx: Ctx, case_id: str, window_days: int = 7) -> dict:
             }
         )
     tickets = ctx.session.execute(
-        select(TaskTicket).where(TaskTicket.discrepancy_id == case_id).order_by(TaskTicket.created_at.desc())
+        select(TaskTicket).where(TaskTicket.discrepancy_id == case_id).order_by(TaskTicket.created_at.desc(), TaskTicket.id.desc())
     ).scalars().all()
     for row in tickets:
         events.append(

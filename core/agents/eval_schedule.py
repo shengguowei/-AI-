@@ -23,7 +23,7 @@ from core.db.models import AiEvalRun
 
 def choose_baseline(session, *, exclude_run_no: str | None = None) -> str | None:
     """最近一次可当基线的评测号。block 的记录不能当基线。"""
-    stmt = select(AiEvalRun).order_by(AiEvalRun.created_at.desc()).limit(50)
+    stmt = select(AiEvalRun).order_by(AiEvalRun.created_at.desc(), AiEvalRun.id.desc()).limit(50)
     for row in session.execute(stmt).scalars():
         if row.run_no == exclude_run_no:
             continue

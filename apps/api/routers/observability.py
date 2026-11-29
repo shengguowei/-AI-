@@ -97,7 +97,7 @@ def run_timeline(ctx: Ctx, run_id: str) -> dict:
 
     events: list[dict[str, Any]] = []
     spans = ctx.session.execute(
-        select(TraceSpan).where(TraceSpan.run_id == run_id).order_by(TraceSpan.started_at)
+        select(TraceSpan).where(TraceSpan.run_id == run_id).order_by(TraceSpan.started_at, TraceSpan.id)
     ).scalars().all()
     for span in spans:
         events.append(

@@ -80,7 +80,7 @@ def lines(
     stmt = (
         select(InboundOrderLine, InboundOrder)
         .join(InboundOrder, InboundOrder.id == InboundOrderLine.inbound_order_id)
-        .order_by(InboundOrderLine.updated_at.desc())
+        .order_by(InboundOrderLine.updated_at.desc(), InboundOrderLine.id.desc())
         .limit(limit)
     )
     if state:

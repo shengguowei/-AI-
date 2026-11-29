@@ -74,7 +74,9 @@ def ledger(
         stmt = stmt.where(InventoryLedger.sku == sku)
     if batch_id:
         stmt = stmt.where(InventoryLedger.batch_id == batch_id)
-    rows = ctx.session.execute(stmt.order_by(InventoryLedger.occurred_at.desc()).limit(limit)).scalars().all()
+    rows = ctx.session.execute(
+        stmt.order_by(InventoryLedger.occurred_at.desc(), InventoryLedger.id.desc()).limit(limit)
+    ).scalars().all()
     return respond(
         ctx,
         [
@@ -104,7 +106,7 @@ def batches(ctx: Ctx, sku: str | None = None, warehouse_code: str | None = None)
         stmt = stmt.where(Batch.sku == sku)
     if warehouse_code:
         stmt = stmt.where(Batch.warehouse_code == warehouse_code)
-    rows = ctx.session.execute(stmt.order_by(Batch.first_received_at)).scalars().all()
+    rows = ctx.session.execute(stmt.order_by(Batch.first_received_at, Batch.id)).scalars().all()
     return respond(
         ctx,
         [
@@ -129,7 +131,7 @@ def batches(ctx: Ctx, sku: str | None = None, warehouse_code: str | None = None)
 def snapshots(ctx: Ctx, limit: int = Query(20, ge=1, le=100)) -> dict:
     ctx.require("read")
     rows = ctx.session.execute(
-        select(InventorySnapshot).order_by(InventorySnapshot.as_of.desc()).limit(limit)
+        select(InventorySnapshot).order_by(InventorySnapshot.as_of.desc(), InventorySnapshot.id.desc()).limit(limit)
     ).scalars().all()
     current = snapshot_service.current_version(ctx.session)
     return respond(

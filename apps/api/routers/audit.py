@@ -41,7 +41,7 @@ def action_logs(
     if after or mode == "keyset":
         rows, pagination = paginate_keyset(ctx.session, stmt, ActionLog.created_at, params, cursor=after)
     else:
-        rows, pagination = paginate_stmt(ctx.session, stmt.order_by(ActionLog.created_at.desc()), params)
+        rows, pagination = paginate_stmt(ctx.session, stmt.order_by(ActionLog.created_at.desc(), ActionLog.id.desc()), params)
     return respond(
         ctx,
         [
@@ -108,7 +108,7 @@ def replay(ctx: Ctx, run_id: str) -> dict:
         raise not_found("运行记录", run_id)
     tools = ctx.session.execute(select(ToolCall).where(ToolCall.run_id == run_id).order_by(ToolCall.seq)).scalars().all()
     log = ctx.session.execute(
-        select(ActionLog).where(ActionLog.run_id == run_id).order_by(ActionLog.created_at.desc())
+        select(ActionLog).where(ActionLog.run_id == run_id).order_by(ActionLog.created_at.desc(), ActionLog.id.desc())
     ).scalars().first()
     snapshots = sorted({item.snapshot_version for item in tools if item.snapshot_version})
     return respond(

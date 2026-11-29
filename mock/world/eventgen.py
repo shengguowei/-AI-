@@ -32,7 +32,7 @@ def _demand_by_sku(session: Session, sku: str, warehouse_code: str) -> int:
     rows = session.execute(
         select(SalesDaily.qty)
         .where(SalesDaily.sku == sku, SalesDaily.warehouse_code == warehouse_code)
-        .order_by(SalesDaily.stat_date.desc())
+        .order_by(SalesDaily.stat_date.desc(), SalesDaily.id.desc())
         .limit(30)
     ).scalars().all()
     if not rows:
@@ -49,7 +49,7 @@ def _consume(session: Session, sku: str, warehouse_code: str, qty: int, at: date
     batches = session.execute(
         select(Batch)
         .where(Batch.sku == sku, Batch.warehouse_code == warehouse_code)
-        .order_by(Batch.first_received_at)
+        .order_by(Batch.first_received_at, Batch.id)
     ).scalars().all()
     remaining = qty
     consumed = 0
@@ -59,7 +59,7 @@ def _consume(session: Session, sku: str, warehouse_code: str, qty: int, at: date
         segments = session.execute(
             select(BatchSegment)
             .where(BatchSegment.batch_id == batch.id, BatchSegment.sellable_status == "available")
-            .order_by(BatchSegment.created_at)
+            .order_by(BatchSegment.created_at, BatchSegment.id)
         ).scalars().all()
         for segment in segments:
             if remaining <= 0:

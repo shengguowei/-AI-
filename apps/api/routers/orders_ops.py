@@ -194,7 +194,7 @@ def channel_orders(
     if after or mode == "keyset":
         rows, pagination = paginate_keyset(ctx.session, stmt, ChannelOrder.ordered_at, pg, cursor=after)
     else:
-        rows, pagination = paginate_stmt(ctx.session, stmt.order_by(ChannelOrder.ordered_at.desc()), pg)
+        rows, pagination = paginate_stmt(ctx.session, stmt.order_by(ChannelOrder.ordered_at.desc(), ChannelOrder.id.desc()), pg)
     items = [_order_row(row, now) for row in rows]
     return respond(
         ctx,
@@ -233,7 +233,7 @@ def pending_ship(ctx: Ctx) -> dict:
         ctx.session.execute(
             select(ChannelOrder)
             .where(ChannelOrder.ship_status == "pending", ChannelOrder.fulfillment == "FBM")
-            .order_by(ChannelOrder.promised_ship_at.asc())
+            .order_by(ChannelOrder.promised_ship_at.asc(), ChannelOrder.id)
         ).scalars()
     )
     items = [_order_row(row, now) for row in rows]
@@ -381,7 +381,7 @@ def after_sales(ctx: Ctx, kind: str = Query("all", description="all / refund / r
         stmt = stmt.where(ChannelOrder.status == "refunded")
     elif kind == "return":
         stmt = stmt.where(ChannelOrder.status == "after_sale")
-    rows = list(ctx.session.execute(stmt.order_by(ChannelOrder.ordered_at.desc())).scalars())
+    rows = list(ctx.session.execute(stmt.order_by(ChannelOrder.ordered_at.desc(), ChannelOrder.id.desc())).scalars())
     items = []
     for row in rows:
         item = _order_row(row, now)
@@ -415,7 +415,7 @@ def tracking_board(ctx: Ctx) -> dict:
                 ChannelOrder.fulfillment == "FBM",
                 ChannelOrder.ship_status.in_(("shipped", "exception")),
             )
-            .order_by(ChannelOrder.shipped_at.asc())
+            .order_by(ChannelOrder.shipped_at.asc(), ChannelOrder.id)
         ).scalars()
     )
     items = []

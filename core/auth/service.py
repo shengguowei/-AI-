@@ -743,7 +743,7 @@ def set_role_permissions(
 
 
 def login_audits(session: Session, *, limit: int = 50, username: str | None = None) -> list[dict[str, Any]]:
-    stmt = select(LoginAudit).order_by(LoginAudit.at.desc()).limit(min(limit, 200))
+    stmt = select(LoginAudit).order_by(LoginAudit.at.desc(), LoginAudit.id.desc()).limit(min(limit, 200))
     if username:
         stmt = stmt.where(LoginAudit.username == username.strip().lower())
     return [

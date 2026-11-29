@@ -822,7 +822,7 @@ def run_eval(
 def list_runs(session, limit: int = 20) -> list[dict[str, Any]]:
     from sqlalchemy import desc
 
-    rows = session.execute(select(AiEvalRun).order_by(desc(AiEvalRun.created_at)).limit(limit)).scalars().all()
+    rows = session.execute(select(AiEvalRun).order_by(desc(AiEvalRun.created_at), AiEvalRun.id.desc()).limit(limit)).scalars().all()
     return [
         {
             "run_no": row.run_no,

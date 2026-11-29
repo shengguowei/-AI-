@@ -125,7 +125,7 @@ def _fx_latest(session) -> dict[tuple[str, str], tuple[Decimal, date]]:
     报表是给人看趋势的，不是用来做交割的。
     """
     out: dict[tuple[str, str], tuple[Decimal, date]] = {}
-    for row in session.execute(select(FinFxRate).order_by(FinFxRate.rate_date.desc())).scalars():
+    for row in session.execute(select(FinFxRate).order_by(FinFxRate.rate_date.desc(), FinFxRate.id.desc())).scalars():
         key = (row.base_ccy, row.quote_ccy)
         if key not in out:
             out[key] = (d(row.rate), row.rate_date)
@@ -427,7 +427,7 @@ def payable_pool(ctx: Ctx) -> dict:
         session.execute(
             select(FinPaymentRequest)
             .where(FinPaymentRequest.status.in_(["draft", "pending", "approved"]))
-            .order_by(FinPaymentRequest.due_date)
+            .order_by(FinPaymentRequest.due_date, FinPaymentRequest.id)
         ).scalars()
     )
 
@@ -494,7 +494,13 @@ def payment_requests(
     today = ctx.clock.today()
     fx = _fx_latest(session)
     partners = _partner_map(session)
-    rows = list(session.execute(select(FinPaymentRequest).order_by(FinPaymentRequest.apply_date.desc())).scalars())
+    rows = list(
+        session.execute(
+            select(FinPaymentRequest).order_by(
+                FinPaymentRequest.apply_date.desc(), FinPaymentRequest.id.desc()
+            )
+        ).scalars()
+    )
 
     by_status: dict[str, dict] = {}
     by_category: dict[str, dict] = {}
@@ -568,7 +574,7 @@ def _write_ledger(session, clock, partner: FinPartner, direction: str, amount: D
     last = session.execute(
         select(FinLedgerEntry)
         .where(FinLedgerEntry.partner_id == partner.id)
-        .order_by(FinLedgerEntry.occurred_at.desc())
+        .order_by(FinLedgerEntry.occurred_at.desc(), FinLedgerEntry.id.desc())
         .limit(1)
     ).scalar_one_or_none()
     balance = d(last.balance_after) if last else Z
@@ -657,7 +663,7 @@ def receipts(ctx: Ctx, status: str | None = None, source: str | None = None) -> 
     session = ctx.session
     fx = _fx_latest(session)
     partners = _partner_map(session)
-    rows = list(session.execute(select(FinReceipt).order_by(FinReceipt.received_date.desc())).scalars())
+    rows = list(session.execute(select(FinReceipt).order_by(FinReceipt.received_date.desc(), FinReceipt.id.desc())).scalars())
     by_status: dict[str, dict] = {}
     for row in rows:
         bucket = by_status.setdefault(row.status, {"status": row.status, "label": RECEIPT_STATUS.get(row.status, row.status), "count": 0, "amount": []})
@@ -728,7 +734,9 @@ def ledger(ctx: Ctx, partner_id: str | None = None, days: int = Query(90, ge=7, 
     today = ctx.clock.today()
     since = datetime.combine(today - timedelta(days=days), datetime.min.time(), tzinfo=UTC)
     partners = _partner_map(session)
-    stmt = select(FinLedgerEntry).where(FinLedgerEntry.occurred_at >= since).order_by(FinLedgerEntry.occurred_at.desc())
+    stmt = select(FinLedgerEntry).where(FinLedgerEntry.occurred_at >= since).order_by(
+        FinLedgerEntry.occurred_at.desc(), FinLedgerEntry.id.desc()
+    )
     if partner_id:
         stmt = stmt.where(FinLedgerEntry.partner_id == partner_id)
     rows = list(session.execute(stmt).scalars())
@@ -804,7 +812,7 @@ def settlements(ctx: Ctx, sf: StoreQ, status: str | None = None) -> dict:
     stmt = select(FinSettlement)
     if sf.active:
         stmt = stmt.where(FinSettlement.store_name.in_(sf.names))
-    rows = list(session.execute(stmt.order_by(FinSettlement.period_end.desc())).scalars())
+    rows = list(session.execute(stmt.order_by(FinSettlement.period_end.desc(), FinSettlement.id.desc())).scalars())
     by_channel: dict[str, dict] = {}
     for row in rows:
         bucket = by_channel.setdefault(
@@ -1078,7 +1086,7 @@ def invoices(ctx: Ctx, kind: str | None = None, status: str | None = None) -> di
     session = ctx.session
     fx = _fx_latest(session)
     partners = _partner_map(session)
-    rows = list(session.execute(select(FinInvoice).order_by(FinInvoice.invoice_date.desc())).scalars())
+    rows = list(session.execute(select(FinInvoice).order_by(FinInvoice.invoice_date.desc(), FinInvoice.id.desc())).scalars())
     by_kind: dict[str, dict] = {}
     for row in rows:
         bucket = by_kind.setdefault(row.kind, {"kind": row.kind, "count": 0, "amount": [], "tax": []})
@@ -1142,7 +1150,7 @@ def fx_rates(ctx: Ctx, base: str | None = None, days: int = Query(30, ge=7, le=1
     session = ctx.session
     today = ctx.clock.today()
     since = today - timedelta(days=days)
-    stmt = select(FinFxRate).where(FinFxRate.rate_date >= since).order_by(FinFxRate.rate_date.desc())
+    stmt = select(FinFxRate).where(FinFxRate.rate_date >= since).order_by(FinFxRate.rate_date.desc(), FinFxRate.id.desc())
     if base:
         stmt = stmt.where(FinFxRate.base_ccy == base.upper())
     rows = list(session.execute(stmt).scalars())
@@ -1378,7 +1386,7 @@ def expense_center(ctx: Ctx, period: str | None = None) -> dict:
     session = ctx.session
     partners = _partner_map(session)
     fx = _fx_latest(session)
-    rows = list(session.execute(select(FinExpense).order_by(FinExpense.created_at.desc())).scalars())
+    rows = list(session.execute(select(FinExpense).order_by(FinExpense.created_at.desc(), FinExpense.id.desc())).scalars())
     by_category: dict[str, dict] = {}
     by_period: dict[str, dict] = {}
     for row in rows:
@@ -1452,7 +1460,7 @@ def receivable_report(ctx: Ctx, sf: StoreQ) -> dict:
     stmt = select(FinSettlement)
     if sf.active:
         stmt = stmt.where(FinSettlement.store_name.in_(sf.names))
-    settlements = list(session.execute(stmt.order_by(FinSettlement.period_end)).scalars())
+    settlements = list(session.execute(stmt.order_by(FinSettlement.period_end, FinSettlement.id)).scalars())
 
     buckets: dict[str, dict] = {}
     for row in settlements:
@@ -1625,7 +1633,7 @@ def channel_orders(ctx: Ctx, sf: StoreQ, days: int = Query(30, ge=7, le=90)) -> 
     stmt = select(FinChannelOrder).where(FinChannelOrder.stat_date >= since)
     if sf.active:
         stmt = stmt.where(FinChannelOrder.store_name.in_(sf.names))
-    rows = list(session.execute(stmt.order_by(FinChannelOrder.stat_date)).scalars())
+    rows = list(session.execute(stmt.order_by(FinChannelOrder.stat_date, FinChannelOrder.id)).scalars())
     stores: dict[str, dict] = {}
     trend: dict[str, dict] = {}
     for row in rows:

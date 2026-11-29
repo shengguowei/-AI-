@@ -81,7 +81,7 @@ def pending_alerts(session: Session, *, limit: int = 20) -> list[AlertEvent]:
     stmt = (
         select(AlertEvent)
         .where(AlertEvent.notified_at.is_(None), AlertEvent.status != "closed")
-        .order_by(AlertEvent.created_at.asc())
+        .order_by(AlertEvent.created_at.asc(), AlertEvent.id)
         .limit(limit)
     )
     return list(session.execute(stmt).scalars().all())

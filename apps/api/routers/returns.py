@@ -69,7 +69,7 @@ def cases(
         stmt = stmt.where(ReturnCase.sku == sku)
     total = ctx.session.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
     rows = (
-        ctx.session.execute(stmt.order_by(ReturnCase.created_at.desc()).limit(limit).offset(offset))
+        ctx.session.execute(stmt.order_by(ReturnCase.created_at.desc(), ReturnCase.id.desc()).limit(limit).offset(offset))
         .scalars()
         .all()
     )
@@ -131,7 +131,7 @@ def detail(ctx: Ctx, case_id: str) -> dict:
     if not case.get("found"):
         raise not_found("退货单", case_id)
     qc_tasks = ctx.session.execute(
-        select(QcTask).where(QcTask.return_case_id == case_id).order_by(QcTask.created_at.desc())
+        select(QcTask).where(QcTask.return_case_id == case_id).order_by(QcTask.created_at.desc(), QcTask.id.desc())
     ).scalars().all()
     return respond(
         ctx,

@@ -124,7 +124,7 @@ def _spill_span(kwargs: dict[str, Any], exc: Exception) -> None:
 def span_tree(session: Session, trace_id: str) -> dict[str, Any]:
     """把扁平的 span 列表还原成树，前端直接渲染瀑布图。"""
     rows = session.execute(
-        select(TraceSpan).where(TraceSpan.trace_id == trace_id).order_by(TraceSpan.started_at, TraceSpan.seq)
+        select(TraceSpan).where(TraceSpan.trace_id == trace_id).order_by(TraceSpan.started_at, TraceSpan.seq, TraceSpan.id)
     ).scalars().all()
     if not rows:
         return {"trace_id": trace_id, "spans": [], "tree": [], "summary": {}}

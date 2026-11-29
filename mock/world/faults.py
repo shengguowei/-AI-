@@ -48,7 +48,7 @@ def _enabled(session: Session) -> list[MockFault]:
 
 def _batch(session: Session, batch_no: str | None) -> Batch | None:
     if not batch_no:
-        return session.execute(select(Batch).order_by(Batch.first_received_at.desc())).scalars().first()
+        return session.execute(select(Batch).order_by(Batch.first_received_at.desc(), Batch.id.desc())).scalars().first()
     return session.execute(select(Batch).where(Batch.batch_no == batch_no)).scalar_one_or_none()
 
 
@@ -128,7 +128,7 @@ def _late_arrival(session: Session, clock, params: dict) -> dict:
         stmt = stmt.join(InboundOrder, InboundOrder.id == InboundOrderLine.inbound_order_id).where(
             InboundOrder.po_no == params["po_no"]
         )
-    line = session.execute(stmt.order_by(InboundOrderLine.expected_sellable_date)).scalars().first()
+    line = session.execute(stmt.order_by(InboundOrderLine.expected_sellable_date, InboundOrderLine.id)).scalars().first()
     if line is None:
         return {"applied": False}
     if line.expected_sellable_date:

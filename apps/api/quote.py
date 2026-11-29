@@ -58,7 +58,7 @@ def collect(session: Session, sku: str, basis_date, basis_qty: int, base_currenc
         select(SupplierQuote, Supplier)
         .join(Supplier, Supplier.id == SupplierQuote.supplier_id)
         .where(SupplierQuote.sku == sku)
-        .order_by(SupplierQuote.valid_from.desc(), SupplierQuote.min_qty.desc())
+        .order_by(SupplierQuote.valid_from.desc(), SupplierQuote.min_qty.desc(), SupplierQuote.id.desc())
     ).all()
 
     candidates: list[dict[str, Any]] = []
