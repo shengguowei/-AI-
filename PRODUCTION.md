@@ -82,7 +82,7 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 
 顺序：**A → B** 是链式的，别跳；**F** 与它们无关可并行；**D、G** 等集群与值班表；**C** 等真实流量满两周；**E** 等容量触发。
 
-- [ ] **A 依赖版本锁定**：新增 `uv.lock`，改 Dockerfile / CI / Makefile 各一处
+- [x] **A 依赖版本锁定**：新增 `uv.lock`，改 Dockerfile / CI / Makefile 各一处
 - [ ] **B 漏洞扫描转硬门禁**（前置 A）：新增基线文件，CI 去掉 `continue-on-error`
 - [ ] **C SLO 与错误预算**（前置：真实流量 ≥ 2 周）：新增 `SLO.md` + 两条 burn-rate 告警
 - [ ] **D 日志聚合与 trace 后端**（前置：集群 + 日志平台）：代码侧只补 trace_id 注入
@@ -96,23 +96,34 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 对 **uv 的 universal 解析**不成立：它把平台相关的包按 marker 记在同一个文件里，两套系统用同一份锁、
 各装各的子集。所以这里用 uv，不必回头用 pip-tools 按平台出多份。
 
-顺带修一个现存问题：`Dockerfile` 第 39–41 行把依赖清单**手抄了一遍**，和 `pyproject.toml` 是两份，
-迟早会出现"本机能跑、镜像里缺包"。上锁文件正好把这两处合成一处。
+顺带修一个现存问题：`Dockerfile` 原先把依赖清单**手抄了一遍**（`pip install "fastapi>=..." ...`），
+和 `pyproject.toml` 是两份，迟早会出现"本机能跑、镜像里缺包"。上锁文件正好把这两处合成一处。
 
 1. `uv lock` 生成 `uv.lock`（覆盖 `dev` / `pg` / `stores` 三组 extra），入库。
-2. Dockerfile：`COPY pyproject.toml uv.lock README.md ./` → `uv sync --frozen --extra pg --extra stores`，
+2. Dockerfile：`COPY pyproject.toml uv.lock README.md ./` → `uv sync --locked --no-install-project --extra pg --extra stores`，
    删掉手抄的 `pip install` 那段。
-3. CI 里每次安装依赖加 `--frozen`；`Makefile` 的 `install` 同步。
+3. CI 每次安装依赖用 `--locked`；`Makefile install` 同步；前端从 `npm install` 改 `npm ci`。
 4. 升级单独提交：`uv lock --upgrade-package fastapi`，一个 PR 只升一个包。
+
+**`--locked` 不是 `--frozen`**（实测踩过）：`--frozen` 只是"照锁装、不校验"，锁与
+`pyproject` 已经脱节也照样装得出来；`--locked` 会校验，脱节时直接报
+`The lockfile at uv.lock needs to be updated, but --locked was provided`。要的是后者。
 
 **怎么算做完**
 - Windows 本机与 Linux CI 用同一份锁装出可运行的依赖，全量测试通过。
-- 只改 `pyproject.toml` 的范围、不跑 `uv lock`，CI 必须报错（`--frozen` 的语义就是不更新锁）。
+- 只改 `pyproject.toml` 的范围、不跑 `uv lock`，CI 必须报错（`--locked` 的语义就是校验一致性）。
 - `git diff uv.lock` 看得懂：升了哪几个包、各升到什么版本。
+
+**已落地（2026-11-29）**
+- `uv.lock`：50 个包，uv 0.13.10 解析；Dockerfile 的 uv 版本也写死同一个。
+- Dockerfile 删掉手抄的 `pip install`，改成 `COPY pyproject.toml uv.lock` + `uv sync --locked`。
+- CI 四个作业全部改 `uv sync --locked`；`Makefile install` 改 `uv sync --locked` + `npm ci`。
+- 验证：本机 Windows 与锁解析一致；分块跑 700+ 用例通过（全量结果见提交说明）。
 
 **坑**
 - `uv.lock` 的 diff 长，混在业务提交里没人 review 得进去，单独一条提交。
 - 镜像里不要同时留 `pip install` 与 `uv sync`，两套安装方式等于两份真相。
+- uv 自己也要写死版本（`uv==0.13.10`）：锁文件格式与解析行为随版本变，工具漂移等于锁漂移。
 
 #### B. 漏洞扫描转硬门禁
 

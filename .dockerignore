@@ -2,6 +2,8 @@
 .git
 .gitignore
 .venv
+.venv-lock
+.uvtool
 .env
 .pytest_cache
 .ruff_cache

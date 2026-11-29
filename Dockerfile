@@ -15,7 +15,11 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    TZ=UTC
+    TZ=UTC \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/app/.venv \
+    PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
 
@@ -28,17 +32,21 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml README.md ./
-COPY core/__init__.py core/__init__.py
-# redis：中台（apps/hub）的配额状态存储；psycopg：切 PostgreSQL 时用。
-# 两个都装在同一个镜像里，是因为 hub 与 api 共用这个镜像（见 docker-compose.yml）——
-# 分成两个镜像会让"版本对不上"变成一个新的故障源。
-# cryptography：店铺凭证的 AES-256-GCM 母钥加密（pyproject 的 `stores` extra）。
-# **镜像里必须装**：不装时凭证接口一律 503，表现是"店铺管理能打开、授权按钮点了报错"，
-# 排查会先怀疑平台凭证而不是少一个包。缺包不回落明文是刻意的，但生产镜像不该缺。
-RUN pip install --no-cache-dir "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.30" \
-    "sqlalchemy>=2.0.30,<2.1" "pydantic>=2.7,<3.0" "httpx>=0.27" "pyyaml>=6.0" \
-    "python-multipart>=0.0.9" "redis>=5.0" "psycopg[binary]>=3.1" "cryptography>=42"
+# 依赖由 `uv.lock` 决定，不由"构建当天的 PyPI"决定：锁文件里连 wheel 的 sha256 都写死了。
+# uv 自己也写死版本——锁文件的格式与解析行为随版本变化，让"装依赖"这一步也可复现。
+RUN pip install --no-cache-dir "uv==0.13.10"
+
+# 只拷声明与锁：依赖层能被缓存，改业务代码不会重装依赖
+COPY pyproject.toml uv.lock README.md ./
+# 两个 extra 都必须在镜像里：
+#   pg    —— psycopg，切 PostgreSQL 时用；
+#   stores—— cryptography，店铺凭证的 AES-256-GCM。缺它时凭证接口按设计一律 503
+#            （不回落明文），表现是"店铺管理能打开、授权按钮点了报错"，排查会先怀疑平台
+#            凭证而不是少一个包。缺包不回落明文是刻意的，但生产镜像不该缺。
+# 不装 dev extra：开发工具不该进运行镜像。
+# `--locked` 而不是 `--frozen`：前者会校验"锁文件与 pyproject 是否一致"，不一致直接失败；
+# 后者只是照锁装、不校验——构建出一个"锁定版本"的镜像却以为它对应现值，最容易骗过自己。
+RUN uv sync --locked --no-install-project --extra pg --extra stores
 
 COPY . .
 COPY --from=web /web/dist ./apps/web/dist
