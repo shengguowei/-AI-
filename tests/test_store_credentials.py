@@ -219,8 +219,14 @@ def test_audit_records_credential_change_without_secret(client: TestClient):
     """
     _put(client, "amazon", GOOD_ID, GOOD_SECRET)
     with session_scope() as session:
+        # 必须显式排序：PostgreSQL 对没有 ORDER BY 的查询不保证任何返回顺序，
+        # SQLite 恰好按插入顺序返回，于是"本地绿、CI 红"。排序键用 id 而不是
+        # created_at——created_at 是业务时间（可以被时间旅行改），id 是 ULID，
+        # 语义就是写入顺序，`core/obs/audit_chain.py` 的链序也用它。
         rows = session.execute(
-            select(ActionLog).where(ActionLog.decision == "store_credential_saved")
+            select(ActionLog)
+            .where(ActionLog.decision == "store_credential_saved")
+            .order_by(ActionLog.id)
         ).scalars().all()
     assert rows, "凭证保存必须留痕"
     latest = rows[-1]
