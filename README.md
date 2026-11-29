@@ -49,6 +49,7 @@
 > （`python demo/record_snapshot.py --base http://127.0.0.1:8010`，服务在跑即可），
 > 再用 `python demo/verify_demo.py` 巡检，
 > 否则演示站点到新页面会提示"这个接口没有录入演示快照"。
+> 完整步骤与已踩过的坑见 [`demo/RECORDING.md`](demo/RECORDING.md)。
 >
 > 店铺域在快照里是**完整可见**的：店铺清单、授权状态、令牌到期、本月订单与 GMV 都是录制时的真实响应。
 > 只有"点『去授权』跳平台登录页"这一步跑不了——OAuth 需要真实回调地址与平台侧应用，静态站没有服务端可以接。
