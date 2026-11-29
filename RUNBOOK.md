@@ -147,6 +147,23 @@ kubectl -n wh-agent-prod exec deploy/wh-agent-api -- tar -xzf /tmp/files.tar.gz 
 
 ---
 
+## 4.1 日志与链路（接采集器之后用）
+
+日志是 **stdout 一行一个 JSON**，不写文件——接 Loki / 云日志只要在集群侧挂采集器，
+代码不用改。要接 trace 后端（Jaeger / Tempo）时只加一个 OTLP exporter，`record_span`
+的调用点不动。
+
+三条现场要知道的事：
+
+1. **每行日志都带 `trace_id`**（中间件在请求入口绑一次，日志 Filter 统一注入）。
+   排一个具体请求：先拿响应头 `X-Trace-Id`，再去日志平台按这个值过滤。
+   它必须存成 structured metadata 而不是 label——高基数的 label 会把索引打爆。
+2. **`JSON` 里没有 `trace_id` 的行**只会出现在启动阶段（没有请求上下文）。
+   如果业务日志里成片缺失，说明有人在中间件之外直接调 logger，去查那条路径。
+3. **`data/spans_spill-<主机名>.jsonl`**：写库彻底失败时 span 的兜底落点。
+   多副本共用 RWX 卷，所以按 Pod 名分文件，避免半行 JSON 交错导致整行被丢。
+   恢复后可用它补录，处理完记得清掉。
+
 ## 5. 发布与回滚
 
 ```bash

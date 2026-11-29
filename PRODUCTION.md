@@ -86,7 +86,8 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 - [x] **B 漏洞扫描转硬门禁**（前置 A）：新增基线文件，CI 去掉 `continue-on-error`
 - [x] **C SLO 与错误预算**（前置：真实流量 ≥ 2 周）：新增 `SLO.md` + 两条 burn-rate 告警
       ——代码与规则已就位，**目标值待用真实流量校准**
-- [ ] **D 日志聚合与 trace 后端**（前置：集群 + 日志平台）：代码侧只补 trace_id 注入
+- [x] **D 日志聚合与 trace 后端**（前置：集群 + 日志平台）：代码侧只补 trace_id 注入
+      ——代码侧已就位，接采集器与 trace 后端属外部条件
 - [ ] **E 附件对象存储**（前置：容量触发）：新增 `S3FileStore` + 两处流式改造
 - [ ] **F 数据导出/删除权**（前置：法务口径）：新增两个接口 + `PrivacyRequest` 表
 - [ ] **G 混沌演练常态化**（前置：值班表）：每月 staging 演练 + 记录
@@ -205,6 +206,19 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 **怎么算做完**
 - 一条请求能在日志平台按 trace_id 捞到全部行（含业务行），在 trace 后端看到 span 树。
 - 把 trace 后端停掉，业务接口延迟与错误率不变。
+
+**已落地（2026-11-29，代码侧）**
+- `core/obs/logging_setup.py`：`trace_id` 由 ContextVar + `TraceIdFilter` 统一注入，
+  不再要求业务代码逐条写 `extra=`（全仓 50 多处 `log.*`，手写必漏，漏的那条恰好在最需要时断链）。
+  显式 extra 优先，避免中间件出口那条用请求头值被覆盖。
+- `apps/api/main.py`：只包住 `call_next` 这一段绑定/还原上下文；限流与 413 的提前返回本来就手写了 extra。
+- `core/obs/tracer.py`：`spans_spill` 按主机名分文件（`spans_spill-<host>.jsonl`）。
+  prod 是共享 RWX，多副本追加同一文件会交错，半行 JSON 在补录时只能整行丢弃。
+- `RUNBOOK.md` §4.1：接采集器与 trace 后端时现场要知道的三件事。
+- 单测 5 条 + 受中间件影响的 95 条用例（可观测性/契约/静态托管/鉴权）全部通过。
+
+**还没做完的部分**：接 Loki / Jaeger 本身是集群与选型问题，代码侧不需要再改；
+日志保留期、采样策略要与日志平台一起定。
 
 **坑**
 - 别把日志同时写 stdout 和文件，两份真相，采集器收哪份都不对。

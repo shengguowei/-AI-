@@ -75,7 +75,7 @@ from core.db.session import dispose_engine, get_session, init_engine
 from core.errors import ApiError, internal, rate_limited
 from core.ids import ulid
 from core.obs import audit_chain
-from core.obs.logging_setup import setup_logging
+from core.obs.logging_setup import bind_trace_id, reset_trace_id, setup_logging
 from core.obs.ratelimit import build_limiter
 from mock.adapters.mock_all import register_mock_adapters
 
@@ -423,6 +423,9 @@ def create_app() -> FastAPI:
                 headers={"X-Trace-Id": trace_id, "X-Elapsed-Ms": str(elapsed), "Retry-After": str(retry_after)},
             )
 
+        # 从这里开始到请求结束，所有日志自动带 trace_id（见 core/obs/logging_setup.py）。
+        # 只包住 call_next 这一段：限流/413 等提前返回的日志本来就手写了 extra，不需要上下文。
+        trace_token = bind_trace_id(trace_id)
         try:
             response = await call_next(request)
         except Exception:
@@ -436,6 +439,8 @@ def create_app() -> FastAPI:
             except Exception:  # noqa: BLE001 - 收尾失败不能盖住原始异常
                 log.exception("请求收尾失败", extra={"trace_id": trace_id, "path": path})
             raise
+        finally:
+            reset_trace_id(trace_token)
         elapsed = int((time.perf_counter() - started_perf) * 1000)
         response.headers["X-Trace-Id"] = trace_id
         response.headers["X-Elapsed-Ms"] = str(elapsed)
