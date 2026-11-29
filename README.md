@@ -4,8 +4,9 @@
 8 部门 12 角色权限 + 94 张表的业务底座**。金额全程十进制（后端 `Decimal` 四位小数、前端 BigInt 最小单位整数域），
 不出现浮点累加误差；每个结论都能点回来源行、快照版本与执行链路。
 
-[![在线演示](https://img.shields.io/badge/demo-在线试用-2f6feb)](https://wh-core-demo.app.workbuddy.host/?sharecode=LGY2T7KZHS)
-[![ci](https://github.com/shengguowei/-AI-/actions/workflows/ci.yml/badge.svg)](https://github.com/shengguowei/-AI-/actions/workflows/ci.yml)
+[![在线演示](https://img.shields.io/badge/demo-在线试用-2f6feb)](https://shengguowei.github.io/AI-cross-border-marketplace/)
+[![pages](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/pages.yml/badge.svg)](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/pages.yml)
+[![ci](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/ci.yml/badge.svg)](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/ci.yml)
 ![coverage](https://img.shields.io/badge/coverage%20gate-80%25-brightgreen)
 ![tests](https://img.shields.io/badge/tests-949-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
