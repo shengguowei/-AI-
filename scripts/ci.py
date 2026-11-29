@@ -85,6 +85,19 @@ def main() -> int:
         ("分层依赖契约", contracts, None, True),
     ]
 
+    # 演示站的提交物闸门。快照被坏录制覆盖、或 base 被 Git Bash 转成 Windows 路径，
+    # 这两类问题在本地构建日志里都看不出来（退出码 0、产物也在），只有打开站点才知道。
+    # 纯 JSON 校验 + 纯函数单测，加起来两秒，所以排在测试之前当第一道门。
+    # 主仓没有 demo/ 目录，这里自动跳过。
+    if (ROOT / "demo").exists():
+        stages.append(("演示快照闸门", [PY, "demo/check_snapshot.py"], None, True))
+        stages.append((
+            "演示护栏单测",
+            [PY, "-m", "pytest", "tests/test_demo_guards.py", "-p", "no:cacheprovider"],
+            None,
+            True,
+        ))
+
     # 前端构建排在测试之前：test_serving.py 要验证 SPA 兜底与安全头，
     # 没有 dist 就会静默 skip —— 「跳过」在 CI 里等于没测。
     web = ROOT / "apps" / "web"

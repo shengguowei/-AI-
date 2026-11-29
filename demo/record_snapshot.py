@@ -12,6 +12,10 @@
     python demo/record_snapshot.py --base http://127.0.0.1:8010
 前置：
     后端已起、已 init_db + seed，账号 admin / Demo@2026 可登录。
+
+写盘守卫：录完先判断条数，低于 100 条、或比上一版缩水超过 20%，就**不写文件**并
+返回 2，原快照保持不动。确实要变少时加 --allow-shrink（条数下限仍生效）。
+原因与排查见 demo/PITFALLS.md。
 """
 
 from __future__ import annotations
@@ -31,6 +35,43 @@ OUT = ROOT / "demo" / "api-snapshot.json"
 # 单条响应体上限。个别报表接口一次返回几千行，全录进来会让快照膨胀到几十 MB，
 # 而演示站没人真的翻第 40 页。超限的直接丢弃，前端会走"空列表"兜底。
 MAX_BODY_BYTES = 400 * 1024
+
+# 写盘守卫。原先这个脚本录完就无条件覆盖 api-snapshot.json，于是"前端产物是占位
+# 文件"那种坏跑会把 139 条的基线换成 9 条，而退出码仍然是 0——见 PITFALLS.md 坑 1。
+# 两个阈值都留了余量：正常增删页面在 10% 以内，跌破 100 条或缩水超过 20% 不可能是
+# "页面变少了"，只会是录制环境出了问题（库没灌数、登录失败、页面报错）。
+MIN_ROUTES = 100
+MAX_SHRINK = 0.2
+
+
+def snapshot_problem(
+    count: int,
+    previous: int,
+    min_routes: int = MIN_ROUTES,
+    max_shrink: float = MAX_SHRINK,
+    allow_shrink: bool = False,
+) -> str | None:
+    """判断这次录制该不该写盘。返回原因（不该写）或 None（可以写）。
+
+    纯函数，不碰文件，便于单测直接构造边界值。
+    """
+    if count < min_routes:
+        return (
+            f"只录到 {count} 条响应，低于下限 {min_routes}。"
+            "最常见的原因是 apps/web/dist 是占位文件、或后端没起来——"
+            "此时页面能打开但不发请求，脚本不会报错（PITFALLS.md 坑 1）"
+        )
+    if allow_shrink or not previous:
+        return None
+    floor = int(previous * (1 - max_shrink))
+    if count < floor:
+        return (
+            f"这次 {count} 条，比上一版 {previous} 条少了 "
+            f"{previous - count} 条（超过 {max_shrink:.0%}）。"
+            "若是真的删了页面，加 --allow-shrink 重跑；否则先查录制环境（PITFALLS.md 坑 4）"
+        )
+    return None
+
 
 
 def scrub(text: str) -> str:
@@ -88,6 +129,23 @@ def main() -> int:
     ap.add_argument("--password", default="Demo@2026")
     ap.add_argument("--wait-ms", type=int, default=2200)
     ap.add_argument("--out", default=str(OUT))
+    ap.add_argument(
+        "--min-routes",
+        type=int,
+        default=MIN_ROUTES,
+        help=f"低于这个条数就不写盘（默认 {MIN_ROUTES}）",
+    )
+    ap.add_argument(
+        "--max-shrink",
+        type=float,
+        default=MAX_SHRINK,
+        help=f"相对上一版允许缩水的比例，超过就不写盘（默认 {MAX_SHRINK:.0%}）",
+    )
+    ap.add_argument(
+        "--allow-shrink",
+        action="store_true",
+        help="确实要变少时用（例如页面被删了），跳过缩水检查；条数下限仍然生效",
+    )
     args = ap.parse_args()
 
     from playwright.sync_api import sync_playwright
@@ -212,7 +270,25 @@ def main() -> int:
     # 演示站里任何账号密码都会命中这条，回到同一个管理员身份——是刻意的，
     # 免得访客以为要注册才能看。
     payload["routes"]["POST /api/v1/auth/login"] = {"status": 200, "body": auth}
+
     out = pathlib.Path(args.out)
+    # 写盘守卫放在写之前：一旦写下去，上一版好数据就没了（快照是提交物，
+    # git 里还能找回，但"坏数据已经进了 CI 的产物"这件事会持续到有人发现为止）。
+    previous = 0
+    if out.exists():
+        try:
+            previous = len(json.loads(out.read_text(encoding="utf-8"))["routes"])
+        except (json.JSONDecodeError, KeyError, TypeError):
+            previous = 0
+    problem = snapshot_problem(
+        len(payload["routes"]), previous, args.min_routes, args.max_shrink, args.allow_shrink
+    )
+    if problem:
+        print(f"\n✗ 拒绝写盘：{problem}", flush=True)
+        print(f"  原快照未改动：{out}（上一版 {previous} 条）", flush=True)
+        print("  确认要覆盖：加 --allow-shrink；只想查原因：见 demo/PITFALLS.md", flush=True)
+        return 2
+
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 

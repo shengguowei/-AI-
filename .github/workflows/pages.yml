@@ -32,6 +32,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 快照是提交物，坏了要在这里就拦住，别等构建完才发现站点是空的。
+      # 纯 stdlib 校验，几毫秒；放在装依赖之前，失败得最快。
+      - name: 校验快照（静态闸门）
+        run: python3 demo/check_snapshot.py
+
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -52,6 +57,26 @@ jobs:
         env:
           BASE: /${{ github.event.repository.name }}/
         run: python3 demo/build_demo.py --skip-build --base "$BASE"
+
+      # 构建成功不等于站点能看：前端一改，录好的快照就可能和组件对不上，
+      # 表现是某页空白、某块数据消失，构建日志里一点痕迹都没有。
+      # 这一步逐页打开，异常即红——deploy 依赖 build 成功，所以发不出去。
+      - name: 安装巡检浏览器
+        run: |
+          python3 -m pip install --no-cache-dir "playwright>=1.44"
+          python3 -m playwright install --with-deps chromium
+
+      - name: 巡检构建产物（逐页打开，异常即失败）
+        run: |
+          cd dist-demo
+          python3 -m http.server 8020 --bind 127.0.0.1 >/tmp/http.log 2>&1 &
+          cd ..
+          for _ in $(seq 1 30); do
+            if curl -sf -o /dev/null http://127.0.0.1:8020/; then break; fi
+            sleep 1
+          done
+          # 空 channel = 用刚装的内核；runner 上没有 Edge
+          python3 demo/verify_demo.py --base http://127.0.0.1:8020 --channel ""
 
       # 先探一下站点是否已存在，顺便把 build_type / base 打进日志，方便排查错配。
       - name: 探测 Pages 站点状态

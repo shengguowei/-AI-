@@ -197,12 +197,30 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8010/api/v1/stores/cr
 grep -c 'G:\\' demo/api-snapshot.json
 ```
 
-## 还值得补的三道护栏
+## 三道护栏已经进 CI
 
-目前的防护全靠人记住上表，下面三件事可以把它变成代码：
+上面这张清单原来靠人记，现在是代码 + CI 步骤。跑起来是这样：
 
-1. `record_snapshot.py`：条数低于阈值时非零退出且**不写文件**（防坑 1 污染基线）；
-2. `build_demo.py`：`--base` 里出现 Windows 盘符就直接报错退出（防坑 3）；
-3. CI 里跑一次 `verify_demo.py`（目前是人工触发，页面失配不会被自动发现）。
+| 护栏 | 实现 | 什么时候跑 | 触发条件 |
+|---|---|---|---|
+| 快照体检 | `demo/check_snapshot.py` | pages 构建前、本地 `scripts/ci.py` | 条数 < 100、缺店铺/登录端点、`master_key_ready` 非 true、出现本机绝对路径 |
+| 录制写盘守卫 | `record_snapshot.snapshot_problem` | 每次 `record_snapshot.py` 结束前 | 条数 < 100，或比上一版缩水 > 20% ⇒ **不写文件**、退出码 2 |
+| base 校验 | `build_demo.normalize_base` | 每次构建 | `--base` 带盘符 / 反斜杠 / `file:` / 不以 `/` 开头 |
+| 逐页巡检 | `demo/verify_demo.py` | pages 构建后、**发布前** | 任一页白屏、卡加载、JS 异常、内容过少 |
+
+最后一条是关键：巡检放在 `deploy` 之前，build 失败就没有 artifact，Deploy 自然不会跑——
+所以坏站点发不出去，而不是"发上去之后再补救"。
+
+手动跑（本地）：
+
+```bash
+.venv/Scripts/python.exe demo/check_snapshot.py                 # 快照体检，几毫秒
+.venv/Scripts/python.exe -m pytest tests/test_demo_guards.py -q # 护栏自身的单测（27 条）
+.venv/Scripts/python.exe scripts/ci.py                          # 全套，含上面两项
+```
+
+护栏本身也有单测，因为闸门错了比没闸门更糟：要么放行坏数据，要么把好数据拦下来。
+`tests/test_demo_guards.py` 覆盖了三条护栏的边界值（比如 `105/139` 触发缩水、`9/139`
+即使加 `--allow-shrink` 也不放行、`D:/repo` 被 base 校验拦下并提示 `MSYS_NO_PATHCONV`）。
 
 完整录制流程见 [`RECORDING.md`](RECORDING.md)。

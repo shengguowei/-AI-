@@ -47,6 +47,9 @@ curl -s -X POST http://127.0.0.1:8010/api/v1/auth/login \
 .venv/Scripts/python.exe demo/record_snapshot.py --base http://127.0.0.1:8010
 ```
 
+写盘前有守卫：条数低于 100、或比上一版缩水超过 20%，**不写文件**并退出 2
+（原快照保持不动）。真删了页面才加 `--allow-shrink`，条数下限仍然生效。
+
 完成后看快照条数（当前基线 **139 条响应 / 122 个接口路径**，含 4 个 `/stores*`）：
 
 ```bash

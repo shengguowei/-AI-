@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,31 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEB = ROOT / "apps" / "web"
 DEMO = ROOT / "demo"
 OUT = ROOT / "dist-demo"
+
+
+def normalize_base(raw: str) -> str:
+    """把 --base 归一成 `/xxx/`；被路径转换过的直接报错。
+
+    坑 3：Git Bash（MSYS2）会把以 `/` 开头的参数当 POSIX 路径，转成 Windows 绝对路径。
+    `--base /` 到 Python 里已是 `D:/Program Files/PortableGit/`，产物里 shim 的引用
+    随之指向本机，本地预览白屏、线上 404，而构建本身不报错。
+
+    这里宁可报错也不猜：看见盘符、反斜杠或 file: 前缀，就说明调用方式不对，
+    猜出来的 base 只会把错误推到更晚的地方。
+    """
+    value = raw.strip()
+    if re.match(r"^[A-Za-z]:", value):
+        raise ValueError(
+            f"--base 被转成 Windows 路径了：{value!r}。"
+            "Git Bash 下请用 `--base=/...` 并加环境变量 MSYS_NO_PATHCONV=1"
+        )
+    if "\\" in value:
+        raise ValueError(f"--base 不能含反斜杠：{value!r}，部署路径必须用 /")
+    if value.startswith("file:"):
+        raise ValueError(f"--base 不能是 file: 协议：{value!r}")
+    if not value.startswith("/"):
+        raise ValueError(f"--base 必须以 / 开头：{value!r}")
+    return value.rstrip("/") + "/"
 
 
 def run(cmd: list[str], cwd: pathlib.Path) -> None:
@@ -42,9 +68,14 @@ def npm() -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", default="/", help="部署路径前缀，如 /-AI-/")
+    ap.add_argument("--base", default="/", help="部署路径前缀，如 /my-repo/（必须 / 开头 / 结尾）")
     ap.add_argument("--skip-build", action="store_true", help="复用已有 apps/web/dist")
     args = ap.parse_args()
+
+    try:
+        args.base = normalize_base(args.base)
+    except ValueError as exc:
+        sys.exit(f"✗ {exc}")
 
     snapshot = DEMO / "api-snapshot.json"
     if not snapshot.exists():
