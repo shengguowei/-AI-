@@ -32,7 +32,8 @@ jobs:
           python-version: "3.12"
 
       # 依赖由 uv.lock 决定。用 `--locked` 而不是 `--frozen`：前者会校验"锁与 pyproject 是否一致"，
-      # 改了声明却没重锁就直接报 The lockfile needs to be updated；后者只是照锁装、不校验。
+      # 改了声明却没重锁就直接报 The lockfile needs to be updated；后者只是照锁装、不校验，
+      # 能装出一个"看起来锁定"但已经和声明脱节的环境。
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.13.10"
@@ -239,15 +240,13 @@ jobs:
         run: python scripts/k8s_check.py
 
   # 供应链：依赖里的已知漏洞不会让代码变红，只会让线上多一个入口。
-  # 现阶段是**观察模式**（continue-on-error）：先让基线暴露出来，
-  # 把无补丁可打的项登记进 --ignore-vuln 之后再转为门禁——
-  # 一上来就硬拦，第一个红会是"某个传递依赖刚公布漏洞"，
-  # 而那时阻塞发布并不能让上游更快修。
+  # 现在是**门禁**（不再是观察模式）。能长期保持门禁的前提是有一条带期限的豁免通道：
+  # 确实修不了的漏洞登记进 security/audit-baseline.txt，每条写复核日期，到期脚本自己失败。
+  # 只靠 continue-on-error 的"观察"最后没人看；只硬拦不给通道，大家会学去点重跑。
   supply-chain:
-    name: 依赖漏洞扫描（观察）
+    name: 依赖漏洞扫描（门禁）
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
@@ -268,8 +267,10 @@ jobs:
 
       # pip-audit 是审计工具，不进锁文件（它自己不参与运行）；`--with` 把它临时装进
       # 项目环境，这样它审的是"我们真正发布的依赖"，而不是一个隔离的工具环境。
-      - name: 后端依赖审计
-        run: uv run --locked --with pip-audit python -m pip_audit --skip-editable --progress-spinner off
+      # 之所以调脚本而不是直接调 pip-audit：脚本会先校验基线的复核日期，
+      # 顺手把 --ignore-vuln 组装出来——基线过期时先红，不会出现"审计通过、豁免全过期"。
+      - name: 后端依赖审计（基线外即失败）
+        run: uv run --locked --with pip-audit python scripts/audit.py
 
       - uses: actions/setup-node@v4
         with:
