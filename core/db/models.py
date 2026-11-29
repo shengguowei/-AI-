@@ -1236,7 +1236,11 @@ class SchemaMigration(Base):
 
     __tablename__ = "schema_migration"
     id: Mapped[str] = _id()
-    version: Mapped[str] = mapped_column(String(32), unique=True)
+    # 64 而不是 32：版本号是「日期-主题」的自解释串，`2026.11.28-store-credential-source`
+    # 已经 34 字符。SQLite 不校验 VARCHAR 长度，写超了照样成功，所以本地与 SQLite 作业
+    # 全绿——换到 PostgreSQL 就在「写台账」这一步 StringDataRightTruncation 直接失败，
+    # 而且失败点在迁移器自己身上，看起来像"迁移有 bug"，实际只是列太窄。
+    version: Mapped[str] = mapped_column(String(64), unique=True)
     description: Mapped[str] = mapped_column(String(200), default="")
     applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
