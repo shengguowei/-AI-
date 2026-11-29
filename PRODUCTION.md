@@ -83,8 +83,9 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 顺序：**A → B** 是链式的，别跳；**F** 与它们无关可并行；**D、G** 等集群与值班表；**C** 等真实流量满两周；**E** 等容量触发。
 
 - [x] **A 依赖版本锁定**：新增 `uv.lock`，改 Dockerfile / CI / Makefile 各一处
-- [ ] **B 漏洞扫描转硬门禁**（前置 A）：新增基线文件，CI 去掉 `continue-on-error`
-- [ ] **C SLO 与错误预算**（前置：真实流量 ≥ 2 周）：新增 `SLO.md` + 两条 burn-rate 告警
+- [x] **B 漏洞扫描转硬门禁**（前置 A）：新增基线文件，CI 去掉 `continue-on-error`
+- [x] **C SLO 与错误预算**（前置：真实流量 ≥ 2 周）：新增 `SLO.md` + 两条 burn-rate 告警
+      ——代码与规则已就位，**目标值待用真实流量校准**
 - [ ] **D 日志聚合与 trace 后端**（前置：集群 + 日志平台）：代码侧只补 trace_id 注入
 - [ ] **E 附件对象存储**（前置：容量触发）：新增 `S3FileStore` + 两处流式改造
 - [ ] **F 数据导出/删除权**（前置：法务口径）：新增两个接口 + `PrivacyRequest` 表
@@ -139,6 +140,16 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 - 故意把一个包降到已知有漏洞的版本，CI 变红，报错里能直接看到 ID 与修复版本。
 - 基线里每条都有复核日期，且有一条检查（preflight 或测试）在日期过期时报出来。
 
+**已落地（2026-11-29）**
+- `scripts/audit.py`：先校验基线复核日期，再按 ID 生成 `--ignore-vuln`，最后跑 pip-audit。
+  顺序是刻意的——基线过期时先失败，避免"审计通过、豁免全过期"这种假绿。
+- `security/audit-baseline.txt`：当前 **0 条**（用锁定环境实测无已知漏洞），
+  也就是 §3.4 里说的"基线清零"状态，门禁可以硬拦。以后加条目必须写复核日期与不能修的理由。
+- CI `supply-chain` 去掉 `continue-on-error`，改为 `uv run --with pip-audit python scripts/audit.py`；
+  `make audit` 本地可跑。前端保留 `npm audit --omit=dev --audit-level=high`
+  （实测有 1 个 moderate 在 echarts，按策略不阻塞，收紧时要单独决定）。
+- 单测 6 条：基线可解析、无过期条目、格式错/日期错要报错、过期条目会被点名。
+
 **坑**
 - `--ignore-vuln` 按 **ID** 忽略，同一个包报出新 ID 仍然会红——这是想要的行为，别改成一包一忽略。
 
@@ -159,6 +170,18 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 **怎么算做完**
 - recording rule 能算出 SLI，数值与 `/observability/metrics` 对得上。
 - 人为制造失败率，两档告警在演练中都能触发，且能指到具体 burn-rate 图。
+
+**已落地（2026-11-29，代码侧）**
+- `core/obs/slo.py` + `GET /observability/slo`：三个 SLI、28 天滚动预算、1h/6h 烧穿速度。
+  口径写死并测住：degraded 算成功、cancelled 两边都不算、样本 <50 标 `calibrating`。
+- `SLO.md`：目标值与含义、烧穿阈值、预算烧完后的发布规矩、校准步骤与已知局限。
+- `deploy/observability/slo-rules.yaml`：PrometheusRule 模板（2 条记录规则 + 4 条告警）。
+  指标是窗口 gauge，所以算比率直接相除、6 小时用 `avg_over_time` 近似，不套 `rate()`。
+- 单测 6 条：烧穿倍数、样本不足、degraded 不计失败、预算耗尽、延迟目标、接口字段。
+
+**还没做完的部分**（等外部条件，不假装完成）
+- 目标值现在是初值（99.5% / 8s / 99%），必须上线两周后用真实分布校准（`SLO.md` §5）。
+- 规则文件要等 Prometheus 起来才能真正评估；现在只做了 YAML 静态校验。
 
 **坑**
 - 现有指标是**窗口值 gauge**，不是累计 counter。burn-rate 需要先在 recording rule 里做差分，

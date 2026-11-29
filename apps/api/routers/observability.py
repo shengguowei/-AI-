@@ -30,6 +30,7 @@ from core.db.models import (
     TraceSpan,
 )
 from core.errors import not_found
+from core.obs import slo
 from core.obs.alerts import ack_alert, close_alert, list_alerts, scan_overdue_approvals, to_dict
 from core.obs.metrics import summary as metric_summary
 from core.obs.metrics import timeseries as metric_timeseries
@@ -60,6 +61,17 @@ def observability_summary(ctx: Ctx, window_minutes: int = Query(60, ge=5, le=144
         "approval_ttl_hours": ctx.settings.approval_ttl_hours,
     }
     return respond(ctx, data)
+
+
+@router.get("/observability/slo")
+def observability_slo(ctx: Ctx) -> dict:
+    """SLO 与错误预算：三个 SLI、预算余量、1h/6h 烧穿速度。
+
+    和 /summary 的区别：summary 是"现在什么样"，这里是"这算不算好"。
+    样本不足时 `calibrating` 为 true——那意味着这些百分比还不能当承诺用。
+    """
+    ctx.require("read")
+    return respond(ctx, slo.evaluate(ctx.session))
 
 
 @router.get("/observability/timeseries")
