@@ -1,0 +1,93 @@
+# SLO 的 Prometheus 规则（记录规则 + 烧穿告警）
+#
+# 前提：/metrics 已被抓取，抓取配置的 window_minutes 与下面 `window="60m"` 一致。
+# 指标是**窗口值 gauge**（近 N 分钟的数量），不是累计 counter，所以：
+#   - 算比率就直接相除，不要套 rate()；
+#   - 算"6 小时的比例"用 avg_over_time 近似，不是严格的多窗口计数器算法。
+# 目标值与阈值必须与 core/obs/slo.py 的 TARGETS 一致（改一处要改三处，见 SLO.md §5）。
+#
+# 应用方式：
+#   kubectl -n wh-agent-prod apply -f deploy/observability/slo-rules.yaml
+# 需要 Prometheus Operator 的 PrometheusRule CRD；用原生配置时取 spec.groups 部分。
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: wh-agent-slo
+  labels:
+    app.kubernetes.io/name: wh-agent-api
+    release: prometheus
+spec:
+  groups:
+    - name: wh-agent-slo
+      interval: 1m
+      rules:
+        # 可用性：成功 ÷（成功 + 失败）。cancelled 不参与，degraded 在 succeeded 里。
+        - record: wh:sli_availability:ratio
+          expr: |
+            sum(wh_agent_runs_window_total{window="60m",status="succeeded"})
+            /
+            clamp_min(
+              sum(wh_agent_runs_window_total{window="60m",status=~"succeeded|failed"}),
+              1
+            )
+
+        # 工具成功率
+        - record: wh:sli_tool_success:ratio
+          expr: |
+            sum(wh_tool_calls_window_total{window="60m",result="ok"})
+            /
+            clamp_min(sum(wh_tool_calls_window_total{window="60m"}), 1)
+
+        # 快烧：失败率 > 14.4 × 0.5% = 7.2%，持续 5 分钟。
+        # 等于"按这个速度两天烧光 28 天预算"，属于必须立刻看的事故档。
+        - alert: WhAgentAvailabilityFastBurn
+          expr: |
+            (1 - wh:sli_availability:ratio) > 0.072
+          for: 5m
+          labels:
+            severity: critical
+            slo: availability
+          annotations:
+            summary: "可用性快速烧穿（>14.4× 预算速度）"
+            description: "近 1 小时可用性 {{ $value | humanizePercentage }} 低于 99.5% 目标；按此速度约 2 天耗尽 28 天预算。先看 /observability/slo 与最近告警，再决定是否回滚。"
+            runbook: "SLO.md §4"
+
+        # 慢烧：6 小时平均低于 97%（≈ 6 × 0.5% 允许失败率），持续 30 分钟。
+        - alert: WhAgentAvailabilitySlowBurn
+          expr: |
+            avg_over_time(wh:sli_availability:ratio[6h]) < 0.97
+          for: 30m
+          labels:
+            severity: warning
+            slo: availability
+          annotations:
+            summary: "可用性持续劣化（>6× 预算速度）"
+            description: "6 小时平均可用性低于 97%；当天处理，先冻结发布。"
+            runbook: "SLO.md §4"
+
+        # 延迟：P95 超过目标 8s，持续 10 分钟。
+        - alert: WhAgentLatencyP95High
+          expr: |
+            wh_agent_run_duration_ms{window="60m",quantile="0.95"} > 8000
+          for: 10m
+          labels:
+            severity: warning
+            slo: latency
+          annotations:
+            summary: "run 时长 P95 超过 8s"
+            description: "P95 = {{ $value }} ms，目标 8000 ms。先看 slowest_tools 与 LLM 路由，再判断是容量还是上游。"
+            runbook: "RUNBOOK.md 值班四数"
+
+        # 工具成功率：低于 99%，持续 15 分钟。它通常比 run 失败更早出现。
+        - alert: WhAgentToolSuccessLow
+          expr: |
+            wh:sli_tool_success:ratio < 0.99
+          for: 15m
+          labels:
+            severity: warning
+            slo: tool
+          annotations:
+            summary: "工具调用成功率低于 99%"
+            description: "当前 {{ $value | humanizePercentage }}。多数情况是上游平台限流或凭证过期，不是本服务的 bug。"
+            runbook: "RUNBOOK.md 故障处置"
