@@ -86,6 +86,10 @@ from core.db.models import (
     StockCountLine,
     StockScrap,
     StockTransfer,
+    Store,
+    StoreAuthSession,
+    StoreCredential,
+    StoreSyncRun,
     Supplier,
     SupplierLeadtime,
     SupplierQuote,
@@ -101,6 +105,13 @@ from mock.world.faults import FAULT_CODES, apply_faults
 DATASET_DIR = Path(__file__).resolve().parent.parent / "datasets"
 
 WIPE_ORDER = [
+    # 店铺域：三张子表都带 `store.id` 外键（SQLite 已开 PRAGMA foreign_keys），
+    # 必须清在 Store 之前。放在最前面是因为它们不引用任何业务单据——
+    # 店铺注册表本身被七张表按字符串引用，没有外键，所以先清不会连带别人。
+    StoreCredential,
+    StoreSyncRun,
+    StoreAuthSession,
+    Store,
     # 可观测与修订数据先清：它们都引用 run_id，留着就会变成指向已删除运行的孤儿数据，
     # 重置后打开 P8 会看到一堆「点进去啥也没有」的运行记录。
     TraceSpan,
@@ -659,9 +670,12 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
     基线自带一批单子，页面一打开就有内容可看、有流程可走。
     """
     result = reset(session, clock, datasets=datasets or available_datasets() or ["sku_a_v1"], keep_faults=True)
-    from mock.world import catalog_ops_seed, chain_seed, demo_ops, fba_seed, fin_seed, review_seed
+    from mock.world import catalog_ops_seed, chain_seed, demo_ops, fba_seed, fin_seed, review_seed, store_seed
 
     result["demo_ops"] = {
+        # 店铺注册表排第一：其余种子往七张表里写 `store_name` 字符串，
+        # 先有注册表才能保证这两个取值空间一致，也让店铺管理页在第一次打开时不是空的。
+        **store_seed.seed_stores(session, clock),
         **demo_ops.seed_pending_approvals(session, clock),
         **demo_ops.seed_discrepancy_cases(session, clock),
         **demo_ops.seed_service_tickets(session, clock),

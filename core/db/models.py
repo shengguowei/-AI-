@@ -1670,6 +1670,10 @@ class FinChannelOrder(Base):
     ad_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
     # 成本用"当时批次均价×件数"，由种子写入；报表不重算，因为历史批次已不存在
     cost_amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=0)
+    # 数据来源：seed 种子 / sandbox 仿真同步 / api 真实平台 / manual 人工 / import 导入。
+    # 加这一列的原因是店铺同步会写这张表：没有来源标记，一次沙箱同步产出的数字
+    # 与手工核对过的数字在页面上完全一样，事后无法分辨哪些是编的。
+    source: Mapped[str] = mapped_column(String(16), default="seed", server_default="seed")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -2648,3 +2652,265 @@ class DataScope(Base):
     warehouse_code: Mapped[str] = mapped_column(String(16))
     created_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class DataScopeStore(Base):
+    """店铺级数据范围：账号可见的店铺白名单。与 `DataScope` 分表而不是复用它。
+
+    为什么不给 `data_scope` 加一列 `store_code`：
+    ① 那张表的 `warehouse_code` 是 NOT NULL，改成可空要重建表，而本项目的迁移体系
+       只做「加列」；
+    ② 复用一张表还要多一个"这一行是仓库还是店铺"的判别列，一旦某行两个都填或都不填，
+       范围就变成一句谁都说不清的话。分表之后每个维度各自 NOT NULL，语义没有歧义。
+
+    语义与仓库范围完全一致：**无记录 = 不限制**，哨兵 `__DENY_ALL__` = 显式全拒。
+    两个维度互相独立：只配了店铺范围的人，仓库维度仍然不限——合成一个开关会让
+    "我只是想让他少看两家店"顺手把他所有仓库也锁掉。
+    """
+
+    __tablename__ = "data_scope_store"
+    __table_args__ = (
+        UniqueConstraint("subject_type", "subject_id", "store_code", name="uk_data_scope_store"),
+        Index("ix_data_scope_store_subject", "subject_type", "subject_id"),
+    )
+
+    id: Mapped[str] = _id()
+    subject_type: Mapped[str] = mapped_column(String(16))
+    subject_id: Mapped[str] = mapped_column(String(64))
+    # 对外用店铺编号（ST-0001）而不是内部 id：编号是给人看的、进 URL 的，
+    # 内部 id 会诱使前端拿它拼链接，之后换主键生成方式就得兼容旧链接。
+    store_code: Mapped[str] = mapped_column(String(16))
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# ---------------------------------------------------------------------------
+# 店铺域（2026-11 新增）
+#
+# 店铺在这个系统里原本**没有实体**：`listing`、`fin_channel_order`、`fin_settlement`、
+# `channel_order`、`fba_shipment`、`price_change_task`、`nfe_invoice` 七张表各存一个
+# `store_name` 字符串，靠"大家写一样"来关联。跑演示够用，但要做多店铺经营就必须回答
+# 三个它答不了的问题：这家店在哪个平台、授权还在不在、上次同步是什么时候。
+#
+# 为什么补实体时**不给那七张表加 `store_id`**：它们的唯一键、报表口径、导出格式
+# 全都建立在 `store_name` 上，换主关联键等于把订单、结算、发票三条线的历史重算一遍，
+# 收益（少一个字符串连接）远小于回归风险。所以 `store.name` 与历史 `store_name`
+# **共用同一个取值空间**，靠唯一键保证不写错名字。
+#
+# 代价必须说清楚：改名要级联七张表。因此 `name` 只在授权前可改，
+# 授权后改名走专门的一次性操作并落审计（见 `core/stores/service.py`）。
+#
+# 凭据单独一张表而不是在 `store` 上加两列，是为了让"列表页查 20 家店"这个最常见的
+# 查询在物理上就拿不到令牌——比"每个接口都记得脱敏"可靠得多。
+# ---------------------------------------------------------------------------
+
+
+class Store(Base):
+    """店铺注册表。一行 = 一个平台账号在一个站点上的一家店。
+
+    为什么 `platform` / `auth_status` 不加 `CHECK` 枚举约束：本项目迁移体系只做
+    「加列」，枚举一旦写进 DDL，将来新增平台（Temu、Shopee）就得改表结构。
+    白名单落在 `core/stores/service.py` 的常量里，接口层校验，测试覆盖。
+
+    `data_source` 与 `auth_status` 是两件事：前者回答"页面上的数从哪来"
+    （`none` 无同步 / `sandbox` 仿真 / `live` 真实），后者回答"授权还有效吗"。
+    合成一个字段会导致"沙箱同步的店显示成未授权"或"真实店铺被当成演示数据"。
+    """
+
+    __tablename__ = "store"
+    __table_args__ = (
+        UniqueConstraint("code", name="uk_store_code"),
+        UniqueConstraint("name", name="uk_store_name"),
+        Index("ix_store_platform", "platform"),
+        Index("ix_store_auth_status", "auth_status"),
+        # 只防"标了已授权却没有授权时间"这种自相矛盾的行。状态取值本身由代码层管。
+        CheckConstraint(
+            "auth_status <> 'authorized' OR authorized_at IS NOT NULL", name="ck_store_auth_time"
+        ),
+    )
+
+    id: Mapped[str] = _id()
+    code: Mapped[str] = mapped_column(String(16))
+    # 与七张历史表的 store_name 同一取值空间，同步写数时用它关联
+    name: Mapped[str] = mapped_column(String(64))
+    # amazon / tiktok / walmart / shopify（白名单见 core/stores/service.py PLATFORMS）
+    platform: Mapped[str] = mapped_column(String(16))
+    marketplace: Mapped[str] = mapped_column(String(8), default="US")
+    # Amazon 的 selling_partner_id / TikTok 的 shop_id；手工店铺为空
+    seller_id: Mapped[str | None] = mapped_column(String(64))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    timezone: Mapped[str] = mapped_column(String(32), default="UTC")
+    # pending 待授权 / authorized 已授权 / expired 已过期 / revoked 已撤销
+    # error 授权失败 / manual 人工维护（无可对接通道的存量店铺）
+    auth_status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    # none / sandbox / live —— 页面右上角那条数据来源说明读的就是这一列
+    data_source: Mapped[str] = mapped_column(String(16), default="none", server_default="none")
+    authorized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 冗余自凭据表：列表页要"提前 7 天提示续期"，为此多查一张表不值得
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # idle / running / ok / partial / failed
+    sync_status: Mapped[str] = mapped_column(String(16), default="idle", server_default="idle")
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 定时同步（二期）：NULL = 跟着全局默认走（默认开）。
+    #
+    # 为什么用「NULL 表示跟随默认」而不是 `default=True`：
+    # ① 迁移只加列，给存量行写死 True/False 都是一种判断，而这两件事都该由部署方决定；
+    # ② 全局默认（`STORE_SYNC_INTERVAL_MINUTES`）改一次要对所有未单独设置的店生效，
+    #    落成具体值之后，改配置就只影响新店，老店悄悄留在旧节奏上。
+    auto_sync: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # 单店覆盖同步间隔（分钟）。同样 NULL = 跟随全局默认。
+    sync_interval_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 截断 200 字；完整原文在 store_sync_run.error
+    last_error: Mapped[str | None] = mapped_column(String(200))
+    note: Mapped[str | None] = mapped_column(String(200))
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StoreCredential(Base):
+    """店铺授权凭据。`store_id` 唯一，一店只留一份当前凭据。
+
+    重新授权 = 覆盖这一行并推进 `rotated_at`，不新增行：留多行会让"当前用哪个令牌"
+    变成一个要靠时间排序猜的问题，而令牌用错的表现是接口 401，不是数据错。
+
+    `key_version` 是为密钥轮换留的：换 `STORE_TOKEN_KEY` 时旧密文仍能按旧版本解密，
+    否则一次密钥轮换等于把全部店铺重新授权一遍。
+    """
+
+    __tablename__ = "store_credential"
+    __table_args__ = (UniqueConstraint("store_id", name="uk_store_credential"),)
+
+    id: Mapped[str] = _id()
+    store_id: Mapped[str] = mapped_column(String(32), ForeignKey("store.id"))
+    # AES-GCM 密文（base64）。列名带 _enc 是给后来的人看的：这里不是明文
+    access_token_enc: Mapped[str] = mapped_column(Text)
+    refresh_token_enc: Mapped[str | None] = mapped_column(Text)
+    token_type: Mapped[str] = mapped_column(String(16), default="bearer")
+    # oauth 回调自动写入 / manual 人工粘贴。决定页面能不能承诺"到期自动续期"：
+    # 手工令牌刷新不了，到期就是到期，这一点必须在页面上说出来。
+    source: Mapped[str] = mapped_column(String(16), default="oauth", server_default="oauth")
+    # 空格分隔的 scope 原文，详情页用它回答"授了哪些权"
+    scopes: Mapped[str | None] = mapped_column(String(500))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    key_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StoreAuthSession(Base):
+    """一次 OAuth 授权尝试。`state` 是防 CSRF 的一次性票据。
+
+    为什么 `state` 存在服务端而不是签个名让前端带着：签名只能证明"是我发的"，
+    证明不了"这个票据没用过"。授权码可以被重放，票据必须能作废，所以要有 `consumed_at`。
+
+    `store_name` 在首次授权时是运营填的名字（回调时用来判重），重新授权时为空
+    ——重新授权不允许改名，理由见 `store.name` 的注释。
+    """
+
+    __tablename__ = "store_auth_session"
+    __table_args__ = (
+        UniqueConstraint("state", name="uk_store_auth_state"),
+        Index("ix_auth_session_expires", "expires_at"),
+    )
+
+    id: Mapped[str] = _id()
+    state: Mapped[str] = mapped_column(String(64))
+    platform: Mapped[str] = mapped_column(String(16))
+    # 重新授权时有值；首次授权为空
+    store_id: Mapped[str | None] = mapped_column(String(32))
+    store_name: Mapped[str | None] = mapped_column(String(64))
+    marketplace: Mapped[str | None] = mapped_column(String(8))
+    # 由 STORE_OAUTH_REDIRECT_BASE 拼装，不接受请求参数传入（防开放重定向）
+    redirect_uri: Mapped[str] = mapped_column(String(200))
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # pending / ok / denied / error / duplicate
+    result: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    # 内部排障原文，不回给前端
+    error_detail: Mapped[str | None] = mapped_column(String(300))
+
+
+class StoreSyncRun(Base):
+    """一次店铺数据同步的流水。
+
+    存在意义不是"留个日志"，而是回答"现在能不能信这个数"：
+    `rows_in` 与 `rows_updated` 不相等，说明平台返回的行里有被跳过的
+    （字段缺失、唯一键冲突），那时页面该显示"部分同步"而不是"同步成功"。
+    """
+
+    __tablename__ = "store_sync_run"
+    __table_args__ = (
+        UniqueConstraint("run_no", name="uk_store_sync_no"),
+        Index("ix_sync_store_time", "store_id", "started_at"),
+        Index("ix_sync_status", "status"),
+    )
+
+    id: Mapped[str] = _id()
+    run_no: Mapped[str] = mapped_column(String(24))
+    store_id: Mapped[str] = mapped_column(String(32), ForeignKey("store.id"))
+    # profile / listing / orders / finance / all
+    kind: Mapped[str] = mapped_column(String(16), default="all")
+    # after_auth 授权后自动 / manual 手动
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")
+    # running / ok / partial / failed
+    status: Mapped[str] = mapped_column(String(16), default="running", server_default="running")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rows_in: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    rows_updated: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # 每个子步骤的结论：[{kind, status, rows_in, rows_updated, skipped, error}]
+    # 只留 totals 的话，"资料成功了、订单被跳过"会显示成"部分成功 30/60"，
+    # 而看不出是哪一段没成——那正是运营下一步要决定"重试还是去改凭证"的依据。
+    # 可空：迁移补出来的列在新建库上必须也能被旧代码整行写入（旧代码的 INSERT
+    # 不带这一列）。这条是回滚演练的硬判据，见 tests/test_migrate_rollback.py。
+    steps: Mapped[Any | None] = mapped_column(JSONType, default=list, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(500))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+
+
+class PlatformCredential(Base):
+    """平台应用凭证：Amazon LWA 的 client_id/secret、TikTok 的 app_key/secret。
+
+    **为什么是平台级而不是店铺级**：一个开发者应用下可以授权多个卖家账号，
+    各店只是 `refresh_token` 不同。做成店铺级，二十家店要维护二十份相同的 secret，
+    改一次漏改十九次——而漏改的表现是"某几家店同步 401"，排查时没人会先怀疑密钥。
+
+    **母钥不在这张表里**：`STORE_TOKEN_KEY` 是解 `secret_enc` 的钥匙。放在同一张表，
+    等于把锁和钥匙放进同一个盒子，库被拖走时两样一起丢。
+
+    `extra` 存平台相关附件（Amazon 的 AWS IAM、TikTok 的 shop_cipher）。做成 JSON
+    而不是逐列建，是因为这些字段随平台版本变，每加一个就改一次表结构，不值。
+    """
+
+    __tablename__ = "platform_credential"
+    __table_args__ = (
+        UniqueConstraint("platform", "mode", name="uk_platform_credential"),
+        # 与 store.ck_store_auth_time 同一写法：只防自相矛盾的行，不管枚举取值
+        CheckConstraint(
+            "verify_status <> 'ok' OR verified_at IS NOT NULL", name="ck_platform_cred_verified_at"
+        ),
+    )
+
+    id: Mapped[str] = _id()
+    platform: Mapped[str] = mapped_column(String(16))
+    # sandbox / live，与 ADAPTER_MODE 同义。**分开存**是为了让"沙箱配好了、正式还没配"
+    # 这件事可表达；合成一行的话，切到 live 时会静默拿沙箱凭证去打真实平台。
+    mode: Mapped[str] = mapped_column(String(8), default="sandbox", server_default="sandbox")
+    # 明文。它会出现在授权跳转 URL 里，藏不住也没必要藏；真正的秘密是 secret_enc
+    client_id: Mapped[str] = mapped_column(String(200))
+    secret_enc: Mapped[str] = mapped_column(Text)
+    extra: Mapped[Any | None] = mapped_column(JSONType)
+    # none 未验证 / ok / failed。保存即打回 none：这样"用没验证过的密钥换令牌"
+    # 在流程上就不可能发生，不需要在授权接口里再写一条判断。
+    verify_status: Mapped[str] = mapped_column(String(16), default="none", server_default="none")
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 平台原文，已按已知 secret 脱敏并截断 300。排障靠它，页面只显示前 120 字
+    verify_error: Mapped[str | None] = mapped_column(String(300))
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

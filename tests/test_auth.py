@@ -639,11 +639,12 @@ EXPECTED_MENUS: dict[str, set[str]] = {
         "workbench", "company", "replenishment", "discrepancy", "aging", "returns",
         "approval", "purchase", "logistics", "promotion", "service", "finance",
         "users", "roles", "mock", "observability", "fba", "review", "stock_ops",
+        "stores",
     },
     "zhangwei": {
         "workbench", "company", "replenishment", "discrepancy", "aging", "returns",
         "approval", "purchase", "logistics", "promotion", "service", "finance",
-        "observability", "fba", "review",
+        "observability", "fba", "review", "stores",
     },
     "liuyang": {
         "workbench", "replenishment", "discrepancy", "aging", "returns", "approval",
@@ -654,7 +655,7 @@ EXPECTED_MENUS: dict[str, set[str]] = {
         "review", "stock_ops",
     },
     "chenhao": {"workbench", "replenishment", "approval", "purchase", "logistics", "review"},
-    "zhaomin": {"workbench", "replenishment", "aging", "returns", "promotion", "fba", "review"},
+    "zhaomin": {"workbench", "replenishment", "aging", "returns", "promotion", "fba", "review", "stores"},
     "sunli": {"workbench", "returns", "service", "review"},
     "zhouqiang": {"workbench", "aging", "approval", "purchase", "finance", "review"},
     "wujun": {"workbench", "replenishment", "discrepancy", "purchase", "logistics", "fba", "review"},
@@ -682,6 +683,9 @@ MENU_PERMISSION: dict[str, str] = {
     # 库存作业用写权限而不是 inventory:read 兜底：read 全角色都有，
     # 挂它等于让客服/财务也看到一个按钮全禁用的页面。
     "stock_ops": "inventory:count",
+    # 店铺管理与「商品页面」分开：能看 Listing 不等于能看店铺授权是否还有效。
+    # 对应 App.tsx 里 p43 的 permission。
+    "stores": "store:read",
 }
 
 

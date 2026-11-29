@@ -38,6 +38,7 @@ import {
   SafetyCertificateOutlined,
   SafetyOutlined,
   SearchOutlined,
+  ShopOutlined,
   ShoppingOutlined,
   TeamOutlined,
   UserOutlined,
@@ -69,6 +70,8 @@ import AssistantDrawer from "./components/AssistantDrawer";
 import ErrorBoundary from "./components/ErrorBoundary";
 import ForcePassword from "./components/ForcePassword";
 import GlobalSearch from "./components/GlobalSearch";
+import StoreSwitcher from "./components/StoreSwitcher";
+import { StoreScopeProvider, useStoreScope } from "./scope/StoreScope";
 import OnboardingTour, { markTourDone, resetTour, tourDone } from "./components/OnboardingTour";
 import PageHelp from "./components/PageHelp";
 import { AppearanceButton } from "./components/AppearanceDrawer";
@@ -112,6 +115,7 @@ const P39Integrations = lazy(() => import("./pages/P39Integrations"));
 const P40AiClosure = lazy(() => import("./pages/P40AiClosure"));
 const P41StockOps = lazy(() => import("./pages/P41StockOps"));
 const P42AiMonitor = lazy(() => import("./pages/P42AiMonitor"));
+const P43Stores = lazy(() => import("./pages/P43Stores"));
 const F0Overview = lazy(() => import("./pages/finance/F0Overview"));
 const F1PayPool = lazy(() => import("./pages/finance/F1PayPool"));
 const F2Payments = lazy(() => import("./pages/finance/F2Payments"));
@@ -194,6 +198,7 @@ type PageKey =
   | "p40"
   | "p41"
   | "p42"
+  | "p43"
   | "f0"
   | "f1"
   | "f2"
@@ -600,6 +605,21 @@ const PAGES: PageDef[] = [
     permission: "finance:read",
     desc: "巴西电子发票签发与作废",
     render: (_nav, _dept, tab) => <P29Nfe initialTab={tab} />,
+  },
+  {
+    // 店铺排在「运营日志」之前：日志回答"谁在什么时候动了哪个商品"，
+    // 而店铺回答"这些商品的数据从哪来、还准不准"。先有管道，再谈管道里发生了什么。
+    //
+    // 权限用 store:read 而不是 listing:read：能看商品页面，不等于能看
+    // 这家店的授权还在不在、令牌什么时候到期。
+    key: "p43",
+    module: "商品与运营",
+    group: "运营管理",
+    label: "店铺管理",
+    icon: <ShopOutlined />,
+    permission: "store:read",
+    desc: "多店铺授权状态与数据同步",
+    render: () => <P43Stores />,
   },
   {
     key: "p30",
@@ -1046,6 +1066,9 @@ function isTyping(target: EventTarget | null): boolean {
 
 function AppShell() {
   const { profile, ready, has, signOut } = useAuth();
+  // 顶栏店铺范围：切换后页面整体重挂载（见下面 Content 的 key），
+  // 让每个页面的 useAsync 重新取数，而不是靠各页自己监听变化。
+  const { scopeKey } = useStoreScope();
   // 用 App.useApp() 而不是 antd 静态 message：静态版本拿不到 ConfigProvider 的
   // 主题与 locale，而且 React 18 并发渲染下它的队列挂在全局，切换页面时提示会串。
   const { message } = AntApp.useApp();
@@ -1312,6 +1335,7 @@ function AppShell() {
         </div>
 
         <div className="topbar-tools">
+          <StoreSwitcher />
           <Button className="topbar-search" onClick={() => setSearchOpen(true)} aria-label="全局搜索">
             <SearchOutlined />
             <span className="topbar-search-text">搜索</span>
@@ -1490,7 +1514,7 @@ function AppShell() {
             </Space>
           </div>
           <Content className="content">
-            <ErrorBoundary key={`${page}-${reloadNonce}`} scope={current?.label || "页面"}>
+            <ErrorBoundary key={`${page}-${reloadNonce}-${scopeKey}`} scope={current?.label || "页面"}>
               {/* 页面按需加载：62 个页面全打进一个包时首屏 2.6MB，其中绝大多数
                   这个用户一次都不会打开。Suspense 的 fallback 用骨架而不是"加载中"
                   文字——切页时布局高度不变，不会出现整页跳一下。 */}
@@ -1538,7 +1562,9 @@ function AppShell() {
 export default function App() {
   return (
     <AuthProvider>
-      <AppShell />
+      <StoreScopeProvider>
+        <AppShell />
+      </StoreScopeProvider>
     </AuthProvider>
   );
 }

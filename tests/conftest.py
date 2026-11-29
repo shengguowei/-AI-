@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import sys
@@ -29,10 +30,21 @@ os.environ.setdefault("MOCK_LATENCY_MS", "0")
 os.environ["RATE_LIMIT_PER_MINUTE"] = "1000000"
 os.environ["WRITE_RATE_LIMIT_PER_MINUTE"] = "1000000"
 os.environ["LOG_LEVEL"] = "WARNING"
+# 店铺凭证加密的母钥。**测试必须给固定值**，不能靠本机 .env：不固定的话，
+# 换一台机器跑就变成「凭证解密失败」，而那条错误看起来像代码 bug。
+# 固定成 0x01 重复 32 次，一眼能看出是测试值，不会与任何真实部署混淆。
+os.environ["STORE_TOKEN_KEY"] = base64.b64encode(b"\x01" * 32).decode()
 # 启动时的提示词扫描会往 action_log 写 prompt_registered，而本套用例里有
 # 几十条断言在数 action_log 的行数/取 items[0]。扫描与那些断言无关，
 # 但每次建 app 都灌 6 条进去就会把它们全部冲掉——于是专门测扫描的用例自己显式调 scan()。
 os.environ["WH_PROMPT_SCAN_ON_START"] = "0"
+# 定时同步的调度线程默认会随 lifespan 起来。测试里必须关掉**线程**：
+# 它是一个后台写者，会在用例跑到一半时同步商店、写审计、推进 last_sync_at，
+# 那些断言（"审计里有几条"、"上次同步时间是多少"）会变成随机失败。
+# 注意关的是 `STORE_SCHEDULER`（谁当调度者）而不是 `STORE_AUTO_SYNC`（功能开关）：
+# 关掉功能开关会让页面上所有店铺显示"自动同步已关闭"，而那些用例测的是另一件事。
+# 调度逻辑本身在 test_store_schedule.py 里直接调 tick() 验证，不依赖线程。
+os.environ["STORE_SCHEDULER"] = "0"
 # 测试必须与本机是否配了 .env 无关：显式置空 LLM 三项，强制回落到 NullLLM。
 # 置成空串而不是 pop，是因为 config._load_env_file 只在 "key not in os.environ"
 # 时才从 .env 读——pop 掉等于让 .env 重新灌进来。空串既挡住 .env，又让

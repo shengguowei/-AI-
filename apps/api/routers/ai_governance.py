@@ -492,14 +492,25 @@ def ai_prompts_gray_put(ctx: Ctx, payload: GrayConfigRequest) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 数据范围：账号可见哪些仓库（店铺）
+# 数据范围：账号可见哪些仓库、哪些店铺
 # ---------------------------------------------------------------------------
 
 
 class ScopeRequest(BaseModel):
+    """一次范围写入。
+
+    两个字段都可缺省，且**缺省与空数组语义不同**：
+    - 缺省（None）= 不动这个维度，"我只想改店铺范围"不应该顺手把仓库范围清掉；
+    - 空数组 = 显式全拒，落哨兵行。
+
+    正因为这个区别，不能用 `default_factory=list`：那样缺省会被当成"清空"，
+    一次只想改店铺的写入就会把某人的仓库权限全部收回，而界面上看不出发生了什么。
+    """
+
     subject_type: str = Field(pattern="^(user|role)$")
     subject_id: str = Field(min_length=2, max_length=64)
-    warehouses: list[str] = Field(default_factory=list, max_length=100)
+    warehouses: list[str] | None = Field(default=None, max_length=100)
+    stores: list[str] | None = Field(default=None, max_length=100)
 
 
 @router.get("/ai/scopes")
@@ -507,24 +518,37 @@ def ai_scopes(ctx: Ctx, subject_type: str = "user", subject_id: str = "") -> dic
     ctx.require("read")
     from sqlalchemy import select
 
-    from core.db.models import DataScope
+    from core.db.models import DataScope, DataScopeStore
 
-    stmt = select(DataScope).where(DataScope.subject_type == subject_type)
-    if subject_id:
-        stmt = stmt.where(DataScope.subject_id == subject_id)
-    rows = ctx.session.execute(stmt.order_by(DataScope.subject_id, DataScope.warehouse_code)).scalars().all()
-    grouped: dict[str, set[str]] = {}
-    for row in rows:
-        codes = grouped.setdefault(row.subject_id, set())
+    def load(model, column):
+        stmt = select(model).where(model.subject_type == subject_type)
+        if subject_id:
+            stmt = stmt.where(model.subject_id == subject_id)
+        return ctx.session.execute(stmt.order_by(model.subject_id, column)).scalars().all()
+
+    grouped: dict[str, dict[str, set[str]]] = {}
+    for row in load(DataScope, DataScope.warehouse_code):
+        bucket = grouped.setdefault(row.subject_id, {"warehouses": set(), "stores": set()})
         if row.warehouse_code != DENY_ALL:
-            codes.add(row.warehouse_code)
+            bucket["warehouses"].add(row.warehouse_code)
+    for row in load(DataScopeStore, DataScopeStore.store_code):
+        bucket = grouped.setdefault(row.subject_id, {"warehouses": set(), "stores": set()})
+        if row.store_code != DENY_ALL:
+            bucket["stores"].add(row.store_code)
     return respond(
         ctx,
         {
             "items": [
-                {"subject_type": subject_type, "subject_id": key, "warehouses": sorted(value)}
+                {
+                    "subject_type": subject_type,
+                    "subject_id": key,
+                    "warehouses": sorted(value["warehouses"]),
+                    "stores": sorted(value["stores"]),
+                }
                 for key, value in sorted(grouped.items())
             ],
+            # 有行但没有实际编码，说明这一维度是"显式全拒"。单独给一个布尔，
+            # 前端不必靠"列表为空"猜——空列表也可能只是还没配。
             "note": "未配置的主体不限制（兼容存量账号）；空列表表示显式拒绝一切访问",
         },
     )
@@ -536,55 +560,87 @@ def ai_scopes_put(ctx: Ctx, payload: ScopeRequest) -> dict:
     from sqlalchemy import delete, select
 
     from core.clock import DbClock
-    from core.db.models import DataScope, Warehouse
+    from core.db.models import DataScope, DataScopeStore, Store, Warehouse
     from core.ids import ulid
 
-    wanted = sorted(set(payload.warehouses))
-    valid = set(ctx.session.execute(select(Warehouse.code)).scalars().all())
-    unknown = sorted(set(wanted) - valid)
-    if unknown:
+    if payload.warehouses is None and payload.stores is None:
         raise ApiError(
             400,
             "WH-400-INVALID_ARGUMENT",
-            f"不存在的仓库：{', '.join(unknown)}",
-            {"unknown": unknown},
+            "至少要给出 warehouses 或 stores 之一；两个都不给等于一次什么都没改的写入",
+            {"subject_type": payload.subject_type, "subject_id": payload.subject_id},
         )
-    # 空数组是一次显式授权动作，必须落一行哨兵；否则会被读成"未配置、不限制"。
-    stored = wanted or [DENY_ALL]
 
-    ctx.session.execute(
-        delete(DataScope).where(
-            DataScope.subject_type == payload.subject_type, DataScope.subject_id == payload.subject_id
-        )
-    )
     now = DbClock(ctx.session).now()
-    for code in stored:
-        ctx.session.add(
-            DataScope(
-                id=ulid(),
-                subject_type=payload.subject_type,
-                subject_id=payload.subject_id,
-                warehouse_code=code,
-                created_by=ctx.actor,
-                created_at=now,
+
+    def replace(model, column, wanted: list[str], valid: set[str], label: str) -> list[str]:
+        unknown = sorted(set(wanted) - valid)
+        if unknown:
+            raise ApiError(
+                400,
+                "WH-400-INVALID_ARGUMENT",
+                f"不存在的{label}：{', '.join(unknown)}",
+                {"unknown": unknown},
+            )
+        ctx.session.execute(
+            delete(model).where(
+                model.subject_type == payload.subject_type, model.subject_id == payload.subject_id
             )
         )
+        # 空数组是一次显式授权动作，必须落一行哨兵；否则会被读成"未配置、不限制"。
+        for code in (wanted or [DENY_ALL]):
+            ctx.session.add(
+                model(
+                    id=ulid(),
+                    subject_type=payload.subject_type,
+                    subject_id=payload.subject_id,
+                    **{column: code},
+                    created_by=ctx.actor,
+                    created_at=now,
+                )
+            )
+        return wanted
+
+    warehouses: list[str] | None = None
+    stores: list[str] | None = None
+    if payload.warehouses is not None:
+        warehouses = replace(
+            DataScope,
+            "warehouse_code",
+            sorted(set(payload.warehouses)),
+            set(ctx.session.execute(select(Warehouse.code)).scalars().all()),
+            "仓库",
+        )
+    if payload.stores is not None:
+        stores = replace(
+            DataScopeStore,
+            "store_code",
+            sorted(set(payload.stores)),
+            set(ctx.session.execute(select(Store.code)).scalars().all()),
+            "店铺",
+        )
     ctx.session.flush()
+
     audit.record(
         ctx,
         "data_scope_updated",
         {
             "subject_type": payload.subject_type,
             "subject_id": payload.subject_id,
-            "warehouses": wanted,
+            # 没动的维度记 None 而不是 []：审计要能分辨"收紧了"和"没碰"。
+            "warehouses": warehouses,
+            "stores": stores,
         },
     )
+    empty = [name for name, value in (("仓库", warehouses), ("店铺", stores)) if value == []]
+    empty_text = "、".join(empty)
     return respond(
         ctx,
         {
             "subject_type": payload.subject_type,
             "subject_id": payload.subject_id,
-            "warehouses": wanted,
-            "note": "空列表表示显式拒绝一切访问（不是恢复不限制）" if not wanted else "",
+            "warehouses": warehouses,
+            "stores": stores,
+            "note": f"空列表的{empty_text}维度表示显式拒绝一切访问（不是恢复不限制）" if empty else "",
         },
     )
