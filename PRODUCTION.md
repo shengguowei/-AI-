@@ -71,10 +71,179 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 | 依赖版本锁定文件 | 当前用范围约束 + CI 全量测试；锁文件在 Windows/Linux 混合开发下容易产生平台噪声，收益低于维护成本 | 出现"昨天还能装、今天装不上"时立即引入 |
 | 漏洞扫描转为硬门禁 | 首次运行必然因某个传递依赖刚公布的漏洞变红，而阻塞发布并不能让上游更快修 | 基线清零后，把无补丁项登记进 `--ignore-vuln` 再转门禁 |
 | SLO 数值与错误预算 | 指标（成功率 / P95 / 工具失败率）已经能取，但"99.5% 还是 99.9%"是业务承诺，不该由代码猜 | 上线后按真实流量定基线 |
-| 日志聚合与 trace 后端 | 现状是结构化 JSON 写文件 + span 落库，接 Loki/Jaeger 是选型问题 | 有集群后按现有日志平台接入 |
+| 日志聚合与 trace 后端 | 现状是 JSON 写 stdout + span 落库（写库失败才落 `spans_spill.jsonl`），接 Loki/Jaeger 是选型问题 | 有集群后按现有日志平台接入 |
 | 附件改对象存储 | RWX PVC 已解决"丢"与"跨副本读不到"，对象存储是成本与扩展性优化 | 附件超过 50 GiB 或跨区域时 |
 | 数据导出/删除权（个保法、GDPR） | 涉及产品流程与法务口径，不是纯技术动作 | 面向欧盟/境内个人用户正式运营前必须补 |
 | 混沌与故障演练常态化 | 已有 7 类故障注入与场景回放，但没有定期演练机制 | 有值班表之后按月做 |
+
+补法见 3.5，每项都写了"怎么算做完"，避免改完不知道算不算完。
+
+### 3.5 补齐清单
+
+顺序：**A → B** 是链式的，别跳；**F** 与它们无关可并行；**D、G** 等集群与值班表；**C** 等真实流量满两周；**E** 等容量触发。
+
+- [ ] **A 依赖版本锁定**：新增 `uv.lock`，改 Dockerfile / CI / Makefile 各一处
+- [ ] **B 漏洞扫描转硬门禁**（前置 A）：新增基线文件，CI 去掉 `continue-on-error`
+- [ ] **C SLO 与错误预算**（前置：真实流量 ≥ 2 周）：新增 `SLO.md` + 两条 burn-rate 告警
+- [ ] **D 日志聚合与 trace 后端**（前置：集群 + 日志平台）：代码侧只补 trace_id 注入
+- [ ] **E 附件对象存储**（前置：容量触发）：新增 `S3FileStore` + 两处流式改造
+- [ ] **F 数据导出/删除权**（前置：法务口径）：新增两个接口 + `PrivacyRequest` 表
+- [ ] **G 混沌演练常态化**（前置：值班表）：每月 staging 演练 + 记录
+
+#### A. 依赖版本锁定
+
+当初拒掉的理由是"锁文件在 Windows/Linux 混合开发下容易产生平台噪声"。这个理由对 `pip freeze` 成立，
+对 **uv 的 universal 解析**不成立：它把平台相关的包按 marker 记在同一个文件里，两套系统用同一份锁、
+各装各的子集。所以这里用 uv，不必回头用 pip-tools 按平台出多份。
+
+顺带修一个现存问题：`Dockerfile` 第 39–41 行把依赖清单**手抄了一遍**，和 `pyproject.toml` 是两份，
+迟早会出现"本机能跑、镜像里缺包"。上锁文件正好把这两处合成一处。
+
+1. `uv lock` 生成 `uv.lock`（覆盖 `dev` / `pg` / `stores` 三组 extra），入库。
+2. Dockerfile：`COPY pyproject.toml uv.lock README.md ./` → `uv sync --frozen --extra pg --extra stores`，
+   删掉手抄的 `pip install` 那段。
+3. CI 里每次安装依赖加 `--frozen`；`Makefile` 的 `install` 同步。
+4. 升级单独提交：`uv lock --upgrade-package fastapi`，一个 PR 只升一个包。
+
+**怎么算做完**
+- Windows 本机与 Linux CI 用同一份锁装出可运行的依赖，全量测试通过。
+- 只改 `pyproject.toml` 的范围、不跑 `uv lock`，CI 必须报错（`--frozen` 的语义就是不更新锁）。
+- `git diff uv.lock` 看得懂：升了哪几个包、各升到什么版本。
+
+**坑**
+- `uv.lock` 的 diff 长，混在业务提交里没人 review 得进去，单独一条提交。
+- 镜像里不要同时留 `pip install` 与 `uv sync`，两套安装方式等于两份真相。
+
+#### B. 漏洞扫描转硬门禁
+
+前置 A。没有锁文件时审计对象随每次安装漂移，今天红明天绿说不清原因，门禁会沦为"点重跑"。
+
+1. 先跑一周，把结果落成 `security/audit-baseline.txt`：每条含漏洞 ID、包、版本、**为什么暂时不能升**、
+   **复核日期**（不超过 90 天）。
+2. CI 的 `supply-chain` 作业从基线生成 `--ignore-vuln`，然后删掉 `continue-on-error: true`。
+3. 前端保持 `npm audit --omit=dev --audit-level=high`（`package-lock.json` 已入库，本来就稳定）。
+4. 复核日期过期时让 CI 先红一次，逼人重新判断——否则基线会变成永久豁免名单。
+
+**怎么算做完**
+- 故意把一个包降到已知有漏洞的版本，CI 变红，报错里能直接看到 ID 与修复版本。
+- 基线里每条都有复核日期，且有一条检查（preflight 或测试）在日期过期时报出来。
+
+**坑**
+- `--ignore-vuln` 按 **ID** 忽略，同一个包报出新 ID 仍然会红——这是想要的行为，别改成一包一忽略。
+
+#### C. SLO 数值与错误预算
+
+数值是业务承诺，不该由代码猜；但没有两周真实流量，定出来的数就是拍脑袋。所以先上线、再定。
+
+现成可用的指标（`core/obs/prometheus.py`）：
+`wh_agent_runs_window_total{status}`、`wh_agent_run_duration_ms{quantile}`、
+`wh_tool_calls_window_total{result}`、`wh_queued_runs`、`wh_approvals_overdue`。
+
+1. 先只定两条，不要一上来铺开：**可用性**（成功 run / 总 run）与 **延迟**（P95）。
+2. 写 `SLO.md`（与 RUNBOOK 同级）：目标值、窗口（28 天滚动）、错误预算、预算烧完时的动作
+   （冻结发布 / 关掉非核心功能 / 只修不增）。
+3. 告警用 burn-rate 两档（1h 14.4x、6h 6x），不要用"单点超过阈值"——后者白天必响、晚上必漏。
+4. RUNBOOK 值班页第一屏换成这两条 SLI，现在的"四个数"作为下钻。
+
+**怎么算做完**
+- recording rule 能算出 SLI，数值与 `/observability/metrics` 对得上。
+- 人为制造失败率，两档告警在演练中都能触发，且能指到具体 burn-rate 图。
+
+**坑**
+- 现有指标是**窗口值 gauge**，不是累计 counter。burn-rate 需要先在 recording rule 里做差分，
+  直接拿 gauge 当计数器会算出一堆负数和跳变。
+- 窗口参数别在值班时随手改，SLO 口径一变，历史曲线就断了。
+
+#### D. 日志聚合与 trace 后端
+
+比 §3.4 里写的乐观一些：日志**已经写 stdout**（`setup_logging` 用 `StreamHandler(sys.stdout)`），
+不是写文件，所以接 Loki / 云日志是零代码改动，集群侧挂个采集器即可。
+
+要补的是"按 trace_id 捞一条完整请求"这件事：
+1. 57 处日志里只有 4 处带 `trace_id`（都在 `apps/api/main.py` 的中间件里）。加一个 `logging.Filter`，
+   从 contextvar 取 trace_id 注入所有日志，一次覆盖，比逐条手写 `extra=` 可靠。
+2. 采集侧：JSON 里的 `trace_id` 用 Loki 的 structured metadata（不是 label），别做标签——高基数会把索引打爆。
+3. trace：`TraceSpan` 表保留（业务侧可查，是审计面），只加一个 OTLP exporter 指向 Jaeger/Tempo，
+   不要改 `record_span` 的调用点；exporter 必须异步 + 有界队列，后端挂了不能拖慢业务。
+4. `_spill_span` 落 `data/spans_spill.jsonl`，prod 是共享 RWX，多副本追加同一文件会交错——改成按
+   `pod名-日期` 分文件，或直接打日志让采集器收。
+
+**怎么算做完**
+- 一条请求能在日志平台按 trace_id 捞到全部行（含业务行），在 trace 后端看到 span 树。
+- 把 trace 后端停掉，业务接口延迟与错误率不变。
+
+**坑**
+- 别把日志同时写 stdout 和文件，两份真相，采集器收哪份都不对。
+
+#### E. 附件改对象存储
+
+`LocalFileStore` 是唯一边界（`put` / `path` / `open` / `delete` / `stat`），实现一个 `S3FileStore`
+同签名即可，**但 `path()` 是硬点**——对象存储没有本地路径，两处调用必须改：
+
+- `apps/api/routers/files.py:216`：`FileResponse(path=...)` 直发本地文件 → 改 `StreamingResponse` 分块读。
+- `core/storage/purge.py:123`：按 `store.path()` 删物理文件 → 改调 `store.delete()`。
+
+1. 加 `STORAGE_BACKEND=local|s3` 开关，默认 local，行为不变。
+2. `StoredBlob.storage_path` 现在同时是"相对路径"和未来的"key"——迁移期要允许两种并存
+   （旧记录是路径、新记录是 key），否则回滚就断。
+3. 迁移脚本按 `storage_path` 逐条搬、搬完回写 key、校验 sha256 再删源文件。
+4. 备份 CronJob 在 s3 后端下跳过附件 tar，并在 RUNBOOK 里写清"附件备份由桶的版本策略负责"。
+
+**怎么算做完**
+- 同一套用例在 `local` 与 `s3`（本地 MinIO）两种后端都过。
+- 下载 100MB 文件，进程内存不随文件大小增长。
+- `purge_expired` 在 s3 后端也能真删，且台账里的 `purged_at` 照旧写。
+
+**坑**
+- 只换了 `put` 没换 `path` 的话，本机能用、多副本就 404——正好是这次修掉的那个症状，别绕回去。
+
+#### F. 数据导出/删除权
+
+现状：`/exports/*` 是**业务单据**导出（`finance:read`），不是按人导出；`AppUser` 有 `status` 与
+`token_version`，但没有任何删除路径。个保法/GDPR 要的是"以主体为键"的导出与删除。
+
+1. `GET /privacy/export?subject=<username>`：导出该账号档案、以其为操作人的 `ActionLog` / `AgentRun` /
+   `Approval`、其上传的附件清单；打 zip 带 `manifest.json`（含条数），导出动作本身写审计链。
+2. `POST /privacy/erase`：**不是 `DELETE FROM`**，是匿名化 + 停用——`username` / `display_name` / `email`
+   置为不可逆占位（`erased-<hash>`）、`status=disabled`、`token_version+1` 立即踢下线；
+   单据上的操作人保留 id，显示名走"已注销"。
+3. 新增 `PrivacyRequest` 表（主体、类型、状态、处理人、依据条款、受理时间），30 天时限靠它算，
+   别靠邮件。新表由 `create_all` 建，不用写 `COLUMN_PATCHES`；给既有表加列才写。
+4. 附件不立即删，走保留期 `purge_expired`；财务/税务必须留存的单据按保留期表挡住删除。
+
+**怎么算做完**
+- 导出包能核对：manifest 条数与实际行数一致，缺哪张表能一眼看出。
+- erase 之后：原账号登不上、同名不能再注册、审计链能证明"谁在何时批准了这次删除"。
+- 有一张"什么必须留、留多久"的表，来自法务，而不是代码里硬编码。
+
+**坑**
+- 审计链是对抗删除的：erase 只能**追加**记录，不能改写既有 `ActionLog`，否则等于自己把证据链拆了。
+- 保留义务与删除请求冲突时以法务口径为准，这一条要写进 `PrivacyRequest` 的处理说明，别让研发临场判断。
+
+#### G. 混沌与故障演练常态化
+
+`tests/test_fault_injection.py` 是**代码级**的 7 类注入，跑在 CI 里，验证的是"代码分支对不对"。
+常态化要的是**环境级**：真实网络断、真实 Pod 消失、真实备份能不能恢复。
+
+每月在 staging 做四个场景，顺序从便宜到贵：
+
+1. `kubectl delete pod`：验证滚动重建、`/health/ready` 在重建期间不误判、连接池能自愈。
+2. PG 主库不可达：验证就绪探针摘流量、错误码是 5xx 而不是 200 带空数据。
+3. Redis 断开：验证限流按设计降级到进程内，且 `/health/ready` 的 `rate_limit_backend` 报 degraded。
+4. 备份恢复：拿 `pvc-backup` 里最近一份，恢复到空库，核对 manifest 行数与 `integrity_check`。
+
+每场记录落 `DRILLS.md`（与 RUNBOOK 同级）：时间线、发现的问题、负责人、是否改了 RUNBOOK 或告警。
+
+**怎么算做完**
+- 每月一条记录；连续两次演练"首次发现的严重问题"为 0 才算进入稳态。
+- 恢复演练有**实测** RTO/RPO 数字，写回 RUNBOOK，替换掉现在的估计值。
+
+**坑**
+- 演练前先确认最新备份可读（`preflight` 已查新鲜度），否则恢复演练会变成真事故。
+- 生产只做"删 Pod"这一个实验，其余在 staging；先通知值班人，别让告警把人半夜叫起来。
+
+**整体验收**：`make test` 全绿、`python scripts/preflight.py --expect-prod --strict` 无 FAIL、
+`python scripts/k8s_check.py prod` PASS，三项都过再算这一节收工。
 
 ## 4. 本次改动清单
 
