@@ -67,6 +67,19 @@ def main() -> int:
         print("✗ 找不到 lint-imports（import-linter 未安装）：分层契约无法校验，CI 不通过")
         return 1
 
+    # 可选依赖自检：pyproject 把 cryptography 放在 `stores` extra 里，安装命令漏写这个
+    # extra 时不会报"缺包"，而是 60 余条店铺用例集体 503（`工具 store_credential 不可用`），
+    # 看上去像业务 bug。2026-11-29 就这样红过一次，所以把它变成第一道明确的门。
+    probe = subprocess.run(
+        [PY, "-c", "import cryptography"], cwd=ROOT, capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        print("✗ 缺少 cryptography（店铺凭证 AES-256-GCM 的加解密依赖）")
+        print("  安装：pip install -e '.[dev,stores]'")
+        print("  说明：店铺域缺它时接口按设计返回 503、不回落明文，")
+        print("       所以这 60 余条用例会红，而不是被跳过。")
+        return 1
+
     stages: list[tuple[str, list[str], Path | None, bool]] = [
         ("静态检查 ruff", [PY, "-m", "ruff", "check", "."], None, True),
         ("分层依赖契约", contracts, None, True),

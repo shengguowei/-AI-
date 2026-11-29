@@ -45,7 +45,7 @@ status:
 install:
 	python -m venv .venv
 	$(PY) -m pip install --no-cache-dir -U pip
-	$(PY) -m pip install --no-cache-dir -e ".[dev]"
+	$(PY) -m pip install --no-cache-dir -e ".[dev,stores]"
 	cd apps/web && npm install
 
 migrate:
