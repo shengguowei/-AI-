@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.db.models import AppFile
-from core.storage.store import LocalFileStore
+from core.storage.store import LocalFileStore, S3FileStore
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -66,8 +66,14 @@ class PurgeReport:
         }
 
 
-def find_orphans(session: Session, store: LocalFileStore) -> tuple[list[dict[str, Any]], list[str]]:
-    """扫出磁盘上不在库里的文件，以及上传中断留下的 `.part` 临时文件。"""
+def find_orphans(
+    session: Session, store: LocalFileStore | S3FileStore
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """扫出存储里不在库中的对象，以及上传中断留下的 `.part` 临时文件。
+
+    用 `store.iter_entries()` 而不是直接遍历目录：本地卷与对象存储都要能扫，
+    否则切后端那天才发现"清理对 s3 无效"，而那时磁盘/桶里已经堆了半年垃圾。
+    """
     known = {
         row
         for row in session.execute(select(AppFile.storage_path)).scalars().all()
@@ -75,20 +81,14 @@ def find_orphans(session: Session, store: LocalFileStore) -> tuple[list[dict[str
     }
     orphans: list[dict[str, Any]] = []
     stale_temp: list[str] = []
-    root = store.root
-    if not root.exists():
-        return orphans, stale_temp
-    for item in root.rglob("*"):
-        if not item.is_file():
-            continue
-        relative = item.relative_to(root).as_posix()
+    for relative, size in store.iter_entries():
         if relative.endswith(".part"):
             # 原子写用的是 rename，正常流程不会留下 .part；留下就是上次被打断了
             stale_temp.append(relative)
             continue
         if relative in known:
             continue
-        orphans.append({"path": relative, "bytes": item.stat().st_size})
+        orphans.append({"path": relative, "bytes": size})
     return orphans, stale_temp
 
 
@@ -118,17 +118,14 @@ def purge_expired(
     report.candidates = len(rows)
     for row in rows:
         size = int(row.size_bytes or 0)
-        path_exists = True
-        try:
-            target = store.path(row.storage_path)
-        except Exception:  # noqa: BLE001 — 文件不在盘上不算错误，补个戳就是了
-            path_exists = False
-            target = None
-        if not path_exists:
+        # 用 exists/delete 而不是拿本地路径去 unlink：对象存储没有路径。
+        # 文件不在存储里不算错误，补个戳就是了——台账比文件活得久。
+        existed = store.exists(row.storage_path)
+        if not existed:
             report.missing_on_disk += 1
         if not dry_run:
-            if target is not None:
-                target.unlink(missing_ok=True)
+            if existed:
+                store.delete(row.storage_path)
             row.purged_at = now
             report.purged += 1
         report.freed_bytes += size
@@ -138,7 +135,7 @@ def purge_expired(
                 "filename": row.filename,
                 "bytes": size,
                 "deleted_at": _aware(row.deleted_at).isoformat() if row.deleted_at else None,
-                "on_disk": path_exists,
+                "on_disk": existed,
             }
         )
 
@@ -148,10 +145,10 @@ def purge_expired(
     if not dry_run:
         if include_orphans:
             for item in orphans:
-                (store.root / item["path"]).unlink(missing_ok=True)
+                store.delete(item["path"])
             report.orphans = []
         for relative in stale_temp:
-            (store.root / relative).unlink(missing_ok=True)
+            store.delete(relative)
         report.stale_temp = []
         session.flush()
     return report

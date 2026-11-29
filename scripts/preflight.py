@@ -232,6 +232,36 @@ def check_k8s(*, overlay: str = "prod") -> list[Finding]:
     return [_f("K8s 清单", FAIL, detail[:800], "逐条按输出修；--strict 下占位符未替换也会被拦")]
 
 
+# ---------------------------------------------------------------- 存储后端
+
+
+def check_storage(settings: Settings) -> list[Finding]:
+    """附件后端能不能真的用起来。
+
+    这一项的存在理由：配了 `STORAGE_BACKEND=s3` 而镜像里没装 boto3 时，启动、
+    健康检查、上传按钮全都正常，直到第一个附件落到 `put()` 才炸——而错误在 boto3
+    的导入栈里，看起来像"对象存储不可达"。上线当天最不该出现这种惊喜。
+    """
+    backend = (settings.storage_backend or "local").lower()
+    if backend == "local":
+        return [_f("附件存储", PASS, f"local（{settings.files_dir}）")]
+    if not settings.storage_s3_bucket:
+        return [_f("附件存储", FAIL, "STORAGE_BACKEND=s3 但没有 STORAGE_S3_BUCKET", "补桶名后重启")]
+    try:
+        import boto3  # noqa: F401
+    except ModuleNotFoundError:
+        return [
+            _f(
+                "附件存储",
+                FAIL,
+                "STORAGE_BACKEND=s3 但镜像/环境里没有 boto3",
+                "构建时加 --build-arg WITH_S3=1，或 uv sync --extra s3",
+            )
+        ]
+    target = f"s3://{settings.storage_s3_bucket}/{settings.storage_s3_prefix}".rstrip("/")
+    return [_f("附件存储", PASS, f"s3（{target}）")]
+
+
 # ---------------------------------------------------------------- 主流程
 
 
@@ -248,6 +278,7 @@ def run(
     findings.extend(check_master_key())
     findings.extend(check_backup(backup_dir, max_age_days=max_backup_age_days))
     findings.extend(check_disk(settings.data_dir))
+    findings.extend(check_storage(settings))
     if not skip_k8s:
         findings.extend(check_k8s(overlay="prod" if settings.app_env == "prod" else "staging"))
     return findings

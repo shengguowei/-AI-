@@ -24,9 +24,10 @@ from __future__ import annotations
 from datetime import UTC
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select
 
 from apps.api import audit
@@ -38,7 +39,16 @@ from core.db.sequence import format_code, next_value
 from core.errors import gone, invalid_argument, not_found
 from core.ids import ulid
 from core.paging import paginate_keyset, paginate_stmt
-from core.storage import LocalFileStore, PurgeReport, purge_expired, safe_display_name, scan, verify
+from core.storage import (
+    LocalFileStore,
+    PurgeReport,
+    S3FileStore,
+    build_store,
+    purge_expired,
+    safe_display_name,
+    scan,
+    verify,
+)
 
 router = APIRouter(prefix="/files", tags=["files"])
 
@@ -47,8 +57,9 @@ router = APIRouter(prefix="/files", tags=["files"])
 BIZ_TYPES = ("order", "invoice", "ticket", "return", "fba", "import", "general")
 
 
-def _store(ctx: Ctx) -> LocalFileStore:
-    return LocalFileStore(ctx.settings.files_dir, max_bytes=ctx.settings.upload_max_bytes)
+def _store(ctx: Ctx) -> LocalFileStore | S3FileStore:
+    """按配置选后端。默认 local，行为与以前一致；切对象存储只改这一个工厂。"""
+    return build_store(ctx.settings)
 
 
 def _view(row: AppFile) -> dict:
@@ -213,11 +224,19 @@ def download(ctx: Ctx, file_no: str) -> FileResponse:
         )
     if row.deleted_at is not None:
         raise not_found("附件", file_no)
-    path = _store(ctx).path(row.storage_path)
-    return FileResponse(
-        path,
-        media_type=row.content_type or "application/octet-stream",
-        filename=row.filename,
+    store = _store(ctx)
+    media_type = row.content_type or "application/octet-stream"
+    local = store.local_path(row.storage_path)
+    if local is not None:
+        return FileResponse(local, media_type=media_type, filename=row.filename)
+    # 对象存储没有本地路径：流式转发，内存占用与文件大小无关（20MB 附件不会整个读进内存）。
+    # Content-Disposition 自己拼：FileResponse 会做 RFC 5987 编码，StreamingResponse 不会，
+    # 中文文件名不显式写 filename* 就会变成一串问号。
+    disposition = f"attachment; filename*=utf-8''{quote(row.filename)}"
+    return StreamingResponse(
+        store.open_stream(row.storage_path),
+        media_type=media_type,
+        headers={"Content-Disposition": disposition},
     )
 
 
