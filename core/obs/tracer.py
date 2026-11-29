@@ -7,6 +7,8 @@ span 树用于回答「这一次为什么慢」，而不是只看一个总耗时
 from __future__ import annotations
 
 import logging
+import os
+import socket
 from datetime import UTC, datetime
 from typing import Any
 
@@ -108,7 +110,10 @@ def _spill_span(kwargs: dict[str, Any], exc: Exception) -> None:
     try:
         from core.config import get_settings
 
-        path = Path(get_settings().data_dir) / "spans_spill.jsonl"
+        # 按主机名分文件：prod 的 data 卷是共享 RWX，多副本往同一个 JSONL 追加会交错。
+        # 交错出来的半行 JSON 在补录时只能整行丢弃，等于把失败期间的 span 丢了一半。
+        host = (os.getenv("HOSTNAME") or socket.gethostname() or "local").replace(".", "_")
+        path = Path(get_settings().data_dir) / f"spans_spill-{host}.jsonl"
         payload = dict(kwargs)
         for key, value in list(payload.items()):
             if hasattr(value, "isoformat"):
