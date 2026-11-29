@@ -307,7 +307,7 @@ def test_login_with_wrong_department_is_rejected(client, jwt_mode):
         audit = (
             session.query(LoginAudit)
             .filter(LoginAudit.username == "liuyang", LoginAudit.reason == "dept_mismatch")
-            .order_by(LoginAudit.at.desc())
+            .order_by(LoginAudit.at.desc(), LoginAudit.id.desc())
             .first()
         )
         assert audit is not None

@@ -490,7 +490,9 @@ def list_runs(session: Session, store: Store, *, limit: int = 20) -> list[dict[s
     rows = session.execute(
         select(StoreSyncRun)
         .where(StoreSyncRun.store_id == store.id)
-        .order_by(StoreSyncRun.started_at.desc())
+        # 同一轮触发会连写多条（授权回写 + 定时同步可能同毫秒落库），只按时间排的话
+        # PG 返回顺序不定，"最近一次同步"会随机变成另一条。id 是 ULID，按写入顺序兜底。
+        .order_by(StoreSyncRun.started_at.desc(), StoreSyncRun.id.desc())
         .limit(limit)
     ).scalars().all()
     return [serialize_run(row) for row in rows]

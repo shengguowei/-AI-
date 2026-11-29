@@ -91,7 +91,9 @@ def _runs(code: str) -> list[StoreSyncRun]:
             session.execute(
                 select(StoreSyncRun)
                 .where(StoreSyncRun.store_id == store.id)
-                .order_by(StoreSyncRun.started_at.desc())
+                # 时间戳会并列（业务时钟在测试里是冻结的），PG 对并列顺序不作保证，
+                # 只按 started_at 排会取到随机的第一条。id 是 ULID＝写入顺序，用它兜底。
+                .order_by(StoreSyncRun.started_at.desc(), StoreSyncRun.id.desc())
             ).scalars().all()
         )
 
