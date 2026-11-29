@@ -193,6 +193,31 @@ class Settings:
     clamav_host: str = ""
     clamav_port: int = 3310
     clamav_timeout_ms: int = 5000
+    # 店铺 OAuth 回调地址（完整 URL）。live 模式必填：平台在应用后台登记了回跳域名，
+    # 我们自己换一个 host 就会以 invalid_grant / redirect_uri_mismatch 的形式失败，
+    # 而那时看错误信息根本猜不到是地址不一致。sandbox 模式允许留空，由请求源推断，
+    # 这样换端口演示不必改配置。
+    store_oauth_redirect_base: str = ""
+    # 定时同步（二期）。
+    #
+    # 为什么有一个总开关：调度线程是**进程内**的，多 worker 部署时每个进程都会跑一份，
+    # 结果是同一家店被同步 N 次（后果不是数据错，而是白花平台配额并可能撞 429）。
+    # 多 worker 部署应当只让一个进程开它，其余用 `STORE_AUTO_SYNC=0` 关掉；
+    # 或者干脆关掉它、由外部 cron 调 `POST /stores/sync-due`——两条路都留着，
+    # 因为"能不能加一个 cron"取决于部署环境，不是我们能替对方决定的。
+    store_auto_sync: bool = True
+    # 是否在**本进程内**起调度线程。与上面的功能开关分开：
+    # 功能开关回答"这家店该不该自动同步"（页面显示、`sync_due` 判定都读它），
+    # 这个开关只回答"这个进程要不要当调度者"。合成一个的后果是——为了让测试
+    # 不起线程而关掉全局开关，页面上所有店铺的"自动同步"就都变成关闭，
+    # 而它们其实配得好好的。
+    store_scheduler: bool = True
+    # 调度线程的检查间隔。300 秒是"同步间隔按小时算"这个量级下的合理粒度：
+    # 检查本身只是一条 SELECT，但每 10 秒查一次对 SQLite 是没必要的写锁竞争。
+    store_sync_tick_seconds: int = 300
+    # 默认同步间隔（分钟）。6 小时是跨境店铺的常见节奏：Listing 价格一天变不了几次，
+    # 而 30 天日汇总每天补一次就够；比这更密只会在平台上撞限流。
+    store_sync_interval_minutes: int = 360
     root: Path = field(default_factory=lambda: ROOT)
 
     @property
@@ -284,6 +309,13 @@ class Settings:
             llm_route_state_file=os.getenv("LLM_ROUTE_STATE_FILE", "data/llm_route.json"),
             llm_provider_hint=os.getenv("LLM_PROVIDER_HINT") or None,
             hub_admin_token=os.getenv("HUB_ADMIN_TOKEN", "").strip(),
+            store_oauth_redirect_base=os.getenv("STORE_OAUTH_REDIRECT_BASE", "").strip(),
+            store_auto_sync=os.getenv("STORE_AUTO_SYNC", "1").strip().lower()
+            not in ("0", "false", "no", "off"),
+            store_scheduler=os.getenv("STORE_SCHEDULER", "1").strip().lower()
+            not in ("0", "false", "no", "off"),
+            store_sync_tick_seconds=int(os.getenv("STORE_SYNC_TICK_SECONDS", "300")),
+            store_sync_interval_minutes=int(os.getenv("STORE_SYNC_INTERVAL_MINUTES", "360")),
             mock_latency_ms=int(os.getenv("MOCK_LATENCY_MS", "0")),
             log_level=os.getenv("LOG_LEVEL", "INFO"),
             log_format=os.getenv("LOG_FORMAT", "json"),
@@ -372,6 +404,14 @@ class Settings:
         if "*" in self.cors_origins:
             # allow_credentials=True 配 "*" 会被浏览器直接拒掉，属于「配了等于没配」
             problems.append('CORS_ORIGINS 不允许写 "*"，请列出具体来源（本服务带凭据）')
+        if self.store_auto_sync:
+            if self.store_sync_tick_seconds < 10:
+                # 小于 10 秒的检查间隔在 SQLite 上就是持续抢写锁，而同步本身按小时算，
+                # 快了没有任何收益。
+                problems.append("STORE_SYNC_TICK_SECONDS 必须 >=10")
+            if not 15 <= self.store_sync_interval_minutes <= 1440:
+                # 低于 15 分钟等于把平台配额当无限用；高于 24 小时则"定时"名不副实。
+                problems.append("STORE_SYNC_INTERVAL_MINUTES 必须在 15~1440 之间")
         if problems:
             raise ValueError("配置校验失败：" + "；".join(problems))
 

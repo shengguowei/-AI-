@@ -204,6 +204,25 @@ PERMISSIONS: list[dict[str, Any]] = [
         "sort": 330,
     },
     # —— 运营 ——
+    # 店铺排在运营组最前：它是运营链路的入口（先有店，才有 Listing、订单、促销）。
+    # 与 `listing:read` 分开的理由是受众不同——能看商品页面不等于能看"这家店的
+    # 授权还在不在"，后者是令牌层面的信息。
+    {
+        "code": "store:read",
+        "name": "店铺与授权状态",
+        "group": "运营",
+        "description": "查看店铺清单、平台、授权状态、最近同步与店铺维度汇总",
+        "sort": 390,
+    },
+    # 授权换的是平台令牌，是本系统对外权限最大的一类写操作，因此与 `store:read` 分列。
+    # 也不并进 `listing:write`：能改商品页面不等于能接管店铺令牌。
+    {
+        "code": "store:manage",
+        "name": "店铺授权与同步",
+        "group": "运营",
+        "description": "新增店铺、发起与撤销平台授权、触发店铺数据同步、启停店铺",
+        "sort": 395,
+    },
     {"code": "promotion:read", "name": "促销与清货", "group": "运营", "description": "查看促销方案、清货候选与让利测算", "sort": 400},
     {"code": "promotion:draft", "name": "制定促销方案", "group": "运营", "description": "新建促销方案并推进状态", "sort": 410},
     {"code": "listing:read", "name": "页面健康", "group": "运营", "description": "查看 Listing 可售状态与页面异常", "sort": 420},
@@ -389,6 +408,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "audit:read",
             "purchase:read",
             "promotion:read",
+            # 管理层要看"有几家店、几家授权掉了"，但不碰令牌，所以只给 read
+            "store:read",
             "listing:read",
             "service:read",
             # 管理层看订单是为了核对"销量与回款"是否对得上，只读，不含标发
@@ -557,6 +578,11 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             # 销量诊断是运营日常第一件事：先搞清「这个品为什么卖不动」，
             # 才谈得上调价、换图还是清货。跑一次要花一次模型调用，所以单列一点。
             "sales:run",
+            # 店铺授权属于运营域资产：运营专员负责"这家店的数能不能自动进来"，
+            # 与它能看订单、能标发是同一层职责。财务不给这个点——
+            # 它不缺店铺维度（F13 渠道订单已按店可查），给了只会扩大菜单面。
+            "store:read",
+            "store:manage",
         
             "review:read",
             "review:decide",],
@@ -709,6 +735,9 @@ _STATIC_READ_SCOPE: tuple[str, ...] = (
     # 这些页面会表现为"菜单有、接口 403"。
     "purchase:read",
     "promotion:read",
+    # 店铺管理页也要在这里补：静态角色看不到它时，dev 模式下的表现是
+    # "菜单有、接口 403"，排障的人很难联想到权限表少了一行。
+    "store:read",
     "listing:read",
     "service:read",
     "finance:read",

@@ -31,7 +31,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 
-from apps.api.deps import Ctx, require_any
+from apps.api.deps import Ctx, StoreQ, require_any
 from apps.api.envelope import respond
 from core.db.models import (
     Batch,
@@ -793,7 +793,7 @@ def ledger(ctx: Ctx, partner_id: str | None = None, days: int = Query(90, ge=7, 
 
 
 @router.get("/settlements")
-def settlements(ctx: Ctx, status: str | None = None) -> dict:
+def settlements(ctx: Ctx, sf: StoreQ, status: str | None = None) -> dict:
     """结算中心：平台应结 vs 银行实收。
 
     差额是这张表的主题。`diff_amount > 0` 表示"平台说该给我，但没到账"，
@@ -801,7 +801,10 @@ def settlements(ctx: Ctx, status: str | None = None) -> dict:
     """
     session = ctx.session
     today = ctx.clock.today()
-    rows = list(session.execute(select(FinSettlement).order_by(FinSettlement.period_end.desc())).scalars())
+    stmt = select(FinSettlement)
+    if sf.active:
+        stmt = stmt.where(FinSettlement.store_name.in_(sf.names))
+    rows = list(session.execute(stmt.order_by(FinSettlement.period_end.desc())).scalars())
     by_channel: dict[str, dict] = {}
     for row in rows:
         bucket = by_channel.setdefault(
@@ -1279,12 +1282,15 @@ def profit_report(ctx: Ctx, months: int = Query(3, ge=1, le=12)) -> dict:
 
 
 @router.get("/reports/performance")
-def performance_report(ctx: Ctx, months: int = Query(3, ge=1, le=12)) -> dict:
+def performance_report(ctx: Ctx, sf: StoreQ, months: int = Query(3, ge=1, le=12)) -> dict:
     """业绩报表：按店铺看订单、销量、客单价、退款率、毛利。"""
     session = ctx.session
     keys = _months_back(ctx.clock.today(), months)
     buckets: dict[str, dict] = {}
-    for row in session.execute(select(FinChannelOrder)).scalars():
+    stmt = select(FinChannelOrder)
+    if sf.active:
+        stmt = stmt.where(FinChannelOrder.store_name.in_(sf.names))
+    for row in session.execute(stmt).scalars():
         key = row.stat_date.strftime("%Y-%m")
         if key not in keys:
             continue
@@ -1433,7 +1439,7 @@ def expense_center(ctx: Ctx, period: str | None = None) -> dict:
 
 
 @router.get("/reports/receivable")
-def receivable_report(ctx: Ctx) -> dict:
+def receivable_report(ctx: Ctx, sf: StoreQ) -> dict:
     """应收报告：平台还欠我多少、欠了多久。
 
     应收由两部分构成，必须分开算：
@@ -1443,7 +1449,10 @@ def receivable_report(ctx: Ctx) -> dict:
     """
     session = ctx.session
     today = ctx.clock.today()
-    settlements = list(session.execute(select(FinSettlement).order_by(FinSettlement.period_end)).scalars())
+    stmt = select(FinSettlement)
+    if sf.active:
+        stmt = stmt.where(FinSettlement.store_name.in_(sf.names))
+    settlements = list(session.execute(stmt.order_by(FinSettlement.period_end)).scalars())
 
     buckets: dict[str, dict] = {}
     for row in settlements:
@@ -1608,16 +1617,15 @@ def shipment_report(ctx: Ctx) -> dict:
 
 
 @router.get("/reports/channel-orders")
-def channel_orders(ctx: Ctx, days: int = Query(30, ge=7, le=90)) -> dict:
+def channel_orders(ctx: Ctx, sf: StoreQ, days: int = Query(30, ge=7, le=90)) -> dict:
     """多渠道订单：按渠道 × 店铺看量、额、费、毛利，附按日趋势。"""
     session = ctx.session
     today = ctx.clock.today()
     since = today - timedelta(days=days - 1)
-    rows = list(
-        session.execute(
-            select(FinChannelOrder).where(FinChannelOrder.stat_date >= since).order_by(FinChannelOrder.stat_date)
-        ).scalars()
-    )
+    stmt = select(FinChannelOrder).where(FinChannelOrder.stat_date >= since)
+    if sf.active:
+        stmt = stmt.where(FinChannelOrder.store_name.in_(sf.names))
+    rows = list(session.execute(stmt.order_by(FinChannelOrder.stat_date)).scalars())
     stores: dict[str, dict] = {}
     trend: dict[str, dict] = {}
     for row in rows:

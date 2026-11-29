@@ -17,7 +17,7 @@ import hmac
 from dataclasses import dataclass, field
 from typing import Annotated
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Header, Query, Request
 from sqlalchemy.orm import Session
 
 from core.auth import rbac
@@ -29,6 +29,7 @@ from core.db.session import get_session
 from core.errors import ApiError, forbidden
 from core.gate.rules import require_capability
 from core.ids import ulid
+from core.stores.filter import StoreFilter, resolve_store_filter
 
 
 @dataclass(frozen=True)
@@ -338,6 +339,53 @@ def get_ctx(
 
 
 Ctx = Annotated[RequestCtx, Depends(get_ctx)]
+
+
+def get_store_filter(
+    ctx: Ctx,
+    store: Annotated[str | None, Query(description="店铺编号或店铺名；不传表示全部店铺")] = None,
+) -> StoreFilter:
+    """顶栏店铺切换器的落点：把 `?store=` 解析成可过滤业务表的店铺名。
+
+    上下文依赖而不是中间件：中间件改 query 会污染日志与签名，而且拿不到
+    `shop_scope`（它要查库）。放在依赖里，只有声明了 `StoreQ` 的端点才认这个参数，
+    未接入的端点收到多余的 `store` 也无副作用（FastAPI 忽略未知查询参数）——
+    这也正是前端只在白名单路径上前缀注入的原因。
+    """
+    return resolve_store_filter(ctx.session, ctx.shop_scope, store)
+
+
+StoreQ = Annotated[StoreFilter, Depends(get_store_filter)]
+
+
+def get_public_ctx(
+    request: Request,
+    session: Annotated[Session, Depends(get_db)],
+) -> RequestCtx:
+    """无身份请求的上下文（OAuth 回调、平台 webhook 这类浏览器/第三方发起的请求）。
+
+    这类请求**不带 JWT**，因为它们由平台的浏览器跳转触发，我们无法要求对方带令牌。
+    鉴权改由业务参数承担：OAuth 用一次性 `state`，webhook 用签名。所以这里的
+    `permissions` 是**空集**——哪怕有人在路由里手滑写了 `require_perm`，也会被拒，
+    而不是因为"没校验"而放行。默认拒绝比默认放行安全。
+
+    `actor` 固定为 `platform:<role>` 的好处：审计页一眼能区分"人点的"和
+    "平台回调触发的"，而这类动作恰恰最需要事后追溯。
+    """
+    settings = get_settings()
+    return RequestCtx(
+        session=session,
+        clock=DbClock(session),
+        settings=settings,
+        actor="platform",
+        role="public",
+        trace_id=getattr(request.state, "trace_id", None) or ulid(),
+        span_id=getattr(request.state, "span_id", None) or "",
+        permissions=frozenset(),
+    )
+
+
+PublicCtx = Annotated[RequestCtx, Depends(get_public_ctx)]
 
 
 def require_any(*permissions: str):

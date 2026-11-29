@@ -1059,6 +1059,149 @@ label.perm-item {
   color: #1f5fbf;
 }
 
+/* ---------------- 顶栏店铺切换器 ----------------
+   与「搜索」同款胶囊：同高 30px、同圆角 16px，顶栏一排按钮的基线才不会参差。
+   选中具体店铺时整颗胶囊染成强调色——「我现在看的是一家店而不是全部」
+   必须一眼可见，否则最容易发生的误判是把单店数据当成了大盘。 */
+
+.topbar-store {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  max-width: 230px;
+  padding: 0 8px 0 10px;
+  border-radius: 16px;
+  background: var(--wb-app-bg);
+  border: 1px solid transparent;
+  color: var(--wb-text-2);
+  font-size: 12.5px;
+}
+
+.topbar-store:hover {
+  border-color: var(--wb-accent-soft);
+  color: var(--wb-accent);
+}
+
+.topbar-store.is-scoped {
+  background: var(--wb-accent-soft);
+  color: var(--wb-accent);
+  font-weight: 600;
+}
+
+.topbar-store.is-loading {
+  width: 56px;
+  justify-content: center;
+}
+
+.topbar-store-static {
+  cursor: default;
+}
+
+.topbar-store-text {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar-store-platform {
+  font-size: 10px !important;
+  margin: 0 !important;
+  background: var(--wb-surface) !important;
+  color: var(--wb-text-3) !important;
+}
+
+.topbar-store-caret {
+  font-size: 9px;
+  opacity: 0.55;
+}
+
+.store-panel {
+  width: 272px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.store-panel-list {
+  max-height: 288px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 -6px;
+}
+
+.store-panel-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  color: var(--wb-text);
+  font: inherit;
+}
+
+.store-panel-item:hover {
+  background: var(--wb-tint);
+}
+
+.store-panel-item.is-active {
+  background: var(--wb-accent-soft);
+  color: var(--wb-accent);
+}
+
+.store-panel-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.store-panel-name {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.store-panel-meta {
+  font-size: 11px;
+  color: var(--wb-text-3);
+}
+
+.store-panel-item.is-active .store-panel-meta {
+  color: inherit;
+  opacity: 0.75;
+}
+
+.store-panel-check {
+  font-size: 12px;
+  color: var(--wb-accent);
+  flex: none;
+}
+
+.store-panel-hint {
+  font-size: 11px;
+  line-height: 1.5;
+  display: block;
+}
+
+/* 顶栏在 1100px 以下已经很挤：模块导航才是主角，店铺切换先让位。
+   窄屏用户仍能通过各页自己的筛选看单店。 */
+@media (max-width: 1100px) {
+  .topbar-store {
+    display: none;
+  }
+}
+
 /* ---------------- 左侧：二级菜单 ---------------- */
 
 .side-v2 .ant-layout-sider-children {

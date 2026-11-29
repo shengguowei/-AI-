@@ -136,6 +136,38 @@ COLUMN_PATCHES: list[tuple[str, str, list[tuple[str, str, str]]]] = [
             ("prompt_snapshot", "algo", "VARCHAR(16)"),
         ],
     ),
+    (
+        "2026.11.28-store-credential-source",
+        "店铺凭据来源：区分 OAuth 回调写入与手工粘贴（决定页面能不能承诺自动续期）",
+        [
+            # 没这一列也能跑，但页面无法回答"这条令牌会不会自己续"。
+            # 不区分的话，手工粘贴的令牌到期时页面显示"已授权"，运营只会以为是平台故障。
+            ("store_credential", "source", "VARCHAR(16)"),
+        ],
+    ),
+    (
+        "2026.11.28-store-sync-writes",
+        "店铺同步写数：渠道日汇总增加来源标记、同步流水增加子步骤结论",
+        [
+            # 同步会写 fin_channel_order。没有 source 时，沙箱产出的数字与
+            # 手工核对过的数字在页面上完全一样，事后分不清哪些是编的。
+            # 默认值给 seed：老数据都是种子/人工维护的，标错方向（标成仿真）更糟。
+            ("fin_channel_order", "source", "VARCHAR(16) DEFAULT 'seed'"),
+            # 只留 totals 看不出"资料成功、订单被跳过"，而这两件事的下一步动作不同。
+            ("store_sync_run", "steps", "JSON"),
+        ],
+    ),
+    (
+        "2026.11.28-store-schedule",
+        "店铺定时同步：单店开关与同步间隔（两列都可空，NULL 表示跟随全局默认）",
+        [
+            # 不给 NOT NULL + 默认值：迁移体系只加列，而"存量店默认开还是默认关"
+            # 是部署方的判断，不该由一次迁移替它决定。代码里 NULL 读作"跟随全局"，
+            # 页面因此能显示"跟随默认"，而不是一个看不出出处的具体值。
+            ("store", "auto_sync", "BOOLEAN"),
+            ("store", "sync_interval_minutes", "INTEGER"),
+        ],
+    ),
 ]
 
 

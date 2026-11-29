@@ -12,7 +12,17 @@ from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.db.models import Batch, EventInbox, InboundOrderLine, InventoryLedger, ReturnCase
 from core.errors import invalid_argument, not_found
-from mock.world import catalog_ops_seed, chain_seed, demo_ops, eventgen, fba_seed, fin_seed, loader, review_seed
+from mock.world import (
+    catalog_ops_seed,
+    chain_seed,
+    demo_ops,
+    eventgen,
+    fba_seed,
+    fin_seed,
+    loader,
+    review_seed,
+    store_seed,
+)
 from mock.world import faults as faults_module
 from mock.world import invariants as invariants_module
 
@@ -81,6 +91,9 @@ def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
     # 单数据集重置（用例、脚本调试用）保持干净，不塞这个副作用。
     if payload.dataset in ("all", ""):
         result["demo_ops"] = {
+            # 店铺注册表排第一：重置会清空它，不补的话「店铺管理」页变空表，
+            # 而财务页的渠道订单又有五家店的数——两个页面对不上，且看不出谁错。
+            **store_seed.seed_stores(ctx.session, ctx.clock),
             **demo_ops.seed_pending_approvals(ctx.session, ctx.clock),
             # 差异单也要补：重置会清空 discrepancy_case，P3 那段汇总和列表会一起归零，
             # 演示到"账实差异"这一页就只剩一句提示了。

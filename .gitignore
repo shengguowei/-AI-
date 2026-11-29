@@ -7,6 +7,7 @@ data/
 .ruff_cache/
 node_modules/
 apps/web/dist/
+apps/web/.build-check/
 *.tsbuildinfo
 *.egg-info/
 build/

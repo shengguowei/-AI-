@@ -63,6 +63,7 @@ from apps.api.routers import (
     review,
     revisions,
     service,
+    stores,
     workbench,
 )
 from core.config import get_settings
@@ -120,7 +121,30 @@ def bootstrap() -> None:
 
     _seed_identity()
     _seed_approval_rules()
+    _seed_stores()
     _reap_orphan_runs()
+    _reap_stuck_syncs()
+
+
+def _seed_stores() -> None:
+    """回填存量店铺到注册表。
+
+    为什么必须在启动时跑、而不是只写在 `loader.seed` 里：`loader.seed` 只在**空库**
+    触发一次。对已经在跑的库（升级场景），`create_all` 会把 `store` 表建出来，
+    但里面是空的——页面打开看不到任何店铺，而七张业务表里明明有五个店名。
+    这种"页面说没有、数据说有"的状态比缺功能更难解释。
+
+    每次都调（不是"表空才调"）：种子按 name 判存、幂等，一次 SELECT 的成本可以忽略；
+    而"只在空表时调"会让半回填的库永远补不齐。
+    """
+    from core.clock import DbClock
+    from mock.world import store_seed
+
+    with get_session() as session:
+        created = store_seed.seed_stores(session, DbClock(session))
+        session.commit()
+    if created.get("store"):
+        log.info("店铺注册表已回填存量店铺 %s 家", created["store"])
 
 
 def _reap_orphan_runs() -> None:
@@ -143,6 +167,32 @@ def _reap_orphan_runs() -> None:
         return
     if result["reaped"]:
         log.warning("启动时回收卡死运行 %s 条：%s", result["reaped"], ", ".join(result["run_ids"][:5]))
+
+
+def _reap_stuck_syncs() -> None:
+    """启动时把上次进程遗留的 `store_sync_run.running` 判死。
+
+    与 `_reap_orphan_runs` 同一个理由，但后果更隐蔽：卡在 running 的店铺会被
+    定时同步永久跳过（"上一次还在跑"），于是**这家店从此再没有新数据**，
+    而页面上只有一句"同步中"，没有任何报错指向它。
+    """
+    from core.clock import DbClock
+    from core.stores import schedule
+
+    try:
+        with get_session() as session:
+            result = schedule.reap_stuck(session, DbClock(session))
+            session.commit()
+    except Exception as exc:  # noqa: BLE001 - 回收失败不能挡住启动
+        log.warning("卡死同步回收失败：%s", exc)
+        return
+    if result["runs"] or result["stores"]:
+        log.warning(
+            "启动时回收未完成的同步：流水 %s 条、店铺 %s 家（%s）",
+            result["runs"],
+            result["stores"],
+            ", ".join(result["store_codes"][:5]),
+        )
 
 
 def _seed_approval_rules() -> None:
@@ -258,9 +308,26 @@ async def lifespan(app: FastAPI):
     route = getattr(app.state, "llm_route", None)
     if route is not None:
         route.start_probe_loop()
+    # 店铺定时同步。同样只在 lifespan 起线程，`STORE_AUTO_SYNC=0` 时完全不起，
+    # 于是测试与"用外部 cron 调 POST /stores/sync-due"的部署都不会多一个后台写者。
+    settings = get_settings()
+    store_scheduler = None
+    if settings.store_scheduler and settings.store_auto_sync:
+        from apps.api.scheduler import StoreScheduler
+
+        store_scheduler = StoreScheduler(settings)
+        store_scheduler.start()
+        app.state.store_scheduler = store_scheduler
+        log.info(
+            "店铺定时同步已启动：每 %s 秒检查一次，默认 %s 分钟同步一轮",
+            settings.store_sync_tick_seconds,
+            settings.store_sync_interval_minutes,
+        )
     try:
         yield
     finally:
+        if store_scheduler is not None:
+            store_scheduler.stop()
         if route is not None:
             route.stop_probe_loop()
         dispose_engine()
@@ -452,6 +519,9 @@ def create_app() -> FastAPI:
         catalog_ops.router,
         orders_ops.router,
         ops_center.router,
+        # 店铺管理：店铺是商品与订单的上游，但接口只读注册表与渠道日汇总，
+        # 不产生业务单据，所以挂在运营域之后、治理之前。
+        stores.router,
         ai_governance.router,
         ai_feedback.router,
         # 中台监测：只读中台流水库 + 转发模型增删。挂在治理模块之后，

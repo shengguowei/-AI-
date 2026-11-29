@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from apps.api import audit
-from apps.api.deps import Ctx, require_any
+from apps.api.deps import Ctx, StoreQ, require_any
 from apps.api.envelope import respond
 from core.db.models import (
     Batch,
@@ -101,16 +101,22 @@ def _listing_brief(row: Listing) -> dict:
 @router.get("/listings")
 def listings(
     ctx: Ctx,
+    sf: StoreQ,
     status: str | None = Query(None, description="live / paused / draft / delisted"),
-    store: str | None = Query(None, description="店铺名"),
     keyword: str | None = Query(None, description="SKU / ASIN / MSKU / 标题模糊匹配"),
 ) -> dict:
-    """商品与 Listing 列表：一行 = 一个 SKU 在一个店铺的一次上架。"""
+    """商品与 Listing 列表：一行 = 一个 SKU 在一个店铺的一次上架。
+
+    `store` 由顶栏切换器注入（见 `deps.get_store_filter`），值可以是店铺编号或名字。
+    过滤放在 SQL 侧：`summary` 里的计数就是"这家店"的口径，与列表严格一致——
+    过滤放内存里而 summary 忘了改，顶栏切到单店后上方卡片还是全店数，这种不一致
+    比数据本身错了更让人不敢相信页面。
+    """
     stmt = select(Listing).order_by(Listing.sku)
     if status:
         stmt = stmt.where(Listing.status == status)
-    if store:
-        stmt = stmt.where(Listing.store_name == store)
+    if sf.active:
+        stmt = stmt.where(Listing.store_name.in_(sf.names))
     rows = list(ctx.session.execute(stmt).scalars())
     if keyword:
         needle = keyword.strip().upper()
@@ -317,13 +323,15 @@ def sync_listing(listing_no: str, ctx: Ctx) -> dict:
 
 
 @router.get("/price-tasks")
-def price_tasks(ctx: Ctx, status: str | None = Query(None), sku: str | None = Query(None)) -> dict:
+def price_tasks(ctx: Ctx, sf: StoreQ, status: str | None = Query(None), sku: str | None = Query(None)) -> dict:
     """调价队列：申请 → 审批 → 生效，三步分开。"""
     stmt = select(PriceChangeTask).order_by(PriceChangeTask.created_at.desc())
     if status:
         stmt = stmt.where(PriceChangeTask.status == status)
     if sku:
         stmt = stmt.where(PriceChangeTask.sku == sku)
+    if sf.active:
+        stmt = stmt.where(PriceChangeTask.store_name.in_(sf.names))
     rows = list(ctx.session.execute(stmt).scalars())
     items = []
     for row in rows:

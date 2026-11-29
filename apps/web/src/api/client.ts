@@ -109,6 +109,56 @@ export type RequestOptions = {
 const DEFAULT_TIMEOUT_MS = 20000;
 
 /**
+ * 顶栏「当前店铺」的落点。
+ *
+ * 为什么是一个模块变量而不是 React context：请求层不是组件，拿不到 context；
+ * 而把 store code 从顶栏一路透传到每个页面的每个 `fetchData` 调用点（一百多个），
+ * 漏掉一处就是「顶栏显示 A 店、列表却是全店」的静默错误——不报错，只是数不对。
+ * 所以由 Provider 写这里，请求层统一读，页面一行都不用改。
+ */
+let activeStoreCode: string | null = null;
+
+/** Provider 专用。传 null 表示「全部店铺」。 */
+export function setActiveStoreCode(code: string | null): void {
+  activeStoreCode = code;
+}
+
+/**
+ * 认 `store` 参数的接口（逐个列出，不用前缀）。
+ *
+ * 为什么不用前缀：`/finance/` 这类前缀会顺带命中 `/finance/overview`
+ * 这些没有店铺维度的端点——参数被后端忽略，页面看起来"切换了但没变化"，
+ * 而用户没有办法分辨这是"没数据"还是"没接"。列全路径只多几行，
+ * 换来的是「列在这里就一定生效」这一条可以验证的承诺。
+ *
+ * 新增接入端点时，这里和后端签名必须一起改——只改一边的症状是静默失效。
+ */
+const STORE_AWARE_PATHS = [
+  "/catalog-ops/listings",
+  "/catalog-ops/price-tasks",
+  "/orders/channel",
+  "/fba/shipments",
+  "/finance/settlements",
+  "/finance/reports/performance",
+  "/finance/reports/receivable",
+  "/finance/reports/channel-orders",
+];
+
+/** 把当前店铺拼进 GET 路径。写请求一律不动：写操作的对象已经在 body 里指名道姓。 */
+export function withStoreScope(method: string, path: string): string {
+  if (method !== "GET" || !activeStoreCode) return path;
+  // 精确匹配去掉查询串后的路径。用 startsWith 会顺带命中
+  // `/catalog-ops/listings/{no}/status`、`/orders/channel/{no}` 这类子端点，
+  // 它们不认 store，参数被后端忽略，页面却没有任何提示。
+  const pathname = path.split("?")[0];
+  if (!STORE_AWARE_PATHS.includes(pathname)) return path;
+  // 页面自己传了 store（比如详情页要固定看某个店）就不覆盖
+  if (/[?&]store=/.test(path)) return path;
+  const separator = path.includes("?") ? "&" : "?";
+  return `${path}${separator}store=${encodeURIComponent(activeStoreCode)}`;
+}
+
+/**
  * 记住最近一次响应的 trace_id。
  * 作用只有一个：页面崩了（白屏）或用户报「刚才那下报错了」时，有东西可查。
  * 存 localStorage 而不是内存，是因为白屏后整棵 React 树都没了，内存也一起没了。
@@ -145,7 +195,7 @@ async function once<T>(method: string, path: string, body: unknown, options: Req
   const token = getToken();
   let response: Response;
   try {
-    response = await fetch(`${BASE}${path}`, {
+    response = await fetch(`${BASE}${withStoreScope(method, path)}`, {
       method,
       headers: {
         "Content-Type": "application/json",

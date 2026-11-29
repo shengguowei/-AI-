@@ -618,7 +618,45 @@ def generate_demo(path: Path, *, hours: int = 72, seed: int = 20261127) -> None:
         conn.close()
 
 
+# 演示库超过这个时长没更新就重生成。取 6 小时：面板默认看「最近 24 小时」，
+# 生成时铺的是「最近 72 小时」，留一天多的余量；再久就会滑出查询窗口。
+_DEMO_STALE_HOURS = 6
+
+
 def ensure_demo(path: Path) -> Path:
-    if not Path(path).exists():
-        generate_demo(Path(path))
-    return Path(path)
+    """演示库不存在、或数据已经滑出查询窗口时，重生成一份。
+
+    **为什么要判新旧，而不是"有文件就用"**：`generate_demo` 铺的是相对**生成那一刻**
+    的最近 72 小时。文件放着不动，一天后「最近 24 小时」就滑到空区间——
+    面板上四张图全空，看起来像接口坏了，实际是演示数据过期。
+    这个坑先在测试里炸过一次（`test_trend_totals_match_buckets` 拿到空 buckets），
+    真实使用中表现完全相同。
+
+    读不到最新时间（表不存在、文件损坏）也当成过期处理：重生成比报错有用，
+    因为这里唯一的作用就是"给面板一份能看的演示数据"。
+    """
+    target = Path(path)
+    if target.exists() and not _demo_is_stale(target):
+        return target
+    generate_demo(target)
+    return target
+
+
+def _demo_is_stale(path: Path) -> bool:
+    try:
+        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        try:
+            newest = conn.execute("SELECT MAX(created_at) FROM hub_request").fetchone()[0]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return True
+    if not newest:
+        return True
+    try:
+        stamp = datetime.fromisoformat(newest)
+    except ValueError:
+        return True
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - stamp) > timedelta(hours=_DEMO_STALE_HOURS)

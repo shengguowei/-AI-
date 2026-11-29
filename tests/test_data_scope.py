@@ -115,8 +115,10 @@ def test_api_empty_scope_is_explicit_deny_not_unrestricted(client, reset):
 
     listed = client.get("/api/v1/ai/scopes?subject_type=role&subject_id=deny_all")
     assert listed.status_code == 200, listed.text
+    # 两个维度（仓库 / 店铺）各自独立返回：这个主体只配了仓库维度，
+    # 所以 stores 是空列表而不是缺失——缺失会让前端分不清"没配"和"全拒"。
     assert listed.json()["data"]["items"] == [
-        {"subject_type": "role", "subject_id": "deny_all", "warehouses": []}
+        {"subject_type": "role", "subject_id": "deny_all", "warehouses": [], "stores": []}
     ]
 
     with session_scope() as session:

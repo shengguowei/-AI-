@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, select
 
 from apps.api import audit
-from apps.api.deps import Ctx, require_any
+from apps.api.deps import Ctx, StoreQ, require_any
 from apps.api.envelope import respond
 from core.db.models import (
     FbaClaim,
@@ -522,13 +522,18 @@ def _is_slow_mover(item: FbaInventory) -> bool:
 @router.get("/shipments")
 def shipments(
     ctx: Ctx,
+    sf: StoreQ,
     status: str | None = Query(None, description="按状态过滤：draft/packed/booked/in_transit/customs/received/closed"),
     marketplace: str | None = None,
     store_name: str | None = None,
     keyword: str | None = Query(None, description="货件号 / 平台货件号 / SKU 模糊匹配"),
     limit: int = Query(200, ge=1, le=500),
 ) -> dict:
-    """货件台账，一行 = 一票货件（含 SKU 数、件数、差异、费用、经手人）。"""
+    """货件台账，一行 = 一票货件（含 SKU 数、件数、差异、费用、经手人）。
+
+    `store_name`（本页自己的筛选项）优先于顶栏注入的 `store`：用户在这张表上
+    显式选了一家店，不该被顶栏的全局选择盖掉。两个都过期了才回到全部。
+    """
     ctx.require("read")
     today = ctx.clock.today()
     expire_claims(ctx.session, today)
@@ -552,6 +557,8 @@ def shipments(
         stmt = stmt.where(FbaShipment.marketplace == marketplace)
     if store_name:
         stmt = stmt.where(FbaShipment.store_name == store_name)
+    elif sf.active:
+        stmt = stmt.where(FbaShipment.store_name.in_(sf.names))
     if keyword:
         like = f"%{keyword.strip()}%"
         matched_ids = select(FbaShipmentLine.shipment_id).where(FbaShipmentLine.sku.like(like))
@@ -594,7 +601,13 @@ def shipments(
             },
             "filters": {
                 "statuses": [{"value": key, "label": label} for key, label in STATUS_LABELS.items()],
-                "stores": sorted({row.store_name for row in rows}),
+                # 店铺下拉取全表的店，而不是本次结果里的店：从结果里取的话，
+                # 一旦顶栏切到 A 店，这个下拉就只剩 A 店，等于把路走死了。
+                "stores": sorted(
+                    name
+                    for name in ctx.session.execute(select(FbaShipment.store_name).distinct()).scalars()
+                    if name
+                ),
             },
         },
     )

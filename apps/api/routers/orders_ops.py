@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select
 
 from apps.api import audit
-from apps.api.deps import Ctx, require_any
+from apps.api.deps import Ctx, StoreQ, require_any
 from apps.api.envelope import respond
 from apps.api.paging import PageQ
 from core.db.models import ChannelOrder, ShipmentRule
@@ -146,10 +146,10 @@ def _channel_summary(ctx: Ctx, conds: list, now: datetime) -> dict:
 def channel_orders(
     ctx: Ctx,
     pg: PageQ,
+    sf: StoreQ,
     status: str | None = Query(None, description="paid / shipped / delivered / refunded / cancelled / after_sale"),
     fulfillment: str | None = Query(None, description="FBA / FBM"),
     ship_status: str | None = Query(None, description="pending / labeled / shipped / exception / not_required"),
-    store: str | None = Query(None),
     sku: str | None = Query(None),
     keyword: str | None = Query(None, description="订单号 / SKU / 跟踪号"),
     days: int = Query(30, ge=1, le=180, description="只看最近 N 天"),
@@ -160,6 +160,9 @@ def channel_orders(
 
     分页：`page_size=0`（默认）返回全部，与改造前逐字节一致；传了才在 SQL 侧切分。
     `summary` 恒为全量口径——分页是为了少传数据，不是为了改指标卡片的数。
+
+    店铺条件进的是同一组 `conds`，所以 `summary` 与列表必然同口径：两者分头过滤
+    是这类页面最常见的错——列表只剩三家店的单，上方「本月 GMV」还是全国的。
     """
     now = ctx.clock.now()
     since = now - timedelta(days=days)
@@ -171,8 +174,8 @@ def channel_orders(
         conds.append(ChannelOrder.fulfillment == fulfillment)
     if ship_status:
         conds.append(ChannelOrder.ship_status == ship_status)
-    if store:
-        conds.append(ChannelOrder.store_name == store)
+    if sf.active:
+        conds.append(ChannelOrder.store_name.in_(sf.names))
     if sku:
         conds.append(ChannelOrder.sku == sku)
     if keyword and keyword.strip():

@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from core import hub_monitor
@@ -155,3 +157,49 @@ def test_invalid_source_is_rejected(client):
     response = client.get(f"{BASE}/ai/monitor/overview?source=bogus")
     assert response.status_code == 400
     assert response.json()["error"]["code"].startswith("WH-400")
+
+
+# ---------------------------------------------------------------------------
+# 演示库的新鲜度
+# ---------------------------------------------------------------------------
+
+
+def test_ensure_demo_keeps_fresh_file(tmp_path: Path):
+    """新鲜文件不该被重生成：每次进页面重铺 72 小时数据，图和数字就一直在跳。"""
+    path = tmp_path / "hub_demo.db"
+    hub_monitor.generate_demo(path)
+    before = path.stat().st_mtime_ns
+    hub_monitor.ensure_demo(path)
+    assert path.stat().st_mtime_ns == before
+
+
+def test_ensure_demo_regenerates_stale_file(tmp_path: Path):
+    """数据滑出 24 小时查询窗口时必须重生成。
+
+    放宽成"有文件就用"的后果：装好第二天打开面板，四张图全空，
+    看起来像接口坏了——实际只是演示数据停在昨天。这条用例锁的是这个退化。
+    """
+    path = tmp_path / "hub_demo.db"
+    hub_monitor.generate_demo(path)
+    conn = sqlite3.connect(str(path))
+    stale = (datetime.now(UTC) - timedelta(hours=48)).isoformat()
+    conn.execute("UPDATE hub_request SET created_at = ?", (stale,))
+    conn.commit()
+    conn.close()
+
+    hub_monitor.ensure_demo(path)
+
+    conn = sqlite3.connect(str(path))
+    newest = conn.execute("SELECT MAX(created_at) FROM hub_request").fetchone()[0]
+    conn.close()
+    assert datetime.fromisoformat(newest) > datetime.now(UTC) - timedelta(hours=2)
+
+
+def test_ensure_demo_recovers_from_broken_file(tmp_path: Path):
+    """文件损坏时重生成，而不是把 sqlite 的错误抛到页面上。"""
+    path = tmp_path / "hub_demo.db"
+    path.write_bytes(b"not a database")
+    hub_monitor.ensure_demo(path)
+    assert path.stat().st_size > 0
+    with sqlite3.connect(str(path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM hub_request").fetchone()[0] > 0
