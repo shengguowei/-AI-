@@ -152,7 +152,7 @@ def reset(session, key: str) -> dict[str, Any]:
 
 
 def view(session) -> dict[str, Any]:
-    rows = session.execute(select(CircuitState).order_by(CircuitState.updated_at.desc())).scalars().all()
+    rows = session.execute(select(CircuitState).order_by(CircuitState.updated_at.desc(), CircuitState.id.desc())).scalars().all()
     items = [
         {
             "key": row.key,

@@ -148,7 +148,7 @@ def _next_free(session, model, field, *, name: str, prefix: str, width: int = 4)
 def _batch_cost(session, sku: str) -> Decimal | None:
     """最近一次入库的批次成本。它是"已经付过的钱"，比报价更有约束力。"""
     row = session.execute(
-        select(Batch.unit_cost).where(Batch.sku == sku).order_by(Batch.first_received_at.desc()).limit(1)
+        select(Batch.unit_cost).where(Batch.sku == sku).order_by(Batch.first_received_at.desc(), Batch.id.desc()).limit(1)
     ).first()
     if row is None or row[0] in (None, 0):
         return None
@@ -365,7 +365,7 @@ def _candidate_view(session, row: SourcingCandidate, supplier: Supplier | None, 
 
 @router.get("/sourcing")
 def list_sourcing(ctx: Ctx, status: str | None = None) -> dict:
-    query = select(SourcingCandidate).order_by(SourcingCandidate.created_at.desc())
+    query = select(SourcingCandidate).order_by(SourcingCandidate.created_at.desc(), SourcingCandidate.id.desc())
     if status:
         if status not in SOURCING_STATUS:
             raise invalid_argument(f"状态必须是 {'/'.join(SOURCING_STATUS)} 之一", status=status)

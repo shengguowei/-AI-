@@ -137,7 +137,7 @@ def _po_by_sku(session) -> dict[str, InboundOrder]:
     rows = session.execute(
         select(InboundOrderLine, InboundOrder)
         .join(InboundOrder, InboundOrder.id == InboundOrderLine.inbound_order_id)
-        .order_by(InboundOrder.created_at.desc())
+        .order_by(InboundOrder.created_at.desc(), InboundOrder.id.desc())
     ).all()
     mapping: dict[str, InboundOrder] = {}
     for line, order in rows:
@@ -304,7 +304,7 @@ def ensure_historical_po(session, clock) -> int:
     真正对不上的批次仍然留在 `unmatched` 里被统计出来。
     """
     skus_with_po = {line.sku for line in session.execute(select(InboundOrderLine)).scalars()}
-    batches = list(session.execute(select(Batch).order_by(Batch.first_received_at)).scalars())
+    batches = list(session.execute(select(Batch).order_by(Batch.first_received_at, Batch.id)).scalars())
     orphan: dict[str, list[Batch]] = {}
     for batch in batches:
         if batch.sku not in skus_with_po:
@@ -426,7 +426,7 @@ def backfill_batches(session, clock) -> dict[str, int]:
 
     batches = list(
         session.execute(
-            select(Batch).where(Batch.inbound_order_id.is_(None)).order_by(Batch.first_received_at)
+            select(Batch).where(Batch.inbound_order_id.is_(None)).order_by(Batch.first_received_at, Batch.id)
         ).scalars()
     )
 
@@ -536,7 +536,7 @@ def ensure_prepayments(session, clock) -> int:
     rows = session.execute(
         select(InboundOrderLine, InboundOrder)
         .join(InboundOrder, InboundOrder.id == InboundOrderLine.inbound_order_id)
-        .order_by(InboundOrder.created_at)
+        .order_by(InboundOrder.created_at, InboundOrder.id)
     ).all()
     seen: set[str] = set()
     for line, order in rows:
@@ -618,7 +618,11 @@ def rebuild_ledger_balances(session) -> int:
     重算是一次 O(n) 的扫描，比在页面上解释"为什么余额对不上"便宜得多。
     """
     rows = list(
-        session.execute(select(FinLedgerEntry).order_by(FinLedgerEntry.occurred_at, FinLedgerEntry.entry_no)).scalars()
+        session.execute(
+            select(FinLedgerEntry).order_by(
+                FinLedgerEntry.occurred_at, FinLedgerEntry.entry_no, FinLedgerEntry.id
+            )
+        ).scalars()
     )
     balances: dict[str, Decimal] = {}
     changed = 0

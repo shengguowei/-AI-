@@ -128,7 +128,7 @@ def seed_review(session: Session, clock) -> dict[str, int]:
             select(Approval)
             .where(Approval.status.in_(("approved", "rejected")))
             .where(Approval.decided_at.isnot(None))
-            .order_by(Approval.decided_at.desc())
+            .order_by(Approval.decided_at.desc(), Approval.id.desc())
             .limit(MAX_BACKFILL)
         )
         .scalars()
@@ -158,7 +158,7 @@ def seed_review(session: Session, clock) -> dict[str, int]:
         session.execute(
             select(Approval)
             .where(Approval.status == "pending")
-            .order_by(Approval.requested_at)
+            .order_by(Approval.requested_at, Approval.id)
         )
         .scalars()
         .all()

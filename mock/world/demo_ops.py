@@ -503,7 +503,7 @@ def seed_purchase_plans(session, clock) -> dict[str, int]:
     ]
     if not skus:
         return {"plans": 0}
-    po = session.execute(select(InboundOrder).order_by(InboundOrder.created_at.desc())).scalars().first()
+    po = session.execute(select(InboundOrder).order_by(InboundOrder.created_at.desc(), InboundOrder.id.desc())).scalars().first()
 
     now = clock.now()
     today = clock.today()

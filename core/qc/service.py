@@ -71,7 +71,7 @@ def _open_case(session: Session, line: InboundOrderLine) -> InboundQcCase | None
         session.execute(
             select(InboundQcCase)
             .where(InboundQcCase.line_id == line.id, InboundQcCase.status == "open")
-            .order_by(InboundQcCase.opened_at.desc())
+            .order_by(InboundQcCase.opened_at.desc(), InboundQcCase.id.desc())
         )
         .scalars()
         .first()

@@ -451,7 +451,7 @@ def _resync_ledger(session, partner_id: str) -> int:
         session.execute(
             select(FinLedgerEntry)
             .where(FinLedgerEntry.partner_id == partner_id)
-            .order_by(FinLedgerEntry.occurred_at, FinLedgerEntry.entry_no)
+            .order_by(FinLedgerEntry.occurred_at, FinLedgerEntry.entry_no, FinLedgerEntry.id)
         ).scalars()
     )
     balance = Z
@@ -782,7 +782,7 @@ def fix_history(ctx: Ctx, limit: int = Query(50, ge=1, le=200)) -> dict:
         session.execute(
             select(ActionLog)
             .where(ActionLog.decision.in_([DECISION_PATCH, DECISION_CREATE]))
-            .order_by(ActionLog.created_at.desc())
+            .order_by(ActionLog.created_at.desc(), ActionLog.id.desc())
             .limit(limit)
         ).scalars()
     )
@@ -871,7 +871,7 @@ def fix_requests(ctx: Ctx, status: str | None = None, limit: int = Query(50, ge=
     """
     session = ctx.session
     _expire_stale_requests(session, ctx.clock.now())
-    stmt = select(FinFixRequest).order_by(FinFixRequest.requested_at.desc()).limit(limit)
+    stmt = select(FinFixRequest).order_by(FinFixRequest.requested_at.desc(), FinFixRequest.id.desc()).limit(limit)
     if status:
         stmt = stmt.where(FinFixRequest.status == status)
     rows = list(session.execute(stmt).scalars())

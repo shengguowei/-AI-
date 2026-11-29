@@ -248,7 +248,7 @@ def list_approvals(ctx: Ctx, status: str | None = "pending", biz_type: str | Non
             stmt = stmt.where(Approval.status == status)
     if biz_type:
         stmt = stmt.where(Approval.biz_type == biz_type)
-    rows = ctx.session.execute(stmt.order_by(Approval.requested_at.desc())).scalars().all()
+    rows = ctx.session.execute(stmt.order_by(Approval.requested_at.desc(), Approval.id.desc())).scalars().all()
     steps_map = _steps_by_approval(ctx.session, [row.id for row in rows])
     items = []
     for row in rows:
@@ -306,7 +306,7 @@ def get_approval(ctx: Ctx, approval_id: str) -> dict:
         raise not_found("审批单", approval_id)
     action = ctx.session.get(ActionRequest, row.biz_id)
     log = ctx.session.execute(
-        select(ActionLog).where(ActionLog.approval_id == approval_id).order_by(ActionLog.created_at.desc())
+        select(ActionLog).where(ActionLog.approval_id == approval_id).order_by(ActionLog.created_at.desc(), ActionLog.id.desc())
     ).scalars().first()
     return respond(
         ctx,

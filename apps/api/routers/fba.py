@@ -622,7 +622,7 @@ def shipment_detail(ctx: Ctx, shipment_id: str) -> dict:
     lines = _lines_of(ctx.session, shipment.id)
     claims = list(
         ctx.session.execute(
-            select(FbaClaim).where(FbaClaim.shipment_id == shipment.id).order_by(FbaClaim.created_at)
+            select(FbaClaim).where(FbaClaim.shipment_id == shipment.id).order_by(FbaClaim.created_at, FbaClaim.id)
         ).scalars()
     )
     data = _shipment_row(shipment, lines, [c for c in claims if c.status in ("open", "submitted")], today)
@@ -1142,7 +1142,7 @@ def claims(ctx: Ctx, status: str | None = None) -> dict:
     ctx.require("read")
     today = ctx.clock.today()
     expired = expire_claims(ctx.session, today)
-    stmt = select(FbaClaim).order_by(FbaClaim.window_end)
+    stmt = select(FbaClaim).order_by(FbaClaim.window_end, FbaClaim.id)
     if status:
         stmt = stmt.where(FbaClaim.status == status)
     rows = list(ctx.session.execute(stmt).scalars())

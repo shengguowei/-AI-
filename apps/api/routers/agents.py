@@ -127,7 +127,7 @@ def list_runs(
         stmt = stmt.where(AgentRun.agent == agent)
     if status:
         stmt = stmt.where(AgentRun.status == status)
-    rows = ctx.session.execute(stmt.order_by(AgentRun.started_at.desc()).limit(limit)).scalars().all()
+    rows = ctx.session.execute(stmt.order_by(AgentRun.started_at.desc(), AgentRun.id.desc()).limit(limit)).scalars().all()
     return respond(
         ctx,
         [
@@ -404,7 +404,7 @@ def _resolve_source(ctx: Ctx, table: str, pk: str, tool_ctx: ToolContext) -> Any
             stmt = select(SalesDaily).where(SalesDaily.sku == sku)
             if start:
                 stmt = stmt.where(SalesDaily.stat_date >= start, SalesDaily.stat_date <= start + timedelta(days=6))
-            rows = ctx.session.execute(stmt.order_by(SalesDaily.stat_date)).scalars().all()
+            rows = ctx.session.execute(stmt.order_by(SalesDaily.stat_date, SalesDaily.id)).scalars().all()
             by_day: dict[str, int] = {}
             for row in rows:
                 key = row.stat_date.isoformat()
@@ -417,7 +417,10 @@ def _resolve_source(ctx: Ctx, table: str, pk: str, tool_ctx: ToolContext) -> Any
                 "total_qty": sum(by_day.values()),
             }
         rows = ctx.session.execute(
-            select(SalesDaily).where(SalesDaily.sku == sku, SalesDaily.warehouse_code == warehouse).order_by(SalesDaily.stat_date.desc()).limit(7)
+            select(SalesDaily)
+            .where(SalesDaily.sku == sku, SalesDaily.warehouse_code == warehouse)
+            .order_by(SalesDaily.stat_date.desc(), SalesDaily.id.desc())
+            .limit(7)
         ).scalars().all()
         return {
             "sku": sku,
@@ -433,7 +436,7 @@ def _resolve_source(ctx: Ctx, table: str, pk: str, tool_ctx: ToolContext) -> Any
         stmt = select(PromotionPlan).where(PromotionPlan.sku == sku)
         if start:
             stmt = stmt.where(PromotionPlan.start_date == date.fromisoformat(start))
-        row = ctx.session.execute(stmt.order_by(PromotionPlan.start_date)).scalars().first()
+        row = ctx.session.execute(stmt.order_by(PromotionPlan.start_date, PromotionPlan.id)).scalars().first()
         return (
             {
                 "sku": row.sku,
@@ -519,7 +522,9 @@ def _resolve_source(ctx: Ctx, table: str, pk: str, tool_ctx: ToolContext) -> Any
         )
     if table == "inventory_snapshot_line":
         stmt = select(InventorySnapshotLine).where(InventorySnapshotLine.batch_id == pk)
-        row = ctx.session.execute(stmt.order_by(InventorySnapshotLine.created_at.desc())).scalars().first()
+        row = ctx.session.execute(
+            stmt.order_by(InventorySnapshotLine.created_at.desc(), InventorySnapshotLine.id.desc())
+        ).scalars().first()
         if row is None:
             return None
         return {
@@ -547,7 +552,7 @@ def _resolve_source(ctx: Ctx, table: str, pk: str, tool_ctx: ToolContext) -> Any
             stmt = select(InventoryLedger).where(InventoryLedger.sku == sku)
             if start:
                 stmt = stmt.where(InventoryLedger.occurred_at >= date.fromisoformat(start))
-            rows = ctx.session.execute(stmt.order_by(InventoryLedger.occurred_at)).scalars().all()
+            rows = ctx.session.execute(stmt.order_by(InventoryLedger.occurred_at, InventoryLedger.id)).scalars().all()
             counts: dict[str, int] = {}
             for item in rows:
                 counts[item.event_type] = counts.get(item.event_type, 0) + 1

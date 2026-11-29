@@ -64,7 +64,7 @@ def export_payments(
     limit: int = Query(MAX_EXPORT_ROWS, ge=1, le=MAX_EXPORT_ROWS),
 ) -> Response:
     """请款单导出。`invoice_status` 单列一列：付了款票没到正是要盯的那批。"""
-    stmt = select(FinPaymentRequest).order_by(FinPaymentRequest.apply_date.desc())
+    stmt = select(FinPaymentRequest).order_by(FinPaymentRequest.apply_date.desc(), FinPaymentRequest.id.desc())
     if status:
         stmt = stmt.where(FinPaymentRequest.status == status)
     rows = list(ctx.session.execute(stmt.limit(limit)).scalars())
@@ -118,7 +118,7 @@ def export_settlements(
     limit: int = Query(MAX_EXPORT_ROWS, ge=1, le=MAX_EXPORT_ROWS),
 ) -> Response:
     """结算单导出。差额 `diff` 现算：应结 − 实收，非零就是待解释项。"""
-    stmt = select(FinSettlement).order_by(FinSettlement.period_end.desc())
+    stmt = select(FinSettlement).order_by(FinSettlement.period_end.desc(), FinSettlement.id.desc())
     if status:
         stmt = stmt.where(FinSettlement.status == status)
     rows = list(ctx.session.execute(stmt.limit(limit)).scalars())

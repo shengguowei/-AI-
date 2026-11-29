@@ -288,7 +288,7 @@ def list_outcomes(
         stmt = stmt.where(AiOutcome.decision == decision)
     if verdict:
         stmt = stmt.where(AiOutcome.verdict == verdict)
-    return list(session.execute(stmt.order_by(AiOutcome.created_at.desc()).limit(limit)).scalars().all())
+    return list(session.execute(stmt.order_by(AiOutcome.created_at.desc(), AiOutcome.id.desc()).limit(limit)).scalars().all())
 
 
 def count_outcomes(session: Session) -> int:

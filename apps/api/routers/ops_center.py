@@ -70,7 +70,7 @@ def logs(
     if actor:
         stmt = stmt.where(OpsLog.actor == actor)
     params = pg if pg.enabled else PageParams(page=1, page_size=limit)
-    rows, pagination = paginate_stmt(ctx.session, stmt.order_by(OpsLog.created_at.desc()), params)
+    rows, pagination = paginate_stmt(ctx.session, stmt.order_by(OpsLog.created_at.desc(), OpsLog.id.desc()), params)
     items = [
         {
             "log_id": row.id,
@@ -227,7 +227,7 @@ def todo_status(todo_no: str, body: TodoStatusRequest, ctx: Ctx) -> dict:
 def discounts(ctx: Ctx, sku: str | None = Query(None), active_only: bool = Query(False)) -> dict:
     """商品折扣：促销活动是"卖多少倍"，折扣是"卖多少钱"，两者不互相推算。"""
     stmt = select(PromotionPlan).where(PromotionPlan.discount_type.is_not(None)).order_by(
-        PromotionPlan.start_date.desc()
+        PromotionPlan.start_date.desc(), PromotionPlan.id.desc()
     )
     if sku:
         stmt = stmt.where(PromotionPlan.sku == sku)
@@ -312,7 +312,7 @@ def create_discount(body: DiscountRequest, ctx: Ctx) -> dict:
         raise rule_violation("折后价必须大于 0", **{"rule": "NON_POSITIVE_PRICE", "price": float(price)})
 
     unit_cost = ctx.session.execute(
-        select(Batch.unit_cost).where(Batch.sku == body.sku).order_by(Batch.first_received_at.desc()).limit(1)
+        select(Batch.unit_cost).where(Batch.sku == body.sku).order_by(Batch.first_received_at.desc(), Batch.id.desc()).limit(1)
     ).scalar()
     cost = Decimal(unit_cost or 0)
     below_cost = cost > 0 and price < cost
@@ -379,7 +379,7 @@ def create_discount(body: DiscountRequest, ctx: Ctx) -> dict:
 @router.get("/nfe")
 def nfe_list(ctx: Ctx, status: str | None = Query(None)) -> dict:
     """NFe 电子发票台账。已签发、已作废、被驳回、待签发四种状态。"""
-    stmt = select(NfeInvoice).order_by(NfeInvoice.created_at.desc())
+    stmt = select(NfeInvoice).order_by(NfeInvoice.created_at.desc(), NfeInvoice.id.desc())
     if status:
         stmt = stmt.where(NfeInvoice.status == status)
     rows = list(ctx.session.execute(stmt).scalars())

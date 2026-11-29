@@ -704,7 +704,7 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
 
 
 def active_datasets(session: Session) -> list[dict[str, Any]]:
-    rows = session.execute(select(MockDataset).order_by(MockDataset.created_at)).scalars().all()
+    rows = session.execute(select(MockDataset).order_by(MockDataset.created_at, MockDataset.id)).scalars().all()
     return [
         {
             "name": row.name,

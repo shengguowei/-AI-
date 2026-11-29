@@ -65,7 +65,7 @@ def shipments(
         select(InboundOrderLine, InboundOrder, Supplier)
         .join(InboundOrder, InboundOrder.id == InboundOrderLine.inbound_order_id)
         .outerjoin(Supplier, Supplier.id == InboundOrder.supplier_id)
-        .order_by(InboundOrderLine.expected_arrival_date)
+        .order_by(InboundOrderLine.expected_arrival_date, InboundOrderLine.id)
     )
     if mode:
         stmt = stmt.where(InboundOrderLine.mode == mode)

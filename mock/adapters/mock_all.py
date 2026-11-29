@@ -36,7 +36,9 @@ class MockAdapter:
         )
 
     def _dataset(self, ctx) -> dict:
-        row = ctx.session.execute(select(MockDataset).order_by(MockDataset.created_at.desc()).limit(1)).scalar_one_or_none()
+        row = ctx.session.execute(
+            select(MockDataset).order_by(MockDataset.created_at.desc(), MockDataset.id.desc()).limit(1)
+        ).scalar_one_or_none()
         path = Path(row.path) if row else DATASET_DIR / "sku_a_v1.json"
         if not path.exists():
             return {}
@@ -52,7 +54,7 @@ class MockWms(MockAdapter):
 
     def get_batches(self, ctx, sku: str, warehouse_code: str) -> DataSource:
         rows = ctx.session.execute(
-            select(Batch).where(Batch.sku == sku, Batch.warehouse_code == warehouse_code).order_by(Batch.first_received_at)
+            select(Batch).where(Batch.sku == sku, Batch.warehouse_code == warehouse_code).order_by(Batch.first_received_at, Batch.id)
         ).scalars().all()
         data = [
             {
@@ -75,7 +77,9 @@ class MockWms(MockAdapter):
         from core.db.models import EventInbox
 
         row = ctx.session.execute(
-            select(EventInbox).where(EventInbox.type == "count.completed").order_by(EventInbox.occurred_at.desc())
+            select(EventInbox)
+            .where(EventInbox.type == "count.completed")
+            .order_by(EventInbox.occurred_at.desc(), EventInbox.id.desc())
         ).scalars().first()
         if row is None:
             return self._source(ctx, None, "wms", "missing")
@@ -168,7 +172,9 @@ class MockErp(MockAdapter):
         )
 
     def get_cost(self, ctx, sku: str) -> DataSource:
-        row = ctx.session.execute(select(Batch).where(Batch.sku == sku).order_by(Batch.first_received_at.desc())).scalars().first()
+        row = ctx.session.execute(
+            select(Batch).where(Batch.sku == sku).order_by(Batch.first_received_at.desc(), Batch.id.desc())
+        ).scalars().first()
         return self._source(ctx, {"sku": sku, "unit_cost": float(row.unit_cost) if row else 0}, "erp", "ok" if row else "missing")
 
     def get_purchase_orders(self, ctx, sku: str) -> DataSource:
@@ -206,7 +212,7 @@ class MockTms(MockAdapter):
 
     def get_eta(self, ctx, shipment_no: str) -> DataSource:
         row = ctx.session.execute(
-            select(InboundOrderLine).order_by(InboundOrderLine.expected_sellable_date.desc())
+            select(InboundOrderLine).order_by(InboundOrderLine.expected_sellable_date.desc(), InboundOrderLine.id.desc())
         ).scalars().first()
         return self._source(
             ctx,

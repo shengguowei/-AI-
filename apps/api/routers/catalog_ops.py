@@ -325,7 +325,7 @@ def sync_listing(listing_no: str, ctx: Ctx) -> dict:
 @router.get("/price-tasks")
 def price_tasks(ctx: Ctx, sf: StoreQ, status: str | None = Query(None), sku: str | None = Query(None)) -> dict:
     """调价队列：申请 → 审批 → 生效，三步分开。"""
-    stmt = select(PriceChangeTask).order_by(PriceChangeTask.created_at.desc())
+    stmt = select(PriceChangeTask).order_by(PriceChangeTask.created_at.desc(), PriceChangeTask.id.desc())
     if status:
         stmt = stmt.where(PriceChangeTask.status == status)
     if sku:
@@ -557,7 +557,7 @@ def fba_fee_diff(ctx: Ctx) -> dict:
 
     def unit_cost(sku: str) -> Decimal:
         value = ctx.session.execute(
-            select(Batch.unit_cost).where(Batch.sku == sku).order_by(Batch.first_received_at.desc()).limit(1)
+            select(Batch.unit_cost).where(Batch.sku == sku).order_by(Batch.first_received_at.desc(), Batch.id.desc()).limit(1)
         ).scalar()
         return Decimal(value or 0)
 

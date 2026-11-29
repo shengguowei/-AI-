@@ -24,7 +24,13 @@ from core.ids import ulid
 
 def current_snapshot(session: Session) -> InventorySnapshot | None:
     return session.execute(
-        select(InventorySnapshot).order_by(InventorySnapshot.as_of.desc(), InventorySnapshot.created_at.desc()).limit(1)
+        select(InventorySnapshot)
+        .order_by(
+            InventorySnapshot.as_of.desc(),
+            InventorySnapshot.created_at.desc(),
+            InventorySnapshot.id.desc(),
+        )
+        .limit(1)
     ).scalar_one_or_none()
 
 
@@ -91,7 +97,7 @@ def create_snapshot(
         stmt = stmt.where(Batch.sku == scope_sku)
     if scope_warehouse:
         stmt = stmt.where(Batch.warehouse_code == scope_warehouse)
-    batches = session.execute(stmt.order_by(Batch.first_received_at)).scalars().all()
+    batches = session.execute(stmt.order_by(Batch.first_received_at, Batch.id)).scalars().all()
 
     segments = segment_map(session)
     transit = in_transit_map(session)

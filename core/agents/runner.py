@@ -334,7 +334,7 @@ class AgentRunner:
                 AgentRun.agent == agent_name,
                 AgentRun.created_at >= window_start,
             )
-            .order_by(AgentRun.created_at.desc())
+            .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
             .limit(1)
         ).scalar_one_or_none()
         if row is None:

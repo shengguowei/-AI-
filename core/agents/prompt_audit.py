@@ -149,7 +149,7 @@ def _approved_release(session: Session, agent: str, version: str) -> str | None:
             AiRelease.prompt_version == version,
             AiRelease.status == "approved",
         )
-        .order_by(AiRelease.created_at.desc())
+        .order_by(AiRelease.created_at.desc(), AiRelease.id.desc())
         .limit(1)
     ).scalar()
 

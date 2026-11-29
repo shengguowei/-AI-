@@ -284,7 +284,7 @@ def todos(ctx: Ctx) -> dict:
             session.execute(
                 select(Approval)
                 .where(Approval.status.in_(OPEN_APPROVAL_STATUSES))
-                .order_by(Approval.requested_at)
+                .order_by(Approval.requested_at, Approval.id)
             )
             .scalars()
             .all()
@@ -320,7 +320,7 @@ def todos(ctx: Ctx) -> dict:
     if ctx.has_perm("inbound:read"):
         cases = (
             session.execute(
-                select(InboundQcCase).where(InboundQcCase.status == "open").order_by(InboundQcCase.opened_at)
+                select(InboundQcCase).where(InboundQcCase.status == "open").order_by(InboundQcCase.opened_at, InboundQcCase.id)
             )
             .scalars()
             .all()
@@ -348,7 +348,7 @@ def todos(ctx: Ctx) -> dict:
             session.execute(
                 select(ReturnCase)
                 .where(ReturnCase.qc_status == "pending", ReturnCase.received_at.isnot(None))
-                .order_by(ReturnCase.received_at)
+                .order_by(ReturnCase.received_at, ReturnCase.id)
             )
             .scalars()
             .all()
@@ -374,7 +374,7 @@ def todos(ctx: Ctx) -> dict:
             session.execute(
                 select(DiscrepancyCase)
                 .where(DiscrepancyCase.status != "closed")
-                .order_by(DiscrepancyCase.detected_at)
+                .order_by(DiscrepancyCase.detected_at, DiscrepancyCase.id)
             )
             .scalars()
             .all()
@@ -422,7 +422,7 @@ def todos(ctx: Ctx) -> dict:
             session.execute(
                 select(TaskTicket)
                 .where(TaskTicket.status.in_(["open", "pending"]))
-                .order_by(TaskTicket.created_at)
+                .order_by(TaskTicket.created_at, TaskTicket.id)
             )
             .scalars()
             .all()

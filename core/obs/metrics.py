@@ -271,7 +271,7 @@ def timeseries(
     stmt = select(MetricPoint).where(MetricPoint.bucket_at >= since)
     if name:
         stmt = stmt.where(MetricPoint.name == name)
-    rows = session.execute(stmt.order_by(MetricPoint.bucket_at)).scalars().all()
+    rows = session.execute(stmt.order_by(MetricPoint.bucket_at, MetricPoint.id)).scalars().all()
 
     step_seconds = max(step_minutes, 1) * 60
     series: dict[str, dict[int, dict[str, float]]] = {}

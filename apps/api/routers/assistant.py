@@ -277,7 +277,7 @@ def _pending_approval(ctx: AskCtx) -> dict[str, Any]:
         ctx.session.execute(
             select(Approval)
             .where(Approval.status.in_(OPEN_APPROVAL_STATUSES))
-            .order_by(Approval.requested_at.asc())
+            .order_by(Approval.requested_at.asc(), Approval.id)
         )
         .scalars()
         .all()
@@ -339,7 +339,7 @@ def _discrepancy(ctx: AskCtx) -> dict[str, Any]:
         ctx.session.execute(
             select(DiscrepancyCase)
             .where(DiscrepancyCase.status.in_(["open", "reviewing"]))
-            .order_by(DiscrepancyCase.detected_at.desc())
+            .order_by(DiscrepancyCase.detected_at.desc(), DiscrepancyCase.id.desc())
         )
         .scalars()
         .all()
@@ -395,7 +395,7 @@ def _returns(ctx: AskCtx) -> dict[str, Any]:
         ctx.session.execute(
             select(ReturnCase)
             .where(ReturnCase.qc_status.in_(["pending", "in_progress"]))
-            .order_by(ReturnCase.created_at.desc())
+            .order_by(ReturnCase.created_at.desc(), ReturnCase.id.desc())
         )
         .scalars()
         .all()
@@ -533,7 +533,7 @@ def _logistics(ctx: AskCtx) -> dict[str, Any]:
             select(InboundOrderLine, InboundOrder)
             .join(InboundOrder, InboundOrder.id == InboundOrderLine.inbound_order_id)
             .where(InboundOrder.status == "open")
-            .order_by(InboundOrderLine.expected_arrival_date.asc())
+            .order_by(InboundOrderLine.expected_arrival_date.asc(), InboundOrderLine.id)
         ).all()
     )
     if not rows:
@@ -578,7 +578,7 @@ def _logistics(ctx: AskCtx) -> dict[str, Any]:
 def _service(ctx: AskCtx) -> dict[str, Any]:
     rows = list(
         ctx.session.execute(
-            select(TaskTicket).where(TaskTicket.status == "open").order_by(TaskTicket.created_at.desc())
+            select(TaskTicket).where(TaskTicket.status == "open").order_by(TaskTicket.created_at.desc(), TaskTicket.id.desc())
         )
         .scalars()
         .all()
@@ -627,7 +627,7 @@ def _purchase(ctx: AskCtx) -> dict[str, Any]:
             .join(InboundOrderLine, InboundOrderLine.inbound_order_id == InboundOrder.id)
             .where(InboundOrder.status == "open")
             .group_by(InboundOrder.id)
-            .order_by(InboundOrder.created_at.desc())
+            .order_by(InboundOrder.created_at.desc(), InboundOrder.id.desc())
         ).all()
     )
     if not rows:
@@ -1019,7 +1019,7 @@ def todos(ctx: Ctx) -> dict:
             ctx.session.execute(
                 select(Approval)
                 .where(Approval.status.in_(OPEN_APPROVAL_STATUSES))
-                .order_by(Approval.requested_at.asc())
+                .order_by(Approval.requested_at.asc(), Approval.id)
                 .limit(5)
             )
             .scalars()

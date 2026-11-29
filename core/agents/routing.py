@@ -210,7 +210,7 @@ def model_health(session, lookback_hours: int = 24) -> dict[str, ModelHealth]:
     rows = session.execute(
         select(AgentRun)
         .where(AgentRun.model.isnot(None), AgentRun.created_at >= window_start, AgentRun.status.in_(terminal))
-        .order_by(AgentRun.created_at.desc())
+        .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
         .limit(500)
     ).scalars().all()
 

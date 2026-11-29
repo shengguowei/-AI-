@@ -189,7 +189,7 @@ def get_promotion_state(ctx: ToolContext, sku: str, window_days: int = 7) -> tup
     first = _first_record(series)
     plans = list(
         ctx.session.execute(
-            select(PromotionPlan).where(PromotionPlan.sku == sku).order_by(PromotionPlan.start_date)
+            select(PromotionPlan).where(PromotionPlan.sku == sku).order_by(PromotionPlan.start_date, PromotionPlan.id)
         ).scalars()
     )
 
@@ -284,7 +284,7 @@ def get_listing_price_state(ctx: ToolContext, sku: str) -> tuple[dict, SourceMet
         ctx.session.execute(
             select(PriceChangeTask)
             .where(PriceChangeTask.sku == sku)
-            .order_by(PriceChangeTask.created_at.desc())
+            .order_by(PriceChangeTask.created_at.desc(), PriceChangeTask.id.desc())
         )
         .scalars()
         .first()
@@ -348,7 +348,7 @@ def get_stock_movement(ctx: ToolContext, sku: str, days: int = 14) -> tuple[dict
         ctx.session.execute(
             select(InventoryLedger)
             .where(InventoryLedger.sku == sku, InventoryLedger.occurred_at >= start)
-            .order_by(InventoryLedger.occurred_at)
+            .order_by(InventoryLedger.occurred_at, InventoryLedger.id)
         ).scalars()
     )
     counts: dict[str, int] = defaultdict(int)
@@ -380,7 +380,7 @@ def get_stock_movement(ctx: ToolContext, sku: str, days: int = 14) -> tuple[dict
         )
 
     ledger_start = ctx.session.execute(
-        select(InventoryLedger.occurred_at).order_by(InventoryLedger.occurred_at)
+        select(InventoryLedger.occurred_at).order_by(InventoryLedger.occurred_at, InventoryLedger.id)
     ).scalars().first()
 
     return (

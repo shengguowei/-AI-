@@ -336,7 +336,7 @@ def recent_sessions(session: Session, store: Store, *, limit: int = 5) -> list[d
     rows = session.execute(
         select(StoreAuthSession)
         .where(StoreAuthSession.store_id == store.id)
-        .order_by(StoreAuthSession.created_at.desc())
+        .order_by(StoreAuthSession.created_at.desc(), StoreAuthSession.id.desc())
         .limit(limit)
     ).scalars().all()
     return [

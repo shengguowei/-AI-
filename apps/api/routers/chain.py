@@ -125,7 +125,7 @@ def _sales_by_sku(session) -> dict[str, int]:
 
 def _batches_by_sku(session) -> dict[str, list[Batch]]:
     grouped: dict[str, list[Batch]] = {}
-    for batch in session.execute(select(Batch).order_by(Batch.first_received_at)).scalars():
+    for batch in session.execute(select(Batch).order_by(Batch.first_received_at, Batch.id)).scalars():
         grouped.setdefault(batch.sku, []).append(batch)
     return grouped
 

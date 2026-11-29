@@ -92,7 +92,7 @@ def _unit_cost(session, sku: str, today: date | None = None) -> tuple[Decimal, s
     row = session.execute(
         select(Batch.unit_cost, Batch.currency)
         .where(Batch.sku == sku)
-        .order_by(Batch.first_received_at.desc())
+        .order_by(Batch.first_received_at.desc(), Batch.id.desc())
         .limit(1)
     ).first()
     if row is not None and Decimal(str(row[0] or 0)) > 0:
@@ -121,7 +121,10 @@ def _last_supplier(session, sku: str) -> Supplier | None:
     一条早已换掉的供应商继续买。
     """
     quote = session.execute(
-        select(SupplierQuote).where(SupplierQuote.sku == sku).order_by(SupplierQuote.valid_from.desc()).limit(1)
+        select(SupplierQuote)
+        .where(SupplierQuote.sku == sku)
+        .order_by(SupplierQuote.valid_from.desc(), SupplierQuote.id.desc())
+        .limit(1)
     ).scalar_one_or_none()
     if quote is not None:
         supplier = session.get(Supplier, quote.supplier_id)
@@ -130,7 +133,7 @@ def _last_supplier(session, sku: str) -> Supplier | None:
     row = session.execute(
         select(Batch.supplier_id)
         .where(Batch.sku == sku, Batch.supplier_id.is_not(None))
-        .order_by(Batch.first_received_at.desc())
+        .order_by(Batch.first_received_at.desc(), Batch.id.desc())
         .limit(1)
     ).first()
     if row and row[0]:
@@ -246,7 +249,7 @@ def orders(
         stmt = stmt.where(InboundOrder.status == status)
     total = ctx.session.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
     rows = (
-        ctx.session.execute(stmt.order_by(InboundOrder.created_at.desc()).limit(limit).offset(offset))
+        ctx.session.execute(stmt.order_by(InboundOrder.created_at.desc(), InboundOrder.id.desc()).limit(limit).offset(offset))
         .scalars()
         .all()
     )
@@ -260,7 +263,7 @@ def orders(
     if approval_ids:
         for appr in (
             ctx.session.execute(
-                select(Approval).where(Approval.biz_id.in_(approval_ids)).order_by(Approval.requested_at)
+                select(Approval).where(Approval.biz_id.in_(approval_ids)).order_by(Approval.requested_at, Approval.id)
             )
             .scalars()
             .all()
@@ -781,7 +784,7 @@ def order_lines(
     stmt = (
         select(InboundOrderLine, InboundOrder)
         .join(InboundOrder, InboundOrder.id == InboundOrderLine.inbound_order_id)
-        .order_by(InboundOrder.created_at.desc(), InboundOrderLine.sku)
+        .order_by(InboundOrder.created_at.desc(), InboundOrderLine.sku, InboundOrderLine.id)
     )
     if po_no:
         stmt = stmt.where(InboundOrder.po_no == po_no)
@@ -977,7 +980,7 @@ class PlanCancelRequest(BaseModel):
 def plans(ctx: Ctx, status: str | None = None, limit: int = Query(200, ge=1, le=1000)) -> dict:
     """采购计划：下单之前的意向，转采购单后自动带出单号。"""
     ctx.require("read")
-    stmt = select(PurchasePlan).order_by(PurchasePlan.created_at.desc())
+    stmt = select(PurchasePlan).order_by(PurchasePlan.created_at.desc(), PurchasePlan.id.desc())
     if status:
         stmt = stmt.where(PurchasePlan.status == status)
     rows = ctx.session.execute(stmt.limit(limit)).scalars().all()
