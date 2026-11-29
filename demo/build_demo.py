@@ -3,11 +3,12 @@
 产物目录 dist-demo/ 是完整的静态站点：前端 bundle + 快照 + 拦截层 + .nojekyll，
 丢给任何静态托管都能跑，不需要后端。
 
-    python demo/build_demo.py --base /-AI-/     # 部署到 https://<user>.github.io/-AI-/
+    python demo/build_demo.py --base /<repo>/   # 例如 https://<user>.github.io/<repo>/
     python demo/build_demo.py --base /          # 本地预览
 
 --base 必须和实际部署路径一致：前端产物里的资源是绝对路径，base 错了就是白屏。
-CI 里用 `--base "/${GITHUB_REPOSITORY#*/}/"` 自动取仓库名，换仓库名不用改代码。
+CI 里用 `--base "/${GITHUB_REPOSITORY#*/}/"` 自动取仓库名，换仓库名不用改代码
+（仓库改名后重新跑一次 pages 工作流即可，base 会跟着变）。
 """
 
 from __future__ import annotations

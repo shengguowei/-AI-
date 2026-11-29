@@ -36,7 +36,7 @@
 
 ## 先看一眼
 
-不想装环境？**[在线演示](https://shengguowei.github.io/-AI-/)** —— 浏览器里直接打开，登录页点任意部门卡片即可进入。
+不想装环境？**[在线演示](https://shengguowei.github.io/AI-cross-border-marketplace/)** —— 浏览器里直接打开，登录页点任意部门卡片即可进入。
 站点由 `pages` 工作流在每次推送 `main` 时重建，与仓库代码同步；不需要后端、不需要数据库。
 
 演示站是**只读**的：数据来自真实跑起来的静态快照（`demo/api-snapshot.json`，139 条响应 / 122 个接口路径，

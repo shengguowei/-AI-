@@ -81,6 +81,10 @@ cd .. && .venv/Scripts/python.exe demo/verify_demo.py --base http://127.0.0.1:80
 `demo/build_demo.py --skip-build` 注入演示层，最后上传并发布到 GitHub Pages。
 所以**只需要提交快照**，不要提交 `dist-demo/`。
 
+`--base` 取自 `github.event.repository.name`，所以**仓库改名不用改代码**：重新跑一次
+`pages` 工作流，产物里的资源路径就会跟着换成新名字。反过来，改名后不重建的话，
+旧产物仍指向旧路径，旧地址靠 GitHub 的重定向还能打开，但会和新地址不一致。
+
 录制脚本依赖 `playwright`（不在 `pyproject` 里），首次用：
 
 ```bash
