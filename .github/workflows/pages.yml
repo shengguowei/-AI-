@@ -67,16 +67,23 @@ jobs:
           python3 -m playwright install --with-deps chromium
 
       - name: 巡检构建产物（逐页打开，异常即失败）
+        env:
+          NAME: ${{ github.event.repository.name }}
         run: |
-          cd dist-demo
+          # 产物里的资源是绝对路径 /$NAME/assets/...，必须挂在同名路径下巡检。
+          # 直接拿 127.0.0.1:8020/ 当根访问，JS 全 404、72 页全白——第一次上线
+          # 就是这么红的（4 秒退出，报"未进入系统"）。见 demo/PITFALLS.md 坑 5。
+          mkdir -p "/tmp/site/$NAME"
+          cp -r dist-demo/. "/tmp/site/$NAME/"
+          cd /tmp/site
           python3 -m http.server 8020 --bind 127.0.0.1 >/tmp/http.log 2>&1 &
-          cd ..
+          cd "$GITHUB_WORKSPACE"
           for _ in $(seq 1 30); do
-            if curl -sf -o /dev/null http://127.0.0.1:8020/; then break; fi
+            if curl -sf -o /dev/null "http://127.0.0.1:8020/$NAME/"; then break; fi
             sleep 1
           done
           # 空 channel = 用刚装的内核；runner 上没有 Edge
-          python3 demo/verify_demo.py --base http://127.0.0.1:8020 --channel ""
+          python3 demo/verify_demo.py --base "http://127.0.0.1:8020/$NAME" --channel ""
 
       # 先探一下站点是否已存在，顺便把 build_type / base 打进日志，方便排查错配。
       - name: 探测 Pages 站点状态

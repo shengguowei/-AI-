@@ -51,11 +51,26 @@ def main() -> int:
 
         errs: list[str] = []
         page.on("pageerror", lambda e: errs.append(str(e)[:160]))
+        broken: list[str] = []
+
+        def on_response(resp) -> None:
+            if resp.status >= 400:
+                broken.append(f"{resp.status} {resp.url}")
+
+        page.on("response", on_response)
 
         page.goto(f"{args.base}/", wait_until="networkidle")
         page.wait_for_timeout(2000)
         if page.locator("text=部门工作台").count() == 0:
-            print("未进入系统：令牌无效或快照缺失")
+            # 这里原来只说"令牌无效或快照缺失"，但最常见的是资源 404：
+            # 产物用 --base=/repo/ 构建，却被挂在根路径下，JS 全 404、页面全白。
+            # 不把请求打出来，CI 上只能看到"未进入系统"，查起来非常绕。
+            print("未进入系统：令牌无效、快照缺失，或页面资源没加载出来")
+            for line in broken[:5]:
+                print("  请求失败 " + line)
+            head = page.inner_text("body")[:200].replace("\n", " / ")
+            print(f"  正文（{len(head)} 字）：{head or '（空）'}")
+            print("  提示：直接挂在根路径访问带 base 的产物会 72 页全白，见 PITFALLS.md 坑 5")
             return 1
 
         seen = 0
