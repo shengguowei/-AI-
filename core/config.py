@@ -220,6 +220,15 @@ class Settings:
     # 附件存储：根目录固定在 data 下（与数据库同卷），备份脚本能一起带走。
     # 单文件上限必须在读取时判断，所以它是配置而不是硬编码常量。
     upload_max_bytes: int = 20 * 1024 * 1024
+    # 存储后端：local（默认，本地卷）| s3（对象存储，兼容 MinIO/OSS/COS）。
+    # 默认 local 是刻意的——没配这一项的部署行为必须与以前完全一致，
+    # 否则升级一次就变成"附件全丢"。切 s3 时还要装 `s3` extra（boto3）。
+    storage_backend: str = "local"
+    storage_s3_bucket: str = ""
+    storage_s3_prefix: str = ""
+    storage_s3_region: str = ""
+    # 自建 MinIO / 兼容 S3 的服务要填 endpoint；AWS 留空即可。
+    storage_s3_endpoint: str = ""
     # 附件保留期：软删超过这么多天才允许物理清理。默认 180 天不是拍脑袋——
     # 平台纠纷与税务回查的窗口通常在一个财务年度内，删早了等于自证不了。
     file_retention_days: int = 180
@@ -393,6 +402,11 @@ class Settings:
             breaker_cooldown_seconds=int(os.getenv("BREAKER_COOLDOWN_SECONDS", "60")),
             llm_pricing_json=os.getenv("LLM_PRICING_JSON", ""),
             upload_max_bytes=int(os.getenv("UPLOAD_MAX_BYTES", str(20 * 1024 * 1024))),
+            storage_backend=os.getenv("STORAGE_BACKEND", "local").strip().lower() or "local",
+            storage_s3_bucket=os.getenv("STORAGE_S3_BUCKET", "").strip(),
+            storage_s3_prefix=os.getenv("STORAGE_S3_PREFIX", "").strip(),
+            storage_s3_region=os.getenv("STORAGE_S3_REGION", "").strip(),
+            storage_s3_endpoint=os.getenv("STORAGE_S3_ENDPOINT", "").strip(),
             file_retention_days=int(os.getenv("FILE_RETENTION_DAYS", "180")),
             clamav_host=os.getenv("CLAMAV_HOST", "").strip(),
             clamav_port=int(os.getenv("CLAMAV_PORT", "3310")),
@@ -451,6 +465,11 @@ class Settings:
             problems.append("单进程 DB_POOL_SIZE + DB_MAX_OVERFLOW 不得超过 100（PG 默认最大连接数）")
         if self.db_pool_timeout_seconds < 1 or self.db_pool_recycle_seconds < 1:
             problems.append("DB_POOL_TIMEOUT_SECONDS 与 DB_POOL_RECYCLE_SECONDS 必须 >=1")
+        if self.storage_backend not in ("local", "s3"):
+            problems.append(f"STORAGE_BACKEND 只能是 local / s3，当前 {self.storage_backend}")
+        if self.storage_backend == "s3" and not self.storage_s3_bucket:
+            # 配了 s3 却没有桶：启动时不报，第一个上传才 500，且报错在 boto3 里。
+            problems.append("STORAGE_BACKEND=s3 但没有配置 STORAGE_S3_BUCKET")
         if "*" in self.cors_origins:
             # allow_credentials=True 配 "*" 会被浏览器直接拒掉，属于「配了等于没配」
             problems.append('CORS_ORIGINS 不允许写 "*"，请列出具体来源（本服务带凭据）')

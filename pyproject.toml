@@ -33,6 +33,9 @@ pg = ["psycopg[binary]>=3.1"]
 # 不必背一个 C 扩展包；但也**不能缺了就跑明文**——缺包时凭证接口直接 503 并提示装它，
 # 因为"列名写着 _enc、实际是明文"比"功能没开"危险得多。
 stores = ["cryptography>=42"]
+# 对象存储后端（STORAGE_BACKEND=s3）。同样不塞进主依赖：
+# 用本地卷的部署不该为了一个用不上的 boto3 多背几十兆和一堆传递依赖。
+s3 = ["boto3>=1.34"]
 
 [build-system]
 requires = ["setuptools>=69"]

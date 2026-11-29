@@ -88,7 +88,8 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
       ——代码与规则已就位，**目标值待用真实流量校准**
 - [x] **D 日志聚合与 trace 后端**（前置：集群 + 日志平台）：代码侧只补 trace_id 注入
       ——代码侧已就位，接采集器与 trace 后端属外部条件
-- [ ] **E 附件对象存储**（前置：容量触发）：新增 `S3FileStore` + 两处流式改造
+- [x] **E 附件对象存储**（前置：容量触发）：新增 `S3FileStore` + 两处流式改造
+      ——代码与测试就位，切换需要桶、凭据与 `WITH_S3=1` 的镜像
 - [ ] **F 数据导出/删除权**（前置：法务口径）：新增两个接口 + `PrivacyRequest` 表
 - [ ] **G 混沌演练常态化**（前置：值班表）：每月 staging 演练 + 记录
 
@@ -241,6 +242,24 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 - 同一套用例在 `local` 与 `s3`（本地 MinIO）两种后端都过。
 - 下载 100MB 文件，进程内存不随文件大小增长。
 - `purge_expired` 在 s3 后端也能真删，且台账里的 `purged_at` 照旧写。
+
+**已落地（2026-11-29，代码侧）**
+- `core/storage/store.py`：抽公共校验与 key 生成（`_validate_upload` / `_new_key`），
+  新增 `S3FileStore`（put / open / open_stream / delete / exists / stat / iter_entries），
+  两种后端的 key 形态一致（`YYYY/MM/DD/ULID.ext`），迁移或回滚都不用改库里的值。
+- `LocalFileStore` 补齐 `open_stream` / `exists` / `local_path` / `iter_entries`；
+  `build_store(settings)` 按 `STORAGE_BACKEND` 选后端，**默认 local，行为不变**。
+- 两处硬点改动：下载接口（`files.py`）本地走 `FileResponse`、对象存储走 `StreamingResponse`
+  并自己拼 RFC 5987 的 `filename*`（中文文件名）；清理逻辑（`purge.py`）改用 `exists/delete`，
+  孤儿扫描改用 `iter_entries()`，否则切 s3 后清理会静默失效。
+- `pyproject` 增 `s3` extra（boto3），`uv.lock` 同步到 57 个包；Dockerfile 增 `WITH_S3=1`
+  构建参数；`scripts/preflight.py` 增"附件存储"检查（配了 s3 却没装 boto3 直接 FAIL）。
+- `RUNBOOK` 补：切对象存储后附件备份改由桶策略负责，回切时"先库后文件"的顺序不变。
+- 测试 11 条：key 形态、分块流、local_path 为 None、删除幂等、孤儿扫描、共用校验、
+  缺桶报错、工厂切换，以及一条**端到端**（上传 → 假桶 → 下载，断言流式与 filename*）。
+
+**还没做完的部分**：真实桶（MinIO/OSS）联调、迁移脚本、备份 CronJob 在 s3 下的分支，
+都要等桶与凭据到位；现在的能力是"切后端不改调用方"，不是"已经切过去了"。
 
 **坑**
 - 只换了 `put` 没换 `path` 的话，本机能用、多副本就 404——正好是这次修掉的那个症状，别绕回去。

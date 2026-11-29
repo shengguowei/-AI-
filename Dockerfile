@@ -46,7 +46,16 @@ COPY pyproject.toml uv.lock README.md ./
 # 不装 dev extra：开发工具不该进运行镜像。
 # `--locked` 而不是 `--frozen`：前者会校验"锁文件与 pyproject 是否一致"，不一致直接失败；
 # 后者只是照锁装、不校验——构建出一个"锁定版本"的镜像却以为它对应现值，最容易骗过自己。
-RUN uv sync --locked --no-install-project --extra pg --extra stores
+#
+# WITH_S3=1 才装对象存储客户端（boto3）：用本地卷的部署不该为一个用不上的 SDK 多背依赖。
+# 配了 STORAGE_BACKEND=s3 却没带这个参数时，`scripts/preflight.py` 会直接判 FAIL，
+# 不会等到第一个附件上传才在 boto3 的导入栈里报错。
+ARG WITH_S3=0
+RUN if [ "$WITH_S3" = "1" ]; then \
+        uv sync --locked --no-install-project --extra pg --extra stores --extra s3; \
+    else \
+        uv sync --locked --no-install-project --extra pg --extra stores; \
+    fi
 
 COPY . .
 COPY --from=web /web/dist ./apps/web/dist

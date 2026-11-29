@@ -114,6 +114,11 @@ kubectl -n wh-agent-prod exec deploy/wh-agent-api -- tar -xzf /tmp/files.tar.gz 
 解包前先 `tar -tzf` 看一眼顶层目录必须是 `files/`，避免把文件铺到 `/app/data` 根上。
 `kubectl cp` 对大文件很慢（走 API Server 转发），超过 1 GiB 时改用临时 Pod + 共享卷。
 
+**切了对象存储（`STORAGE_BACKEND=s3`）之后**：附件不在这个卷里，上面两步只对数据库有效。
+附件备份改由桶自身的版本控制 / 生命周期策略负责，备份 CronJob 只做 `pg_dump`。
+换回本地卷时注意：库里存的是相对 key，两种后端形态一致，但文件不会自己回来——
+需要先按 key 从桶里批量下载回 `data/files/`，顺序仍是"先库后文件"。
+
 **母钥（`STORE_TOKEN_KEY`）必须单独备份，且不进数据库备份**：
 
 - 它在库外，库备份里没有；丢了它，所有 `_enc` 列都解不开，只能让每家店重新授权。
