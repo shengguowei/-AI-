@@ -63,16 +63,21 @@ cd .. && .venv/Scripts/python.exe demo/verify_demo.py --base http://127.0.0.1:80
 ```
 
 `verify_demo.py` 会逐页打开，检查白屏、卡在加载、JS 异常、快照未命中。
-**收工标准：72 页异常 0。**
+**收工标准：72 页异常 0。** 提交前再过一遍 [`PITFALLS.md`](PITFALLS.md) 末尾的
+「录完的自检清单」——有条数阈值、店铺域在册、母钥状态、路径泄露四项。
 
 ## 4. 四个已经踩过的坑
 
-1. **`apps/web/dist` 被占位文件污染** → 录制产出 0 条快照但不报错。先 `rm -rf dist` 再构建。
-2. **Vite 的 `--emptyOutDir` 被沙箱批量删除守卫拦**（`SAFE_DELETE_BULK_CONFIRM_REQUIRED`）
-   → 先手动 `rm -rf` 输出目录，再让 Vite 建。
-3. **Git Bash 把 `--base /` 转成 `D:/…/PortableGit/`** → 产物里 shim 路径直接错。
-   用 `MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"`，并确认脚本打印 `base=/`。
-4. **录制环境缺 `STORE_TOKEN_KEY`** → 店铺页挂「母钥未配置」黄条，属于环境缺省而非产品缺陷。
+| # | 坑 | 一句话后果 |
+|---|---|---|
+| 1 | `apps/web/dist` 是占位文件 | 录出 9 条，把 139 条的基线覆盖掉 |
+| 2 | Vite 的 `--emptyOutDir` 被沙箱守卫拦 | `npm run build` 直接失败 |
+| 3 | Git Bash 把 `--base /` 转成 Windows 路径 | 本地产物白屏 |
+| 4 | 录制环境缺 `STORE_TOKEN_KEY` | 店铺页挂误导性黄条 |
+
+四个坑都**不报错**，所以别只看退出码。现象、根因、诊断命令与防复发写在
+[`PITFALLS.md`](PITFALLS.md)，动手前建议先扫一眼第 1 和第 4 个——
+它们的后果会进到提交物里。
 
 ## 5. 发布
 
