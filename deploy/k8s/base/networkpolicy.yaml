@@ -63,7 +63,50 @@ spec:
       ports:
         - protocol: TCP
           port: 8088
+    # 业务限流（RATE_LIMIT_BACKEND=redis）。default-deny 下漏了这一条的表现是
+    # "限流静默降级为进程内"——服务照常跑，保护悄悄打折，只有 /health/ready 里那行能看出来。
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: wh-agent-redis
+      ports:
+        - protocol: TCP
+          port: 6379
     # 模型直连 / 告警 webhook：只放通 443，其余出站一律拒绝
     - ports:
         - protocol: TCP
           port: 443
+---
+# 备份任务自己的出站规则。
+#
+# default-deny 是按 Pod 生效的：备份 Pod 不匹配上面那条（它的标签是 wh-agent-backup），
+# 不给它单独一份策略，pg_dump 会连 DNS 都解析不了，报错是 "could not translate host name"，
+# 看起来像 PG 地址写错了。它不需要任何入站流量，所以 ingress 留空。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: wh-agent-backup
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: wh-agent-backup
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: wh-agent-pg
+      ports:
+        - protocol: TCP
+          port: 5432

@@ -59,6 +59,20 @@ def _parse_headers(raw: str) -> dict[str, str]:
     return {str(key): str(value) for key, value in data.items() if isinstance(value, (str, int, float))}
 
 
+def _docs_enabled(app_env: str) -> bool:
+    """接口文档的默认开关：prod 关、其它开，`WH_DOCS` 显式覆盖。
+
+    默认值按档位算，而不是"默认开、上线记得关"——后者依赖人记得，
+    而这个项目已经证明过：靠人记得的开关，总会在某次部署里漏掉。
+    """
+    flag = os.getenv("WH_DOCS", "").strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    if flag in ("0", "false", "no", "off"):
+        return False
+    return app_env != "prod"
+
+
 def _resolve_auth_secret() -> str:
     """令牌签名密钥。三级来源：环境变量 → data/.auth_secret 文件 → 首次生成后落盘。
 
@@ -122,6 +136,12 @@ class Settings:
     # 路由状态文件：记住上次的出口模式，重启后不会被悄悄重置成 auto
     llm_route_state_file: str = "data/llm_route.json"
     mock_latency_ms: int = 0
+    # 运行档位：local / staging / prod。
+    # 这不是给日志看的标签：prod 会打开一整套启动硬校验（见 validate），
+    # 把"进程能起来"与"可以对外接客"分成两件事。默认 local，
+    # 是为了不让本地开发被线上规矩挡住——但也意味着**忘了设它就等于没上生产规矩**，
+    # 所以部署清单里必须显式写 APP_ENV（scripts/preflight.py 会核对）。
+    app_env: str = "local"
     log_level: str = "INFO"
     log_format: str = "json"
     allowed_roles: tuple[str, ...] = BUILTIN_ROLES
@@ -138,6 +158,17 @@ class Settings:
     # 写操作更贵，限得更紧；但默认值要能容纳「批量跑场景 + 人工点几下」，
     # 120/min（突发 24）会让 make verify 连跑两遍就被自己挡住，实际是把保护变成了障碍。
     write_rate_limit_per_minute: int = 300
+    # 限流计数存在哪：
+    #   memory —— 进程内令牌桶。单实例部署够用，**多副本时每个 Pod 各算各的**，
+    #             真实上限 = 配置值 × 副本数，防爆破能力按副本数打折。
+    #   redis  —— 多副本共享计数。prod 默认要求它（或显式声明单副本）。
+    rate_limit_backend: str = "memory"
+    # 复用中台的 Redis 也可以，但**建议独立 db 或独立实例**：
+    # 中台的配额键用 noeviction 保护，业务限流的键混进去会把两套容量口径搅在一起。
+    rate_limit_redis_url: str = ""
+    # 显式声明"我就跑一个副本"。prod 下用它替代 Redis 后端，
+    # 是一个需要主动写下来的例外，而不是"忘了配 Redis"的默认结果。
+    single_replica: bool = False
     max_body_bytes: int = 2 * 1024 * 1024
     request_timeout_ms: int = 60000
     # CORS 白名单：写死 localhost:5173 只适合本机开发，上线必须显式配置，
@@ -152,6 +183,11 @@ class Settings:
     # 一旦这个端口对公网可达，必须设非空——指标本身不含业务数据，但它暴露流量水位
     # 与故障状态，等于给对手一张"什么时候打最疼"的时间表。
     metrics_token: str = ""
+    # /docs、/redoc、/openapi.json 是否对外。默认 prod 关闭：
+    # 接口清单本身不是机密，但它把"有哪些写接口、参数叫什么"一次性交给扫描器，
+    # 而生产上没有任何一类用户需要它。staging 保留，方便联调时对照。
+    # 需要临时打开时用 WH_DOCS=1 显式覆盖（会在启动日志里留一条提醒）。
+    docs_enabled: bool = True
     # 启动时扫一遍提示词文件、为变化写审计。默认开：不开的话，"提示词什么时候被换掉"
     # 就只能等有人想起来手点一次；而审计最不该依赖"有人记得"。
     # 测试要关掉——每次建 app 都会写一批 prompt_registered，把审计断言全冲掉。
@@ -317,6 +353,8 @@ class Settings:
             store_sync_tick_seconds=int(os.getenv("STORE_SYNC_TICK_SECONDS", "300")),
             store_sync_interval_minutes=int(os.getenv("STORE_SYNC_INTERVAL_MINUTES", "360")),
             mock_latency_ms=int(os.getenv("MOCK_LATENCY_MS", "0")),
+            app_env=os.getenv("APP_ENV", "local").strip().lower(),
+            docs_enabled=_docs_enabled(os.getenv("APP_ENV", "local").strip().lower()),
             log_level=os.getenv("LOG_LEVEL", "INFO"),
             log_format=os.getenv("LOG_FORMAT", "json"),
             allowed_roles=roles,
@@ -325,6 +363,11 @@ class Settings:
             token_ttl_seconds=int(os.getenv("TOKEN_TTL_SECONDS", str(8 * 3600))),
             rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "600")),
             write_rate_limit_per_minute=int(os.getenv("WRITE_RATE_LIMIT_PER_MINUTE", "300")),
+            rate_limit_backend=os.getenv("RATE_LIMIT_BACKEND", "memory").strip().lower(),
+            rate_limit_redis_url=(
+                os.getenv("RATE_LIMIT_REDIS_URL") or os.getenv("REDIS_URL") or ""
+            ).strip(),
+            single_replica=os.getenv("WH_SINGLE_REPLICA", "").strip() == "1",
             max_body_bytes=int(os.getenv("MAX_BODY_BYTES", str(2 * 1024 * 1024))),
             request_timeout_ms=int(os.getenv("REQUEST_TIMEOUT_MS", "60000")),
             metrics_token=os.getenv("METRICS_TOKEN", "").strip(),
@@ -378,12 +421,19 @@ class Settings:
     def validate(self) -> None:
         """启动即校验，配置错了不要等到第一个请求才炸。"""
         problems: list[str] = []
+        if self.app_env not in ("local", "staging", "prod"):
+            problems.append(f"APP_ENV 只能是 local / staging / prod，当前 {self.app_env}")
+        if self.rate_limit_backend not in ("memory", "redis"):
+            problems.append(f"RATE_LIMIT_BACKEND 只能是 memory / redis，当前 {self.rate_limit_backend}")
+        if self.rate_limit_backend == "redis" and not self.rate_limit_redis_url:
+            problems.append("RATE_LIMIT_BACKEND=redis 但没有配置 RATE_LIMIT_REDIS_URL（或 REDIS_URL）")
         if self.auth_mode not in ("dev", "token", "jwt"):
             problems.append(f"AUTH_MODE 只能是 dev / token / jwt，当前 {self.auth_mode}")
         if self.auth_mode == "token" and not self.api_tokens:
             problems.append("AUTH_MODE=token 但没有配置 API_TOKENS")
-        if self.auth_mode == "jwt" and len(self.auth_secret or "") < 16:
+        if self.auth_mode == "jwt" and self.app_env != "prod" and len(self.auth_secret or "") < 16:
             # 短密钥让 HS256 的签名可被离线暴力枚举，等于没签名。
+            # prod 的门槛更严（≥32 且必须显式配置），由 _prod_problems 负责，不在这里重复报。
             problems.append("AUTH_SECRET 长度不足 16，令牌签名强度不够")
         if self.auth_mode == "dev" and os.getenv("WH_ALLOW_DEV_AUTH", "").strip() != "1":
             # dev 模式等价于"谁都能自封管理员"。默认禁止，必须显式开一个开关，
@@ -412,8 +462,47 @@ class Settings:
             if not 15 <= self.store_sync_interval_minutes <= 1440:
                 # 低于 15 分钟等于把平台配额当无限用；高于 24 小时则"定时"名不副实。
                 problems.append("STORE_SYNC_INTERVAL_MINUTES 必须在 15~1440 之间")
+        if self.app_env == "prod":
+            problems.extend(self._prod_problems())
         if problems:
             raise ValueError("配置校验失败：" + "；".join(problems))
+
+    def _prod_problems(self) -> list[str]:
+        """生产档位专属的硬校验。
+
+        这些条件在本地全是"能跑"的——dev 鉴权、SQLite、localhost 来源、内存限流，
+        恰恰因为"本地跑得挺好"，它们最容易被原样带上线。所以不在本地拦，
+        只在 APP_ENV=prod 时把"能跑"和"可以接客"之间的差距逐条摆出来。
+
+        每条都写成"缺什么 + 怎么补"，因为上线卡住时最需要的是下一步动作，
+        不是一句"配置不合法"。
+        """
+        problems: list[str] = []
+        if self.auth_mode == "dev":
+            # 即便设了 WH_ALLOW_DEV_AUTH=1 也不放行：dev 模式信任请求头，
+            # 等于任何人都能自封管理员，"显式开启"在这里没有正当理由。
+            problems.append("prod 禁止 AUTH_MODE=dev（它信任 X-Role 头，等于人人可自封管理员）")
+        # 必须是**显式配置**的密钥，不能是 _resolve_auth_secret 落盘生成的那把：
+        # 多副本时每个 Pod 的 data 目录各自独立，会各自生成一把，
+        # 于是 A Pod 签发的令牌到 B Pod 校验必然失败——表现为随机 401，极难定位。
+        explicit_secret = os.getenv("AUTH_SECRET", "").strip()
+        if len(explicit_secret) < 32:
+            problems.append("prod 必须显式配置 AUTH_SECRET（≥32 字符）；靠落盘自动生成会让多副本各签各的，令牌随机失效")
+        if os.getenv("WH_DEMO_HINTS", "").strip().lower() not in ("0", "false", "no", "off"):
+            problems.append("prod 必须设置 WH_DEMO_HINTS=0，否则登录页向所有人列出演示账号")
+        insecure = [origin for origin in self.cors_origins if not origin.startswith("https://")]
+        if insecure:
+            problems.append(f"prod 的 CORS_ORIGINS 必须是 https 来源，当前包含：{', '.join(insecure)}")
+        if self.database_url.startswith("sqlite"):
+            # SQLite 只允许单写者，多副本会互相锁死；单副本也会在滚动更新时
+            # 让新旧两个 Pod 抢同一个库文件。生产必须是 PG。
+            problems.append("prod 不能用 SQLite（单写者，多副本互锁；请配置 DATABASE_URL 指向 PostgreSQL）")
+        if not self.metrics_token and os.getenv("WH_METRICS_PUBLIC", "").strip() != "1":
+            problems.append("prod 必须配置 METRICS_TOKEN（或显式设置 WH_METRICS_PUBLIC=1 承担指标暴露风险）")
+        if self.rate_limit_backend != "redis" and not self.single_replica:
+            # 多副本时进程内限流的上限 = 配置值 × 副本数，防爆破按副本数打折。
+            problems.append("prod 多副本必须用 RATE_LIMIT_BACKEND=redis；确实只有一个副本请显式设置 WH_SINGLE_REPLICA=1")
+        return problems
 
 
 _settings: Settings | None = None

@@ -207,6 +207,43 @@ jobs:
         run: pip install --no-cache-dir pyyaml
 
       # 不带 --strict：占位符是允许的（真实密钥不在仓库里），
-      # 但探针、资源上限、安全上下文、副本数、连接池预算这些必须成立。
+      # 但探针、资源上限、安全上下文、副本数、连接池预算、
+      # 生产数据卷必须是 PVC、备份 CronJob 必须就位，这些必须成立。
       - name: 清单自检
         run: python scripts/k8s_check.py
+
+  # 供应链：依赖里的已知漏洞不会让代码变红，只会让线上多一个入口。
+  # 现阶段是**观察模式**（continue-on-error）：先让基线暴露出来，
+  # 把无补丁可打的项登记进 --ignore-vuln 之后再转为门禁——
+  # 一上来就硬拦，第一个红会是"某个传递依赖刚公布漏洞"，
+  # 而那时阻塞发布并不能让上游更快修。
+  supply-chain:
+    name: 依赖漏洞扫描（观察）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir -e ".[dev,stores]" pip-audit
+
+      - name: 后端依赖审计
+        run: pip-audit --skip-editable --progress-spinner off
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: 前端依赖审计（仅生产依赖）
+        working-directory: apps/web
+        run: npm audit --omit=dev --audit-level=high

@@ -4,13 +4,15 @@
 PY ?= .venv/Scripts/python.exe
 API ?= .venv/Scripts/python.exe -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
 
-.PHONY: help install start stop status dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci eval-gate eval-schedule clean k8s-check k8s-check-strict k8s-render
+.PHONY: help install start stop status dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci eval-gate eval-schedule clean k8s-check k8s-check-strict k8s-render preflight preflight-strict
 
 help:
 	@echo "start       一键启动（自检环境 + 端口避让 + 打开浏览器），等同双击 启动.bat"
 	@echo "stop        停止服务"
 	@echo "status      查看运行状态"
 	@echo "k8s-check   渲染 K8s 清单并做上线前静态自检（探针/资源/权限/容量）"
+	@echo "preflight   上线前自检：运行档位 / 母钥 / 备份新鲜度 / 磁盘 / K8s 清单"
+	@echo "preflight-strict  同上，按生产口径（--expect-prod --strict），WARN 也算失败"
 	@echo "install     创建 .venv 并安装依赖"
 	@echo "migrate     初始化/升级数据库结构"
 	@echo "seed        导入演示数据集 sku_a_v1（含 SKU-A/SKU-B）"
@@ -128,3 +130,11 @@ k8s-check-strict:
 
 k8s-render:
 	kubectl kustomize deploy/k8s/overlays/prod
+
+# 上线前自检：档位 / 母钥 / 备份新鲜度 / 磁盘 / K8s 清单。
+# 与 make test 的分工：test 回答"代码对不对"，preflight 回答"这套部署能不能接客"。
+preflight:
+	$(PY) scripts/preflight.py
+
+preflight-strict:
+	$(PY) scripts/preflight.py --expect-prod --strict

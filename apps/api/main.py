@@ -66,6 +66,7 @@ from apps.api.routers import (
     stores,
     workbench,
 )
+from core import CORE_VERSION
 from core.config import get_settings
 from core.db.init import create_all
 from core.db.migrate import apply_migrations
@@ -75,7 +76,7 @@ from core.errors import ApiError, internal, rate_limited
 from core.ids import ulid
 from core.obs import audit_chain
 from core.obs.logging_setup import setup_logging
-from core.obs.ratelimit import RateLimiter
+from core.obs.ratelimit import build_limiter
 from mock.adapters.mock_all import register_mock_adapters
 
 log = logging.getLogger("wh.api")
@@ -88,6 +89,21 @@ def bootstrap() -> None:
     settings = get_settings()
     settings.validate()
     setup_logging(settings.log_level, settings.log_format)
+    # 档位与降级项打在启动日志第一行：排障时"这是哪套规矩在跑"应该一眼可见，
+    # 而不是靠回忆这次部署改过哪个环境变量。
+    log.info(
+        "启动档位",
+        extra={
+            "app_env": settings.app_env,
+            "auth_mode": settings.auth_mode,
+            "db": settings.database_url.split(":")[0],
+            "rate_limit_backend": settings.rate_limit_backend,
+            "docs": settings.docs_enabled,
+            "llm_mode": settings.llm_mode,
+        },
+    )
+    if settings.app_env == "prod" and settings.docs_enabled:
+        log.warning("prod 档位显式开启了 /docs（WH_DOCS=1）：接口清单对外可读，确认这是有意为之")
     # 审计日志的哈希链靠 flush 钩子封存：挂在这里而不是各个写入口，
     # 新增写入路径才不会漏掉。install() 是幂等的。
     audit_chain.install()
@@ -336,15 +352,31 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    # 文档端点：prod 默认关（接口清单会把全部写接口一次性交给扫描器），
+    # staging/local 保留以便联调对照。开关落在 Settings 里而不是这里写 if，
+    # 是为了让 preflight 能静态检查"这套环境变量会开出什么样的暴露面"。
+    docs_url = "/docs" if settings.docs_enabled else None
     app = FastAPI(
         title="仓储模块 AI Agent API",
-        version="1.0.0",
+        version=CORE_VERSION,
         description="WH-CORE + A1~A4 四个 Agent 的接口（详见 docs/接口文档）",
         lifespan=lifespan,
+        docs_url=docs_url,
+        redoc_url="/redoc" if settings.docs_enabled else None,
+        openapi_url="/openapi.json" if settings.docs_enabled else None,
     )
 
-    read_limiter = RateLimiter(settings.rate_limit_per_minute)
-    write_limiter = RateLimiter(settings.write_rate_limit_per_minute)
+    # 限流后端由配置决定：单副本用进程内，多副本用 Redis 共享计数。
+    read_limiter = build_limiter(
+        settings.rate_limit_per_minute,
+        backend=settings.rate_limit_backend,
+        url=settings.rate_limit_redis_url,
+    )
+    write_limiter = build_limiter(
+        settings.write_rate_limit_per_minute,
+        backend=settings.rate_limit_backend,
+        url=settings.rate_limit_redis_url,
+    )
     app.state.read_limiter = read_limiter
     app.state.write_limiter = write_limiter
     from core.agents.route import get_route

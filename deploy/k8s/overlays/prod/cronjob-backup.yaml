@@ -1,0 +1,100 @@
+# 每日备份：数据库 + 附件，落到独立的备份卷。
+#
+# 为什么是 CronJob 而不是"人记得就跑一次":
+# RUNBOOK 里写了发布前必须备份，但"运行期的每日备份"没有对应动作——
+# 事故往往发生在两次发版之间，那时候最新的一份备份可能已经是上周的。
+#
+# 为什么用应用镜像而不是 postgres 镜像:
+#   scripts/backup.py 已经处理了方言差异、一致性快照、integrity_check、manifest 与
+#   轮转清理；换成 pg_dump 裸命令，等于把这几件事在 YAML 里重写一遍，而且会和
+#   代码里的口径慢慢分叉。镜像里因此装了 postgresql-client（见 Dockerfile）。
+#
+# 附件单独打 tar：数据库只存路径与哈希，文件本体在卷上。只备库不备文件，
+# 恢复后所有图片/面单都是 404，而"库是好的"会让排查往错的方向走。
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: wh-agent-backup
+spec:
+  # UTC 18:17 = 北京时间 02:17。低峰时段，且避开整点——整点是各家定时任务的高峰，
+  # 同一时刻抢 PG 连接会让备份自己超时。
+  schedule: "17 18 * * *"
+  # 上一次没跑完就不再起新的：两个 pg_dump 同时跑会互相拖慢，还可能把备份卷写满。
+  concurrencyPolicy: Forbid
+  # 错过调度窗口超过 1 小时就不补跑：凌晨没跑成，白天补跑会与业务高峰抢 IO。
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: wh-agent-backup
+        spec:
+          restartPolicy: Never
+          serviceAccountName: wh-agent
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: ghcr.io/shengguowei/wh-agent:1.0.0
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  stamp=$(date -u +%Y%m%d-%H%M%S)
+                  python scripts/backup.py --out /backup --keep 14
+                  if [ -d /app/data/files ]; then
+                    tar -czf "/backup/files-${stamp}.tar.gz" -C /app/data files
+                    echo "附件已归档：files-${stamp}.tar.gz"
+                  else
+                    echo "附件目录不存在，跳过（未上传过附件或使用了对象存储）"
+                  fi
+                  # tar 不归 backup.py 的轮转管，自己清；14 天与库备份的 --keep 对齐。
+                  find /backup -name 'files-*.tar.gz' -mtime +14 -delete
+              envFrom:
+                - configMapRef:
+                    name: wh-agent-config
+                - secretRef:
+                    name: wh-agent-secrets
+              volumeMounts:
+                # 只读挂载：备份任务不该有能力改业务数据
+                - name: data
+                  mountPath: /app/data
+                  readOnly: true
+                - name: backup
+                  mountPath: /backup
+                - name: tmp
+                  mountPath: /tmp
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 256Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: wh-agent-data
+            - name: backup
+              persistentVolumeClaim:
+                claimName: wh-agent-backup
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi

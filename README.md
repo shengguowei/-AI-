@@ -8,7 +8,7 @@
 [![pages](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/pages.yml/badge.svg)](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/pages.yml)
 [![ci](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/ci.yml/badge.svg)](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/ci.yml)
 ![coverage](https://img.shields.io/badge/coverage%20gate-80%25-brightgreen)
-![tests](https://img.shields.io/badge/tests-949-brightgreen)
+![tests](https://img.shields.io/badge/tests-1008-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![node](https://img.shields.io/badge/node-20-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -145,10 +145,12 @@ cd apps/web && npm ci && npm run build && cd ../..
 | 编排 | `docker compose` 五个常驻服务（api / hub / redis / notifier / prometheus）+ 一个按 profile 启动的 eval-scheduler；**K8s 清单已备**：Kustomize base + staging/prod overlay、HPA、PDB、NetworkPolicy、Ingress、迁移 Job |
 | 数据库 | 默认 SQLite（WAL，单写者）；切 PostgreSQL 只改 `DATABASE_URL`，模型层无方言依赖，CI 有独立 PG job 跑全量测试 + 迁移演练 |
 | 备份 | SQLite 用 backup API 做一致性快照 + `integrity_check` + 行数 manifest；PostgreSQL 用 `pg_dump -Fc`（支持 `docker exec` 前缀） |
-| 发布门禁 | ruff → 分层依赖契约 → 前端构建与口径测试 → 全量测试（覆盖率 80% 硬门槛）→ C1–C12 验收 → K8s 清单自检 |
+| 发布门禁 | ruff → 分层依赖契约 → 前端构建与口径测试 → 全量测试（覆盖率 80% 硬门槛）→ C1–C12 验收 → K8s 清单自检 → 上线自检（档位 / 母钥 / 备份 / 磁盘） |
 
-上生产前仍要做的事（OIDC、多副本限流、对象存储、clamd、E2E 进 CI）逐条列在
-[诚实清单](docs/内部手册.md#上生产前还要做什么诚实清单) 里，不藏。
+上生产前仍要做的事（SSO/OIDC、对象存储、clamd、E2E 进 CI、合规导出删除权）逐条列在
+[诚实清单](docs/内部手册.md#上生产前还要做什么诚实清单) 里，不藏；
+**2026-11-29 的生产就绪评审**（生产档位、多副本限流、附件持久化、定时备份已落地）见
+[PRODUCTION.md](PRODUCTION.md)。
 
 ## 工程指标
 
@@ -158,7 +160,7 @@ cd apps/web && npm ci && npm run build && cd ../..
 | HTTP 接口 | 314 个操作 / 284 条路径 |
 | 权限点 | 58（8 部门 / 12 角色） |
 | 前端菜单项 | 72（63 个页面 key，9 项跨部门复用同一页面） |
-| 自动化测试 | 949 条（3 条按环境跳过）；覆盖率门槛 80%（`fail_under`，由 CI 采集与拦截） |
+| 自动化测试 | 1008 条（3 条按环境跳过）；覆盖率门槛 80%（`fail_under`，由 CI 采集与拦截） |
 | 运行时依赖 | 8 个 Python 包 + 2 个可选 extra（`stores` / `pg`）、6 个前端库 |
 
 ## 关键取舍
@@ -183,13 +185,15 @@ apps/hub/    AI 中台：模型路由、配额、灰度
 mock/        仿真世界：数据集、事件重放、故障注入、14 个场景
 deploy/      Docker compose、Kustomize（base / staging / prod）、Prometheus 规则
 scripts/     初始化 / 灌数 / 验收 / 备份 / 演练 / 压测
-tests/       949 条测试
+tests/       1008 条测试
 docs/        设计文档：需求、结构、接口、技术实现、运维
 ```
 
 ## 文档
 
 - [内部手册](docs/内部手册.md)：页面清单、核心设计 12 问、**上生产前还缺什么（诚实清单）**
+- [PRODUCTION.md](PRODUCTION.md)：生产就绪评审（已补项 / 仍需外部条件 / 上线当天步骤）
+- [SECURITY.md](SECURITY.md)：漏洞报告、密钥清单与轮换、已知边界
 - [AUTH.md](AUTH.md)：账号、角色、权限点分配
 - [RUNBOOK.md](RUNBOOK.md)：故障排查顺序、备份恢复、发布回滚
 - [店铺授权方案](docs/运营模块/03_多店铺与店铺授权方案.md)：授权时序、live 签名、对账口径
