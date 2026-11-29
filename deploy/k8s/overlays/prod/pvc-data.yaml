@@ -1,0 +1,20 @@
+# 附件与运行态数据的持久卷。
+#
+# 为什么必须有它：base 里 data 是 emptyDir，理由是"走 PG 时 data 只放附件与路由状态，
+# 丢了可重建"。这个判断对路由状态成立，对**附件**不成立——面单、发票、退货照片是
+# 理赔与税务回查的凭据，库里有记录、文件没了，等于证据链断在半路。
+# 更直接的问题是：多副本 + emptyDir 时，A 副本收下的文件 B 副本读不到，
+# 表现为"上传成功、过一会儿点开 404"，且只在部分请求上出现。
+#
+# ReadWriteMany 是硬要求（多个 Pod 同时读写同一个卷）。集群若不支持 RWX，
+# 正确做法是接对象存储（S3/OSS）并把附件目录换成挂载点，而不是退回 emptyDir。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: wh-agent-data
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 50Gi

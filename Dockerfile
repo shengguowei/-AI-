@@ -20,6 +20,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # 先装依赖再拷源码：改代码不会让依赖层失效
+#
+# postgresql-client 只为 pg_dump / pg_restore：备份 CronJob 与应用共用同一个镜像，
+# 分成两个镜像会让"备份用的 pg_dump 版本"和"数据库版本"各自漂移——恢复时才发现的
+# 版本不兼容是最贵的一类问题。加上它也顺带让 docker compose exec api pg_dump 可用。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY pyproject.toml README.md ./
 COPY core/__init__.py core/__init__.py
 # redis：中台（apps/hub）的配额状态存储；psycopg：切 PostgreSQL 时用。

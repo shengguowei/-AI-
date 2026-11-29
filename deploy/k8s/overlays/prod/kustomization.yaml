@@ -1,17 +1,24 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# 生产：只改"与容量和暴露面有关"的差异，其余继承 base——
+# 生产：只改"与容量、暴露面、数据持久性有关"的差异，其余继承 base——
 # 让「预发验证过的东西 = 生产要跑的东西」尽可能成立。
 namespace: wh-agent-prod
 
 resources:
   - ../../base
+  # 附件卷：base 的 emptyDir 在多副本下会让"上传成功、另一副本 404"，
+  # Pod 重建还会把历史附件一起带走。生产必须换成 RWX PVC。
+  - pvc-data.yaml
+  # 备份卷与数据卷分开：同一块盘坏了不至于两个一起没。
+  - pvc-backup.yaml
+  - cronjob-backup.yaml
 
 images:
   - name: ghcr.io/shengguowei/wh-agent
     # 发布时必须换成不可变 tag（版本号或 git sha）；用 latest 会被 scripts/k8s_check.py 拦下。
-    newTag: 0.1.0
+    # 与 pyproject.toml 的版本保持一致（tests/test_release_consistency.py 会拦不一致）。
+    newTag: 1.0.0
 
 patches:
   - target:
@@ -34,6 +41,13 @@ patches:
       - op: add
         path: /spec/template/spec/topologySpreadConstraints/0/whenUnsatisfiable
         value: DoNotSchedule
+      # data 卷换成 PVC：附件要跨副本可见、跨重启存活。
+      - op: replace
+        path: /spec/template/spec/volumes/0
+        value:
+          name: data
+          persistentVolumeClaim:
+            claimName: wh-agent-data
   - target:
       kind: HorizontalPodAutoscaler
       name: wh-agent-api
@@ -51,3 +65,18 @@ patches:
       - op: replace
         path: /spec/minAvailable
         value: 2
+  # 生产档位：这三个值决定了"线上跑的是哪套规矩"，必须在覆盖层显式写死，
+  # 不能依赖代码默认值——默认值是 local + 内存限流，正好是最不该上生产的组合。
+  - target:
+      kind: ConfigMap
+      name: wh-agent-config
+    patch: |-
+      - op: add
+        path: /data/APP_ENV
+        value: prod
+      - op: add
+        path: /data/RATE_LIMIT_BACKEND
+        value: redis
+      - op: add
+        path: /data/WH_DEMO_HINTS
+        value: "0"

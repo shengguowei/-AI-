@@ -40,7 +40,7 @@ spec:
               app.kubernetes.io/name: wh-agent-api
       containers:
         - name: api
-          image: ghcr.io/shengguowei/wh-agent:0.1.0
+          image: ghcr.io/shengguowei/wh-agent:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

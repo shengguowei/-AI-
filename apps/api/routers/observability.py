@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 
@@ -259,7 +259,7 @@ def health_live(ctx: Ctx) -> dict:
 
 
 @router.get("/observability/health/ready")
-def health_ready(ctx: Ctx) -> dict:
+def health_ready(ctx: Ctx, request: Request) -> dict:
     """就绪探针：逐项检查依赖，任一致命项失败即 503。
 
     返回 503 由调度层摘流量；这里不 raise，让运维能看到具体哪一项挂了。
@@ -326,6 +326,23 @@ def health_ready(ctx: Ctx) -> dict:
         select(func.count(AlertEvent.id)).where(AlertEvent.status == "open")
     ).scalar_one()
     add("alert_backlog", int(open_alerts) <= 20, f"未确认告警 {open_alerts} 条", critical=False)
+
+    # 限流后端：Redis 不通时业务照常跑（自动降级为进程内），但**保护能力下降**——
+    # 多副本各算各的，真实上限变成配置值 × 副本数。所以它不进 critical（不该摘流量），
+    # 但必须出现在探针结果里，让值班的人知道"现在这层保护是打折的"。
+    limiter = getattr(request.app.state, "read_limiter", None)
+    if limiter is not None and getattr(limiter, "backend", "memory") == "redis":
+        ping = getattr(limiter, "ping", None)
+        healthy = bool(ping()) if callable(ping) else False
+        stats = limiter.stats()
+        add(
+            "rate_limit_backend",
+            healthy,
+            "Redis 令牌桶正常"
+            if healthy
+            else f"Redis 不可达，已降级为进程内限流（错误 {stats.get('errors')} 次）；多副本下上限按副本数放大",
+            critical=False,
+        )
 
     ready = all(item["ok"] for item in checks if item["critical"])
     return respond(

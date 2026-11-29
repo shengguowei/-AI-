@@ -40,7 +40,7 @@ wh-agent/
 ├─ apps/api/                # FastAPI：252 个路径 / 275 个操作，统一 {data, meta, error} 封套
 ├─ apps/web/                # React 18 + TS + AntD 5 + ECharts：登录页 + 61 个页面 key
 ├─ scripts/                 # init_db / seed / reset / demo / verify / launcher / purge_files
-└─ tests/                   # 617 个用例（41 个文件）：计算契约 / 闸门 / 输出契约 / 接口 / 场景 /
+└─ tests/                   # 1008 个用例（74 个文件）：计算契约 / 闸门 / 输出契约 / 接口 / 场景 /
                             #   扩展性 / 修订 / 可观测 / 认证与权限 / FBA / 审核决策 / AI 治理 /
                             #   库存写入 / 审计链 / 故障注入 / 利润归因 / 销量诊断
 ```
@@ -97,13 +97,19 @@ LLM_API_KEY=sk-xxx
 ## 验收（DoD 判据）
 
 ```bash
-make test      # 617 个用例
+make test      # 1008 个用例
 make verify    # pytest + C1–C14 场景 + I1–I6 不变量，失败即非零退出
 make lint      # ruff + 三条分层依赖契约（import-linter）
 make demo      # CLI 依次跑 6 个 Agent，打印七段式结论
 make scan      # 告警巡检（超期审批 + 不变量），写库并去重
 make obs       # 打印黄金指标（成功率 / P95 / 工具失败率）
+python scripts/preflight.py --expect-prod --strict   # 上线前自检：档位 / 母钥 / 备份 / 磁盘 / K8s 清单
 ```
+
+`preflight` 是"能不能对外接客"的检查，与 `make test`（代码对不对）不是一回事：
+它看的是运行档位、显式密钥、备份新鲜度这些**部署事实**。
+生产落地的完整口径见 **[PRODUCTION.md](PRODUCTION.md)**（评审结论、已补项、仍需外部条件的清单），
+值班与故障处置见 **[RUNBOOK.md](RUNBOOK.md)**。
 
 `make verify` 的输出就是答辩时可以投屏的那张表：
 

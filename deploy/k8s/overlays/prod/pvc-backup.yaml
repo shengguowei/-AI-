@@ -1,0 +1,15 @@
+# 备份落盘卷。
+#
+# 与数据卷分开是刻意的：备份和数据在同一块盘上，盘坏了两个一起没。
+# 生产还应该把这里的产物再同步到对象存储或另一台机器（见 deploy/k8s/README.md），
+# 这个 PVC 只解决"备份有没有地方放、会不会被 Pod 重启带走"。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: wh-agent-backup
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Gi

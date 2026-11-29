@@ -206,7 +206,86 @@ def check(overlay: str, docs: list[dict[str, Any]]) -> tuple[list[str], list[str
         if placeholders:
             warnings.append(f"prod 里还有占位符未替换：{', '.join(sorted(placeholders))}")
 
+        problems.extend(_prod_persistence_problems(kinds, env))
+
     return problems, warnings
+
+
+def _prod_persistence_problems(kinds: dict[str, list[dict[str, Any]]], env: dict[str, str]) -> list[str]:
+    """生产的数据持久性与备份闭环。
+
+    这一组断言来自一个具体的失真：base 里 data 是 emptyDir，注释写"走 PG 时只放附件，
+    丢了可重建"。前半句对，后半句不成立——附件是理赔与税务回查的凭证，库里有记录、
+    文件没了等于证据链断掉。而多副本 + emptyDir 还多一个症状：A 副本收的文件 B 副本
+    读不到，表现为"上传成功、点开 404"，且只在部分请求上复现。
+
+    所以生产必须满足三件事：附件卷是 PVC、有独立备份卷、有定时备份任务。
+    """
+    problems: list[str] = []
+
+    for deploy in kinds.get("Deployment", []):
+        name = deploy["metadata"]["name"]
+        volumes = deploy["spec"]["template"]["spec"].get("volumes") or []
+        data = next((volume for volume in volumes if volume.get("name") == "data"), None)
+        if data is None:
+            problems.append(f"{name}: 没有名为 data 的卷，附件与路由状态无处落盘")
+        elif "persistentVolumeClaim" not in data:
+            problems.append(
+                f"{name}: data 卷不是 PVC（当前 {sorted(data)}）——多副本下附件互不可见，"
+                "Pod 重建后历史文件丢失"
+            )
+
+    pvcs = {item["metadata"]["name"] for item in kinds.get("PersistentVolumeClaim", [])}
+    if not any("data" in name for name in pvcs):
+        problems.append("缺少数据 PVC：附件需要 ReadWriteMany 卷跨副本共享")
+
+    cronjobs = kinds.get("CronJob", [])
+    backup = [item for item in cronjobs if "backup" in item["metadata"]["name"]]
+    if not backup:
+        problems.append("缺少备份 CronJob：发布前手工备份挡不住两次发版之间的事故")
+    for job in backup:
+        where = f"CronJob/{job['metadata']['name']}"
+        spec = job["spec"]
+        if not spec.get("schedule"):
+            problems.append(f"{where}: 没有 schedule")
+        if spec.get("concurrencyPolicy") != "Forbid":
+            problems.append(f"{where}: concurrencyPolicy 不是 Forbid，两次备份可能同时跑并写满备份卷")
+        pod = spec["jobTemplate"]["spec"]["template"]["spec"]
+        pod_labels = spec["jobTemplate"]["spec"]["template"].get("metadata", {}).get("labels") or {}
+        if (pod.get("securityContext") or {}).get("runAsNonRoot") is not True:
+            problems.append(f"{where}: pod 级 securityContext 没写 runAsNonRoot: true")
+        mounts = {
+            mount.get("name")
+            for container in pod.get("containers") or []
+            for mount in container.get("volumeMounts") or []
+        }
+        volumes = {volume.get("name"): volume for volume in pod.get("volumes") or []}
+        if "data" not in mounts:
+            problems.append(f"{where}: 没挂 data 卷，附件不会被备份")
+        backup_volume = next((vol for name, vol in volumes.items() if "backup" in str(name)), None)
+        if backup_volume is None or "persistentVolumeClaim" not in backup_volume:
+            problems.append(f"{where}: 备份产物没有落到独立的 PVC 上，Pod 结束就一起消失")
+        # 备份 Pod 需要自己的出站规则，否则 default-deny 下连 DNS 都解析不了
+        selector_name = pod_labels.get("app.kubernetes.io/name")
+        covered = any(
+            (policy["spec"].get("podSelector") or {}).get("matchLabels", {}).get("app.kubernetes.io/name")
+            == selector_name
+            for policy in kinds.get("NetworkPolicy", [])
+        )
+        if selector_name and not covered:
+            problems.append(f"{where}: 没有匹配标签 {selector_name} 的 NetworkPolicy，default-deny 下连不上数据库")
+
+    # 生产档位必须显式写死在覆盖层，不能靠代码默认值（默认是 local + 内存限流）
+    if env.get("APP_ENV") != "prod":
+        problems.append(f"prod 覆盖层没有把 APP_ENV 设为 prod（当前 {env.get('APP_ENV', '未设置')}），生产硬校验不会生效")
+    if env.get("RATE_LIMIT_BACKEND") != "redis":
+        problems.append(
+            f"prod 的 RATE_LIMIT_BACKEND 是 {env.get('RATE_LIMIT_BACKEND', '未设置')}："
+            "多副本下进程内限流的真实上限 = 配置值 × 副本数"
+        )
+    if env.get("WH_DEMO_HINTS") != "0":
+        problems.append("prod 没有设 WH_DEMO_HINTS=0，登录页会列出演示账号")
+    return problems
 
 
 def main(argv: list[str]) -> int:
