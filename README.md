@@ -1,14 +1,15 @@
 # 智能电商管理平台（WH-CORE + 部门登录权限）
 
-跨境电商经营底座：**一个 core + 六个 Agent + 一套仿真世界 + 70 个菜单项（61 个页面 key，9 项复用）+ 8 部门 12 角色登录体系**。
+跨境电商经营底座：**一个 core + 六个 Agent + 一套仿真世界 + 72 个菜单项（63 个页面 key，9 项复用）+ 8 部门 12 角色登录体系 + 真实店铺授权**。
 按《02 需求文档 v2》《03 开发计划 v1》《04 接口文档 v1》《05 表设计 v1》《06 任务卡 v1》实现，
 每个数字都能点回一条来源行与一个快照版本。
 
-在生产级能力上做了五件事：**部门级登录与权限**（8 部门 / 12 角色 / 56 权限点）、
+在生产级能力上做了六件事：**部门级登录与权限**（8 部门 / 12 角色 / 58 权限点）、
 **全链路可观测**（span / 黄金指标 / 告警）、
 **人工增改**（HITL Edit，不只是审批通过/驳回）、
 **审核与决策通道**（统一待办池 / 认领租约 / SLA 超时 / 抽检复核）、
-**运行加固**（鉴权 / 限流 / 迁移 / 探针 / 结构化日志）。
+**真实平台接入**（Amazon SP-API / TikTok Shop 的 OAuth、签名、令牌续期、定时同步、店铺级数据权限）、
+**运行加固**（鉴权 / 限流 / 迁移 / 探针 / 结构化日志 / K8s 清单）。
 
 > 系统从"仓储模块"扩展而来：仓储仍是业务纵深最深的一个域（六个 Agent 里有四个在这里），
 > 财务域接上了只读的利润归因，运营域接上了只读的销量诊断——它们只出结论与核查建议，不改账。
@@ -27,6 +28,7 @@ wh-agent/
 │  ├─ review/               # 审核与决策：统一待办池、认领租约、SLA 超时、五分支决策、抽检
 │  ├─ storage/              # 附件治理：ULID 落盘 / 魔数嗅探 / clamd 外挂 / 保留期物理清理
 │  ├─ integrations/         # 虚拟接口层：6 个外部系统的契约、延迟/故障注入、调用计数
+│  ├─ stores/               # 店铺域：平台适配器 / OAuth / 凭据加密 / SigV4·HMAC 签名 / 令牌续期 / 同步
 │  ├─ imports/              # 批量导入：规格定义、逐行校验、upsert、期初库存（批次+分段+台账+快照）
 │  ├─ paging.py             # 分页双模式：OFFSET 翻页（要页码）+ 游标深翻页（不减速）
 │  └─ db/migrate.py         # 轻量迁移器：补列 + 回填 + schema_migration 台账
@@ -70,7 +72,8 @@ make start                          # 或 python scripts/launcher.py start
 python scripts/launcher.py start --port 8010 --no-browser --rebuild
 
 # 手动分步（想控制每一步时用）
-make install          # 或：python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"
+# stores = cryptography，店铺凭证加解密用；漏装则凭证接口 503（不回落明文），不是"功能没开"
+make install          # 或：python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev,stores]"
 make migrate && make seed          # 空库首次启动其实会自动 seed
 make build-web && make dev         # http://127.0.0.1:8000
 ```
@@ -144,9 +147,26 @@ make obs       # 打印黄金指标（成功率 / P95 / 工具失败率）
 3. **账号、角色这类管理接口强制后端校验。** 其余业务接口按"菜单级隔离"处理，
    但运行 Agent 这一动作额外做了「Agent → 权限点」映射，避免菜单藏起来而接口敞着。
 
-## 四十三个页面
+## 页面清单（72 个菜单项 / 63 个页面）
 
-按一级模块分组（模块只做导航，模块内页面全被权限过滤掉时模块自然消失）。
+页面键的唯一来源是 `apps/web/src/App.tsx` 的 `PAGES` 数组（每项带 `module` / `label` / `permission` / `desc`），
+菜单据此渲染，权限不足的项直接不出现。当前 8 个模块共 72 个菜单项，
+对应 63 个页面 key——`p24`–`p27`、`p30` 被多个部门复用（同一页面组件，标签与参数不同）：
+
+| 模块 | 菜单项 | 说明 |
+|---|---|---|
+| 商品与运营 | 23 | 商品管理、Listing、刊登、A+ 描述、调价队列、促销与折扣、订单列表/售后/标发、FBA 费差异、NFe 发票、店铺管理、运营计划与日志 |
+| 财务与成本 | 19 | 财务概览到涉税报表：请款/收款、往来流水、结算中心、结账、广告发票、汇率折算、货源与资金链路、补录与修正、利润/业绩报表、费用、应收、发货结算、多渠道订单 |
+| 组织与系统 | 12 | 账号管理、角色权限、我的账号、使用说明、仿真控制台、运行监控、AI 治理、中台监测、AI 治理闭环、附件中心、数据导入导出、对外接口 |
+| 仓储作业 | 6 | 补货与断货、账实差异、库龄与处置、退货分级、入库质检、库存作业 |
+| 采购与物流 | 5 | 选品与建档、采购管理、订单信息、在途与入仓、FBA 货件 |
+| 我的工作台 | 3 | 部门工作台、全公司总览、全局概览 |
+| 运营与客服 | 2 | 促销与页面、客服工单 |
+| 决策与审计 | 2 | 审核与决策、审批与审计 |
+
+下面按模块列出**核心页面**（Agent 直接相关 + 会改数据的作业页）及其内容；
+纯列表/配置类页面（商品档案、价格任务、促销计划、店铺管理、用户角色等）不逐条展开，
+字段与接口见各模块的 `接口文档.md`。
 
 **我的工作台**
 
@@ -228,9 +248,10 @@ make obs       # 打印黄金指标（成功率 / P95 / 工具失败率）
 P2–P5 四个业务页的结论卡片右上角都有「人工修订」入口，改完立即重跑七段式校验。
 每个页面右上角都有「本页说明」，与 P18 帮助中心同源（`apps/web/src/help/content.ts`）。
 
-## 本轮新增能力（2026-11-11）
+## 能力演进记录（2026-11-11 起，四轮）
 
-六项改造，都是"演示系统 → 可交付系统"之间那段路。每项的关键取舍写在下面。
+下面是按轮次记的改造台账，每轮都写清了"关键决定"和"这一轮明确没做的"——后者的作用是防止
+几轮之后把"没做"读成"做了"。数字（表数、权限点数）是当轮的数，不是当前值。
 
 | 能力 | 落点 | 关键决定 |
 |---|---|---|
@@ -280,6 +301,23 @@ GET（positions / ledger / batches / snapshots），库存**只能读不能写**
   自洽——真正的防篡改需要把链头定期锚定到系统之外（对象存储 / 时间戳服务），这里没有做。
 - 盘点是"全仓或单 SKU"两档粒度，没有按库位/批次段抽盘，也没有循环盘点计划（ABC 分类、
   按周期自动生成盘点任务）。
+
+### 第四轮：店铺域（2026-11-28 / 11-29）
+
+这一轮把"店铺"从一个散落 7 张表的自由文本变成有授权的实体，也是全系统第一条真正对外部平台说话的链路。
+
+| 能力 | 落点 | 关键决定 |
+|---|---|---|
+| **店铺注册表** | `core/db/models.py`（`store` / `store_credential` / `store_auth_session` / `store_sync_run`）、`core/stores/service.py` | 不引入 `store_id` 外键，用 `store.name` 唯一键与历史 `store_name` 对齐——改 7 张表的主关联键会牵动订单、结算、发票的既有口径，收益远小于风险；代价是改名要级联，所以"授权后只允许改一次 + 落审计" |
+| **授权链路** | `core/stores/oauth.py`、`tokens.py`、`refresh.py` | 一次性 `state`（10 分钟）存库不存内存；回调结果走 `location.search` 而不是 hash——hash 路由是 `split("/")`，`#p43?auth=ok` 会解析成非法 key 并静默回首页 |
+| **平台适配器** | `core/stores/providers.py` | `Provider` 协议 7 个方法 + 三实现（amazon / tiktok / sandbox）。沙箱跑**同一条真实链路**，只有平台端是仿真；`live` 缺凭证直接 503 并列缺失变量名，不静默降级 |
+| **业务签名** | `core/stores/signing.py` | SigV4 用 AWS 官方 `get-vanilla` 向量守着；TikTok 的 `timestamp` 用墙钟（业务时钟会时间旅行，平台按 ±5 分钟校验会一律 106004） |
+| **同步写数** | `core/stores/sync.py`、`schedule.py` | 平台覆盖事实、不动判断：Listing 只改价格/状态/`synced_at`，不碰运营维护的 A+/描述状态；订单日汇总只 upsert 近 30 天。Orders API 没有退款/佣金/广告费，这三项写 0 不估算 |
+| **店铺级数据权限** | `core/stores/filter.py`、`ShopScope` | 与仓库维度并列表达，而不是加一个 `store_id` 参数到处传；顶栏切换器一改，财务/订单/结算/FBA 的筛选口径同步收窄 |
+
+**这一轮明确没做的**：Walmart / Shopify / 独立站没有可对接通道，店铺记 `manual` 人工维护；
+live 模式**尚未用生产凭证联调**，上线前要拿一家真店对账 Listing 条数 / 30 天订单数 / GMV。
+设计与实施记录见 [`运营模块/03_多店铺与店铺授权方案.md`](docs/运营模块/03_多店铺与店铺授权方案.md)。
 - 调拨只有仓到仓，没有在途状态：批准即移库，不存在"发出但未收到"的中间态。
 - 报损没有审核后的处置流程（退供 / 销毁 / 折价），报损即出账。
 
@@ -470,10 +508,29 @@ DATABASE_URL="sqlite:///./data/smoke.db" WH_FILES_DIR="data/_smoke/uploads" \
 
 ## 环境
 
-- Python 3.11+（实测 3.13.14）、Node 20+（实测 22.22.2）
-- 数据库：SQLite（WAL）。切 PostgreSQL 只需改 `DATABASE_URL`，模型层无 SQLite 方言依赖
-- 所有外部系统（WMS/OMS/ERP/TMS/SCM/BI）均为 Mock Adapter，接口形态对齐真实系统，
-  未来接真系统只需替换 `mock/adapters/mock_all.py` 的六个类，业务代码不动
+- Python 3.11+（`requires-python = ">=3.11"`；CI 与镜像统一用 3.12，实测 3.13.x 亦可）、Node 20+（实测 22.22.2）
+- 数据库：默认 SQLite（WAL）；切 PostgreSQL 只需改 `DATABASE_URL`，模型层无 SQLite 方言依赖。
+  CI 有一条独立的 PostgreSQL 作业跑全量测试 + 迁移演练——「SQLite 上绿不代表换库能跑」这句话
+  已经被三个真实缺陷证明过（`CREATE VIEW IF NOT EXISTS`、`VARCHAR(32)` 装不下 33 字符的 id、`GROUP BY` 漏列）。
+- 内部系统（WMS/OMS/ERP/TMS/SCM/BI）均为 Mock Adapter，接口形态对齐真实系统，
+  未来接真系统只需替换 `mock/adapters/mock_all.py` 的六个类，业务代码不动。
+- **对外部平台（Amazon / TikTok Shop）走的是真端点**，见下节。
+
+## 店铺域（真实平台接入）
+
+`core/stores/` 是唯一一条不是仿真的对外链路：
+
+| 文件 | 职责 |
+|---|---|
+| `providers.py` | `Provider` 协议 + 三实现：`amazon`（LWA/SP-API 端点与参数名）、`tiktok`（Shop Open API）、`sandbox`（本地仿真同意页） |
+| `signing.py` | AWS SigV4、TikTok HMAC-SHA256。三个易错点有注释与用例：查询串按编码后排序、路径 `/` 不编码、`x-amz-access-token` 必须参与签名 |
+| `crypto.py` / `credentials.py` | 凭据 AES-256-GCM 加密落库，`key_version` 支持轮换；缺 `cryptography` 时 503 并提示装 `.[stores]`，**不回落明文** |
+| `tokens.py` / `refresh.py` | 令牌到期前续期；`invalid_grant`（卖家撤销授权）不重试，置 `revoked` 等重新授权 |
+| `sync.py` / `schedule.py` | 同步编排（资料 / Listing / 近 30 天日汇总），进程内巡检 + 外部 cron 入口 |
+| `filter.py` | `ShopScope`：仓库与店铺两维数据权限 |
+
+模式开关：`STORE_OAUTH_MODE=sandbox|live`。缺凭证时 live 直接报错，不静默降级——"页面正常、数据是假的"是最坏的失败模式。
+细分设计与实施记录见 [`运营模块/03_多店铺与店铺授权方案.md`](docs/运营模块/03_多店铺与店铺授权方案.md)。
 
 ## 交付与运维
 
@@ -487,10 +544,15 @@ docker compose up -d --build         # 容器化部署，数据挂 ./data 卷
 
 - **CI**：`.github/workflows/ci.yml` 只负责装环境，真正的步骤收在 `scripts/ci.py`，
   两个平台共用一份逻辑，避免 YAML 慢慢跑偏。跳过 ≠ 通过，汇总会分开报「通过/失败/跳过」。
+  作业分三条：后端（SQLite + 覆盖率门槛 + C1–C12 验收）、PostgreSQL（全量测试 + 迁移演练）、
+  K8s 清单自检（kustomize 渲染 + 静态断言，不连集群）。
 - **备份**：不是 `cp wh.db`。WAL 模式下主文件可能缺最新事务，脚本用 SQLite backup API 做一致性快照，
-  备完立刻 `integrity_check` + 数关键表行数，并写 manifest。
+  备完立刻 `integrity_check` + 数关键表行数，并写 manifest；PostgreSQL 走 `pg_dump -Fc`，
+  允许写成 `WH_PG_DUMP_BIN="docker exec -i wh-pg-1 pg_dump"` 把归档从容器管道接出来。
 - **容器**：两段构建（node 编译前端 → python 运行），非 root 用户、`HEALTHCHECK` 用 python 自检
   （slim 镜像不带 curl）、数据走卷。SQLite 只允许单写者，**不要开多 worker**。
+- **K8s**：`deploy/k8s`（base + staging/prod overlay），含 HPA、PDB、NetworkPolicy、Ingress、
+  迁移 Job 与 `scripts/k8s_check.py` 上线前自检；清单字段写错在 CI 就红，不等 apply 才发现。
 - **安全基线**：`X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy` /
   `Permissions-Policy` / `Content-Security-Policy` 由中间件统一补齐；CORS 白名单走
   `CORS_ORIGINS`，启动即校验，拒绝 `*`。
@@ -511,11 +573,12 @@ docker compose up -d --build         # 容器化部署，数据挂 ./data 卷
 | 限流 | 进程内令牌桶 | 多副本需换 Redis 或网关层限流 |
 | 迁移 | 声明式补列 + 回填 | 未引 Alembic，删列/改类型需手工写 SQL |
 | 可观测 | 自建 span + 分钟桶指标，落同库 | 多副本或高写入量应落 OTel Collector + Prometheus，`core/obs` 是接口边界，替换不碰业务 |
-| 告警 | 落库 + ack/close，邮件/IM 未接 | 需接通知渠道，否则只能靠看板轮询 |
+| 告警 | 落库 + ack/close；`scripts/alert_push.py --loop` 按 `ALERT_WEBHOOK_URL` 外推（compose 里 `notifier` 服务） | 只推通用 webhook，钉钉/企业微信的签名与模板需各自适配；推送失败无重试队列 |
 | 并发 | `expected_revision` 乐观锁 | 审批与执行之间无分布式锁，多实例下靠幂等键兜底 |
 | 幂等 | 键 + `request_hash` 比对；同键重试返回首次回执，键被挪用直接 400 | 键由客户端生成，服务端无法强制；跨实例仍靠唯一键约束 |
-| 备份 | SQLite 一致性快照 + 体检 + 恢复前另存 | 只支持 SQLite；MySQL/PG 要走自己的 dump 工具，未做定时任务 |
-| 部署 | Dockerfile + compose；镜像 280MB、非 root、`HEALTHCHECK` 实测转 healthy | 未做 K8s manifest、未配 TLS 终止与 WAF；单副本（SQLite 单写者） |
+| 备份 | SQLite 用 backup API 做一致性快照 + `integrity_check` + 行数 manifest；PostgreSQL 用 `pg_dump -Fc`（支持 `docker exec` 前缀） | 未做定时任务；PG 恢复依赖客户端版本不低于服务端 |
+| 部署 | Dockerfile + compose；**K8s 清单已备**（Kustomize base + staging/prod、HPA、PDB、NetworkPolicy、Ingress、迁移 Job），CI 有清单自检作业 | 未配 TLS 终止与 WAF（交给 Ingress/网关）；默认单副本（SQLite 单写者），多副本须先切 PostgreSQL |
+| 店铺域 | 授权 / 签名 / 续期 / 同步 / 店铺级数据权限全部实现，`live` 只切开关 | **未用生产凭证联调**：需平台应用资质、公网 HTTPS 回调、域名备案；上线前拿一家真店对账 Listing 条数 / 30 天订单数 / GMV |
 | 前端测试 | 类型检查 + 构建 + 接口层封装；P23 审核台与 P37–P41 五个新页面有 Playwright 脚本（`data/_ui_check/`），DOM 断言 + 截图 + 控制台零错误 | **E2E 未入 CI**：脚本靠人触发；其余页面交互仍靠手工点 |
 | 附件 | 本地卷 + 软删 + 保留期物理清理（`purge_files.py` 可 cron）；单文件 20MB、扩展名白名单、魔数嗅探、sha256 留档 | 多副本部署须换对象存储（`LocalFileStore` 是唯一接口边界）；清理未配定时任务，靠运维加 cron |
 | 病毒扫描 | clamd `INSTREAM` 已实现，配 `CLAMAV_HOST` 即生效 | 默认没配 ⇒ 全部附件标 `skipped`（只做嗅探）。**上线前必须接一台 clamd**，否则"扫过没有"这个状态永远是"没有" |

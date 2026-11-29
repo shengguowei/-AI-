@@ -4,12 +4,13 @@
 PY ?= .venv/Scripts/python.exe
 API ?= .venv/Scripts/python.exe -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
 
-.PHONY: help install start stop status dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci eval-gate eval-schedule clean
+.PHONY: help install start stop status dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci eval-gate eval-schedule clean k8s-check k8s-check-strict k8s-render
 
 help:
 	@echo "start       一键启动（自检环境 + 端口避让 + 打开浏览器），等同双击 启动.bat"
 	@echo "stop        停止服务"
 	@echo "status      查看运行状态"
+	@echo "k8s-check   渲染 K8s 清单并做上线前静态自检（探针/资源/权限/容量）"
 	@echo "install     创建 .venv 并安装依赖"
 	@echo "migrate     初始化/升级数据库结构"
 	@echo "seed        导入演示数据集 sku_a_v1（含 SKU-A/SKU-B）"
@@ -44,7 +45,7 @@ status:
 install:
 	python -m venv .venv
 	$(PY) -m pip install --no-cache-dir -U pip
-	$(PY) -m pip install --no-cache-dir -e ".[dev]"
+	$(PY) -m pip install --no-cache-dir -e ".[dev,stores]"
 	cd apps/web && npm install
 
 migrate:
@@ -117,3 +118,13 @@ metrics:
 
 clean:
 	rm -rf .venv data apps/web/dist apps/web/node_modules .pytest_cache
+
+# K8s 自检：不需要集群，渲染 + 静态断言。发布前必须过 --strict。
+k8s-check:
+	$(PY) scripts/k8s_check.py
+
+k8s-check-strict:
+	$(PY) scripts/k8s_check.py --strict
+
+k8s-render:
+	kubectl kustomize deploy/k8s/overlays/prod
