@@ -85,7 +85,7 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 - [x] **A 依赖版本锁定**：新增 `uv.lock`，改 Dockerfile / CI / Makefile 各一处
 - [x] **B 漏洞扫描转硬门禁**（前置 A）：新增基线文件，CI 去掉 `continue-on-error`
 - [x] **C SLO 与错误预算**（前置：真实流量 ≥ 2 周）：新增 `SLO.md` + 两条 burn-rate 告警
-      ——代码与规则已就位，**目标值待用真实流量校准**
+      ——代码与规则已就位，**目标值按初值冻结上线**，校准脚本已备好（`scripts/slo_baseline.py`）
 - [x] **D 日志聚合与 trace 后端**（前置：集群 + 日志平台）：代码侧只补 trace_id 注入
       ——代码侧已就位，接采集器与 trace 后端属外部条件
 - [x] **E 附件对象存储**（前置：容量触发）：新增 `S3FileStore` + 两处流式改造
@@ -180,9 +180,19 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 - `deploy/observability/slo-rules.yaml`：PrometheusRule 模板（2 条记录规则 + 4 条告警）。
   指标是窗口 gauge，所以算比率直接相除、6 小时用 `avg_over_time` 近似，不套 `rate()`。
 - 单测 6 条：烧穿倍数、样本不足、degraded 不计失败、预算耗尽、延迟目标、接口字段。
+- `scripts/slo_baseline.py`（2026-11-30 补）：一条命令出实测分布、逐日表与建议目标值，
+  按 `SLO.md` §5 的三条规则算，样本不足时明确拒绝背书。校准那天不用再手工拼查询。
+- `RUNBOOK.md` §7 第一屏改成 SLO：先看剩余预算与烧穿速度，再下钻成功率 / P95 / 积压，
+  并写明 `calibrating` 不是故障。
+
+**决定：目标值暂按初值（2026-11-30）**
+- 99.5% / 8 000 ms / 99% 先随上线冻结，**不拿拍出来的数冒充实测**。
+- 上线满两周、run 与工具调用各 ≥50 次后，跑 `python scripts/slo_baseline.py` 拿真实分布，
+  按 `SLO.md` §5 改三处（`TARGETS` / `slo-rules.yaml` / `SLO.md` §2），并追加 §5.1 校准记录。
+- 在这之前，`/observability/slo` 会一直返回 `calibrating: true`——这是提醒，不是故障。
 
 **还没做完的部分**（等外部条件，不假装完成）
-- 目标值现在是初值（99.5% / 8s / 99%），必须上线两周后用真实分布校准（`SLO.md` §5）。
+- 目标值是初值，校准等真实流量（流程与脚本已就绪，见上）。
 - 规则文件要等 Prometheus 起来才能真正评估；现在只做了 YAML 静态校验。
 
 **坑**
