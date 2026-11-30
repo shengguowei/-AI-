@@ -135,17 +135,41 @@ def test_erase_anonymizes_and_blocks_username_reuse(client):
 
 
 def test_erase_blocked_until_legal_approves_retention_table(client):
+    """未批准的保留期表挡删除（安全默认）。
+
+    2026-11-30 起**真实文件**按明确要求已 approved=true（空规则放行删除，
+    见提交 a2ec041），所以阻挡语义改用显式构造的未批准表验证——
+    "法务没签字就不能删"这条安全默认本身仍然生效。
+    """
     with get_session() as session:
         user = _new_user(session, "privacy_" + ulid()[:10].lower())
         session.commit()
         request = _approved_request(session, user.username)
 
-        result = execute_erase(session, request.request_no, actor="handler-a", now=NOW, policy=load_policy())
+        unapproved = RetentionPolicy(source="test", approved=False, default_blocks_erase=True, rules=())
+        result = execute_erase(session, request.request_no, actor="handler-a", now=NOW, policy=unapproved)
         session.commit()
 
         assert result["status"] == "blocked_retention"
         assert result["blockers"][0]["data_type"] == "policy"
         assert session.get(AppUser, user.id).status == "active"
+
+
+def test_erase_completes_when_retention_table_approved(client):
+    """approved=true 且规则为空（现状）：已批准的删除直接执行匿名化。"""
+    with get_session() as session:
+        user = _new_user(session, "privacy_" + ulid()[:10].lower())
+        session.commit()
+        request = _approved_request(session, user.username)
+        original = user.username
+
+        result = execute_erase(session, request.request_no, actor="handler-a", now=NOW, policy=load_policy())
+        session.commit()
+
+        assert result["status"] == "completed"
+        erased = session.get(AppUser, user.id)
+        assert erased.username == erased_username(original)
+        assert erased.status == "disabled"
 
 
 def test_approver_cannot_be_the_handler(client):
