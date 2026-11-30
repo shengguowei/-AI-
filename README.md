@@ -113,15 +113,50 @@ cd apps/web && npm ci && npm run build && cd ../..
 
 ## 界面
 
-![登录](docs/screenshots/01-login.png)
-![工作台](docs/screenshots/02-workbench.png)
+以下截图全部取自**只读演示站的真实页面**（静态快照数据），不是设计稿；点开可看大图。
+
+### 入口与总览
+
+| | |
+|---|---|
+| ![登录](docs/screenshots/01-login.png) | ![我的工作台](docs/screenshots/02-workbench.png) |
+| 登录：9 个部门入口，点部门卡片即可以该角色视角进入 | 我的工作台：本部门待办、异常口径与库存健康 |
+| ![全公司总览](docs/screenshots/11-company.png) | |
+| 全公司总览：八个部门的待办与指标一屏收敛，点部门进入其工作台 | |
+
+### 业务域
 
 | | |
 |---|---|
 | ![补货](docs/screenshots/03-inventory.png) | ![财务](docs/screenshots/04-finance.png) |
 | 补货与断货：口径、日均、缺口日、首日缺口 | 财务：利润归因，只出结论不改账 |
-| ![审核](docs/screenshots/05-review.png) | ![监控](docs/screenshots/06-observability.png) |
+| ![订单](docs/screenshots/08-orders.png) | ![店铺管理](docs/screenshots/07-stores.png) |
+| 订单：多渠道订单与履约状态，店铺切换同步收窄筛选口径 | 店铺管理：授权状态、令牌到期、本月订单与 GMV |
+
+### AI 与治理
+
+| | |
+|---|---|
+| ![AI 治理](docs/screenshots/08b-ai-governance.png) | ![AI 中台监测](docs/screenshots/12-ai-monitor.png) |
+| AI 治理：Prompt 版本、评测样本、模型与成本 | AI 中台监测：调用量、成本与异常 |
+| ![审核](docs/screenshots/05-review.png) | ![运行监控](docs/screenshots/06-observability.png) |
 | 审核与决策：统一待办、认领租约、SLA 超时升级 | 运行监控：链路、黄金指标、告警确认 |
+
+### 平台能力
+
+| | |
+|---|---|
+| ![审计](docs/screenshots/13-audit.png) | ![账号与权限](docs/screenshots/14-users.png) |
+| 审计：操作留痕、越权告警 | 账号与角色：权限点按部门授予，菜单由权限推导 |
+| ![数据导入](docs/screenshots/09-data-import.png) | ![对外接口](docs/screenshots/10-integrations.png) |
+| 数据导入：文件校验与导入批次 | 对外接口：WMS / OMS / ERP 契约层 |
+| ![运营中心](docs/screenshots/15-alerts.png) | |
+| 运营中心：告警与待办收敛 | |
+
+## 知识库与隐私权
+
+- **知识库（RAG）**：多租户隔离，四道闸门（G1 租户成员 → G2 查询谓词 → G3 全候选后置断言 → 违规 `500` 留痕）；按标题切块、向量检索。未配 LLM 时回落 `hashing-v1` 词哈希（词法检索，非语义，仅供 dev / CI / 演示）。多租户模式要求 jwt 身份——dev/token 静态身份无 `user_id`，统一返回 `400 WH-400-JWT_REQUIRED`。方案见[知识库模块](docs/知识库模块/00_多租户隔离RAG可行方案.md)。
+- **数据导出与删除权**：导出为 zip（manifest + sha256）；删除走四步双人分离，审计链原文保留、接口层脱敏，注销用户名写入 `ErasedIdentity` 防止冒用重注册。保留期表 `deploy/privacy/retention.yaml` 当前 `approved: true` 且 `rules: []`（按明确要求开启，法务规则到位前不视为合规审批完成）。
 
 ## 六个 Agent
 
