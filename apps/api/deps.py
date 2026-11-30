@@ -372,6 +372,9 @@ def get_tenant_scope(ctx: Ctx, x_tenant: Annotated[str | None, Header()] = None)
 
     dev 模式的 admin 是平台管理员，显式允许跨租户：每个请求仍只钉住一个
     租户（返回的 TenantScope 不可变），不存在"一次请求看全部租户"的路径。
+    除它之外，多租户必须用 jwt：dev/token 静态身份没有真实 user_id，无法
+    与 kb_tenant_user 对账。这种情况明确回 400 并指引登录，不再用 404
+    把"鉴权模式用错了"伪装成"租户不存在"——后者会让人反复怀疑租户配置。
     """
     settings = ctx.settings
     if not settings.rag_multi_tenant:
@@ -388,6 +391,15 @@ def get_tenant_scope(ctx: Ctx, x_tenant: Annotated[str | None, Header()] = None)
         # 不存在 / 停用 / 不属于你：同一个 404，不给探测者任何区分度
         raise not_found("租户", code)
     if not (ctx.settings.auth_mode == "dev" and ctx.is_admin):
+        if ctx.settings.auth_mode != "jwt":
+            # dev/token 的非 admin 没有真实 user_id，membership 必然查不到。
+            # 此时回 404 会让调用方以为租户配错了；回 400 才能直接指出根因。
+            raise ApiError(
+                400,
+                "WH-400-JWT_REQUIRED",
+                "多租户模式要求 jwt 身份：dev/token 模式没有真实 user_id，无法校验租户成员资格",
+                {"hint": "请先调用 POST /api/v1/auth/login 获取令牌，并以 Bearer 方式携带"},
+            )
         if not ctx.user_id or TenantScope.membership(ctx.session, code, ctx.user_id) is None:
             raise not_found("租户", code)
     return TenantScope(code)

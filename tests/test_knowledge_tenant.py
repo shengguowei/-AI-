@@ -60,6 +60,49 @@ def multi_tenant(client, patch_settings):
     yield
 
 
+@pytest.fixture()
+def jwt_multi_tenant(client, patch_settings):
+    """多租户 + jwt，并为刘洋（WH 部门）建租户成员关系。
+
+    多租户要求真实 user_id，dev/token 的静态身份没有，所以这条路径只能用
+    登录令牌走；成员关系按 profile.user_id 建立，与生产口径一致。
+    """
+    from datetime import UTC, datetime
+
+    from core.db.models import KbTenant, KbTenantUser
+    from core.db.session import get_session
+    from core.ids import ulid
+
+    patch_settings(rag_multi_tenant=True, auth_mode="jwt")
+    login = client.post("/api/v1/auth/login", json={"username": "liuyang", "password": "Demo@2026"})
+    assert login.status_code == 200, login.text
+    data = login.json()["data"]
+    headers = {"Authorization": f"Bearer {data['token']}"}
+    user_id = data["profile"]["user_id"]
+
+    # 建租户须 knowledge:admin，刘洋没有；dev admin 头在 jwt 模式下被忽略，
+    # 所以直接写库——建租户的 HTTP 路径另有用例覆盖，这里只关心成员判定。
+    now = datetime.now(UTC)
+    with get_session() as db:
+        db.add(
+            KbTenant(
+                id=ulid(),
+                code=TENANT_A,
+                name="租户甲",
+                isolation="logical",
+                status="active",
+                created_by="pytest",
+                created_at=now,
+            )
+        )
+        db.flush()
+        db.add(
+            KbTenantUser(id=ulid(), tenant_id=TENANT_A, user_id=user_id, role="owner", created_at=now)
+        )
+        db.commit()
+    yield {"headers": headers, "user_id": user_id}
+
+
 def _upload_as(client, tenant: str, content: str):
     return client.post(
         "/api/v1/knowledge/documents",
@@ -172,6 +215,69 @@ class TestMultiTenantMode:
             row.status = "disabled"
             db.commit()
         assert client.get("/api/v1/knowledge/documents", headers={"X-Tenant": TENANT_B}).status_code == 404
+
+    def test_dev_non_admin_gets_explicit_jwt_required(self, client, multi_tenant):
+        """dev 非 admin：明确 400 指向 jwt，不再用 404 冒充"租户不存在"。"""
+        # wh_manager 有 knowledge:read，确保请求能穿过路由级权限闸门到达 G1。
+        resp = client.get(
+            "/api/v1/knowledge/documents",
+            headers={"X-Tenant": TENANT_A, "X-Role": "wh_manager", "X-Actor-Id": "no-user-id"},
+        )
+        assert resp.status_code == 400, resp.text
+        body = resp.json()["error"]
+        assert body["code"] == "WH-400-JWT_REQUIRED"
+        assert "jwt" in body["message"]
+        assert "login" in body["details"]["hint"]
+
+    def test_token_mode_non_admin_gets_explicit_jwt_required(self, client, patch_settings):
+        """token 静态凭据也没有 user_id，同样直接拒绝而不是 404。"""
+        # 先用 dev admin 建好租户，确保后面的 400 不是"租户不存在"造成的。
+        patch_settings(rag_multi_tenant=True)
+        assert client.post("/api/v1/knowledge/tenants", json={"code": TENANT_A, "name": "租户甲"}).status_code == 201
+
+        patch_settings(
+            rag_multi_tenant=True,
+            auth_mode="token",
+            api_tokens=(("tk-knowledge-reader", "wh_manager", "svc-reader"),),
+        )
+        resp = client.get(
+            "/api/v1/knowledge/documents",
+            headers={"X-Tenant": TENANT_A, "Authorization": "Bearer tk-knowledge-reader"},
+        )
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["code"] == "WH-400-JWT_REQUIRED"
+
+    def test_jwt_real_member_can_access(self, client, jwt_multi_tenant):
+        """jwt + 真实 user_id + 成员关系：隔离不能误伤合法成员。"""
+        headers = {**jwt_multi_tenant["headers"], "X-Tenant": TENANT_A}
+        resp = client.get("/api/v1/knowledge/documents", headers=headers)
+        assert resp.status_code == 200, resp.text
+
+    def test_jwt_user_without_membership_404(self, client, jwt_multi_tenant, patch_settings):
+        """jwt 用户不属于该租户时仍是 404，跨租户不泄漏存在性。"""
+        from datetime import UTC, datetime
+
+        from core.db.models import KbTenant
+        from core.db.session import get_session
+        from core.ids import ulid
+
+        with get_session() as db:
+            db.add(
+                KbTenant(
+                    id=ulid(),
+                    code=TENANT_B,
+                    name="租户乙",
+                    isolation="logical",
+                    status="active",
+                    created_by="pytest",
+                    created_at=datetime.now(UTC),
+                )
+            )
+            db.commit()
+        headers = {**jwt_multi_tenant["headers"], "X-Tenant": TENANT_B}
+        resp = client.get("/api/v1/knowledge/documents", headers=headers)
+        assert resp.status_code == 404
+        assert resp.json()["error"]["code"] == "WH-404-NOT_FOUND"
 
 
 class TestTenantIsolationUnit:
