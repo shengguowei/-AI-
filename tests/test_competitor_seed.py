@@ -177,10 +177,18 @@ def test_report_evidence_can_be_traced_back(seeded, client):
     assert response.json()["data"]["total"] == len(raw)
 
 
-def test_reset_is_reproducible(client):
+def test_reset_is_reproducible(client, reset):
     """同一个数据集重置两次，快照序列逐条相同（固定 seed 的意义就在这里）。
 
-    放在文件最后：它会清掉模块夹具装好的状态。
+    放在文件最后：它会清掉模块夹具装好的状态。**收尾必须复位回 `all`**——
+    只清不复位的话，共享的 session 级 `client` 库就停在"只有竞品、没有在售
+    Listing"的世界里；`test_catalog_ops.py` 里那几个"取第一条在售 Listing"的
+    用例会拿空列表取 `[0]` 报 IndexError。默认字母序下 catalog_ops 排在
+    competitor 前面，所以这个问题只有单独指定顺序跑才会露出来。
+
+    为什么不能复位成 `sku_a_v1`：单数据集重置**只装数据集、不跑演示基线**，
+    `chain_seed`（建 Listing 的那一步）只在 `all` 分支里，复位成单个数据集
+    照样没有在售 Listing。`all` 大约 2 秒，且与启动时的种子状态完全一致。
     """
 
     def series() -> list[tuple]:
@@ -194,3 +202,6 @@ def test_reset_is_reproducible(client):
         return [(row["capture_date"], row["price"], row["review_count"]) for row in rows]
 
     assert series() == series()
+
+    # 复原演示基线（含 Listing / 财务 / FBA 各块），后续用例照常跑
+    reset("all")
