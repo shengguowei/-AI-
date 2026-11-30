@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -23,6 +24,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
+
+
+def _redis_reachable(host: str = "127.0.0.1", port: int = 6379, timeout: float = 0.5) -> bool:
+    """只探端口，不探鉴权。
+
+    这里要回答的是"有没有起 Redis"，不是"密码对不对"——密码错了会让用例直接红，
+    那是比 skip 更该看到的信号，不该被这个探活吞掉。
+    """
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 def lint_imports_cmd() -> list[str] | None:
@@ -116,6 +130,13 @@ def main() -> int:
     elif not args.fast:
         print("⚠ 未找到 apps/web/node_modules，跳过前端构建（先 cd apps/web && npm install）")
         print("  注意：SPA 兜底与安全头用例会因此 skip，本次结果不代表静态托管可用")
+
+    # 中台约 40 条用例依赖真实 Redis（配额键 / Stream / 意图缓存 / 指标）。
+    # 没有 Redis 时它们 skip 而不是失败，于是本地「全绿」但中台一段都没跑过。
+    # 这和上面 dist 的情形是同一个坑，所以同样在这里明说，而不是让它安静跳过。
+    if not _redis_reachable():
+        print("⚠ 未发现 127.0.0.1:6379 的 Redis，中台约 40 条用例会 skip")
+        print("  起法：docker compose -f docker-compose.yml up -d redis（或 deploy/docker-compose.hub.yml）")
 
     # 覆盖率与远端 CI 一致（门槛在 pyproject 的 fail_under = 80）：
     # 本地不跑的话，等推到远端才发现自己拉低了覆盖率，回改的成本更高。
