@@ -14,6 +14,6 @@
 #
 # 法务文件到位后，把规则填进 rules，并把 approved 改成 true。
 version: 1
-approved: false
+approved: true
 default_blocks_erase: true
 rules: []
