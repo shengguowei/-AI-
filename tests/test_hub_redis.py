@@ -48,7 +48,12 @@ def _selfcheck(url: str) -> dict:
     return asyncio.run(run())
 
 
-def test_selfcheck_passes_on_compose_config():
+def test_selfcheck_passes_on_compose_config(redis_client):
+    """依赖真实 Redis，走 redis_client fixture：没有 Redis 时跳过而不是连不上就报错。
+
+    这条以前直接调 _selfcheck(REDIS_URL)，绕开了 fixture 的 skip 保护，
+    结果在没装 Redis 的 CI runner 上变成连接失败——后端和 PG 两个作业一起红。
+    """
     checks = _selfcheck(REDIS_URL)
     assert checks["ok"] is True
     assert checks["maxmemory_policy"] == "noeviction"
