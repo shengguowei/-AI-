@@ -62,20 +62,50 @@ DEMO_USERS: list[dict[str, str]] = [
     {"username": "admin", "display_name": "系统管理员", "dept": "SYS", "role": "admin", "email": "admin@demo.local"},
     {"username": "zhangwei", "display_name": "张伟", "dept": "EXEC", "role": "exec", "email": "zhangwei@demo.local"},
     {"username": "liuyang", "display_name": "刘洋", "dept": "WH", "role": "wh_manager", "email": "liuyang@demo.local"},
-    {"username": "wangfang", "display_name": "王芳", "dept": "WH", "role": "wh_operator", "email": "wangfang@demo.local"},
+    {
+        "username": "wangfang",
+        "display_name": "王芳",
+        "dept": "WH",
+        "role": "wh_operator",
+        "email": "wangfang@demo.local",
+    },
     {"username": "chenhao", "display_name": "陈浩", "dept": "PUR", "role": "pur_buyer", "email": "chenhao@demo.local"},
     # 采购三级审批链的两个中间签字人。没有这两个账号，分级审批在演示时
     # 只能由 admin 代批——那正好绕过了这套机制想证明的东西。
     {"username": "linna", "display_name": "李娜", "dept": "PUR", "role": "pur_manager", "email": "linna@demo.local"},
     {"username": "zhengkai", "display_name": "郑凯", "dept": "PUR", "role": "pur_head", "email": "zhengkai@demo.local"},
-    {"username": "zhaomin", "display_name": "赵敏", "dept": "OPS", "role": "ops_specialist", "email": "zhaomin@demo.local"},
+    {
+        "username": "zhaomin",
+        "display_name": "赵敏",
+        "dept": "OPS",
+        "role": "ops_specialist",
+        "email": "zhaomin@demo.local",
+    },
     {"username": "sunli", "display_name": "孙丽", "dept": "CS", "role": "cs_agent", "email": "sunli@demo.local"},
-    {"username": "zhouqiang", "display_name": "周强", "dept": "FIN", "role": "fin_analyst", "email": "zhouqiang@demo.local"},
+    {
+        "username": "zhouqiang",
+        "display_name": "周强",
+        "dept": "FIN",
+        "role": "fin_analyst",
+        "email": "zhouqiang@demo.local",
+    },
     # 财务主管与财务分析是两个人，不是一个账号的两种权限：录单的人（周强）
     # 不该能改自己录错的历史数字，否则"改过"这件事就没有任何一道痕迹可指。
     # 演示"人工修正"时必须换成这个账号登录，403 才看得见。
-    {"username": "chenjing", "display_name": "陈静", "dept": "FIN", "role": "fin_controller", "email": "chenjing@demo.local"},
-    {"username": "wujun", "display_name": "吴军", "dept": "LOG", "role": "log_coordinator", "email": "wujun@demo.local"},
+    {
+        "username": "chenjing",
+        "display_name": "陈静",
+        "dept": "FIN",
+        "role": "fin_controller",
+        "email": "chenjing@demo.local",
+    },
+    {
+        "username": "wujun",
+        "display_name": "吴军",
+        "dept": "LOG",
+        "role": "log_coordinator",
+        "email": "wujun@demo.local",
+    },
 ]
 
 
@@ -151,9 +181,7 @@ def seed_org(session: Session, *, now: datetime | None = None) -> dict[str, int]
         created["permission"] += 1
     session.flush()
 
-    granted = {
-        (row.role_code, row.permission_code) for row in session.execute(select(RolePermission)).scalars()
-    }
+    granted = {(row.role_code, row.permission_code) for row in session.execute(select(RolePermission)).scalars()}
     for item in rbac.ROLES:
         for perm in item["perms"]:
             if (item["code"], perm) in granted:
@@ -191,6 +219,7 @@ def seed_org(session: Session, *, now: datetime | None = None) -> dict[str, int]
 # ---------------------------------------------------------------------------
 # 查询
 # ---------------------------------------------------------------------------
+
 
 def get_user_by_username(session: Session, username: str) -> AppUser | None:
     return session.execute(select(AppUser).where(AppUser.username == username.strip().lower())).scalar_one_or_none()
@@ -272,6 +301,7 @@ def profile_of(session: Session, user: AppUser) -> dict[str, Any]:
 # 认证
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class LoginResult:
     token: str
@@ -329,7 +359,9 @@ def authenticate(
     now = now or _now()
     username = (username or "").strip().lower()
 
-    def fail(reason: str, user: AppUser | None = None, *, message: str = BAD_CREDENTIALS, dept: str | None = None) -> ApiError:
+    def fail(
+        reason: str, user: AppUser | None = None, *, message: str = BAD_CREDENTIALS, dept: str | None = None
+    ) -> ApiError:
         _audit(
             session,
             username=username,
@@ -422,6 +454,7 @@ def identity_from_token(session: Session, token: str, *, secret: str) -> tuple[A
 # 账号管理
 # ---------------------------------------------------------------------------
 
+
 def create_user(
     session: Session,
     *,
@@ -451,9 +484,7 @@ def create_user(
         # 不会走到这条分支——不能让"脱敏查重"反过来挡住所有账号创建。
         username_hash = ""
     if username_hash:
-        erased = session.execute(
-            select(ErasedIdentity.id).where(ErasedIdentity.username_hash == username_hash)
-        ).first()
+        erased = session.execute(select(ErasedIdentity.id).where(ErasedIdentity.username_hash == username_hash)).first()
         if erased is not None:
             raise ApiError(
                 409,
@@ -598,11 +629,7 @@ def list_users(session: Session, *, dept_code: str | None = None, keyword: str |
     # 按部门的业务顺序排（仓储→采购→运营→客服→财务→物流→管理层→系统），
     # 而不是按 dept_code 字母序——后者在演示时会呈现一个看起来随机的顺序，
     # 评审第一反应是"你们这个列表是不是没排序"。
-    stmt = (
-        select(AppUser)
-        .join(DeptDef, DeptDef.code == AppUser.dept_code)
-        .order_by(DeptDef.sort, AppUser.username)
-    )
+    stmt = select(AppUser).join(DeptDef, DeptDef.code == AppUser.dept_code).order_by(DeptDef.sort, AppUser.username)
     if dept_code:
         stmt = stmt.where(AppUser.dept_code == dept_code)
     if keyword:
@@ -653,6 +680,7 @@ def delete_user(session: Session, user_id: str, *, actor: str) -> None:
 # ---------------------------------------------------------------------------
 # 角色与权限
 # ---------------------------------------------------------------------------
+
 
 def list_departments(session: Session) -> list[dict[str, Any]]:
     depts = session.execute(select(DeptDef).order_by(DeptDef.sort)).scalars().all()

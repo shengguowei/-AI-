@@ -36,6 +36,10 @@ stores = ["cryptography>=42"]
 # 对象存储后端（STORAGE_BACKEND=s3）。同样不塞进主依赖：
 # 用本地卷的部署不该为了一个用不上的 boto3 多背几十兆和一堆传递依赖。
 s3 = ["boto3>=1.34"]
+# 知识库（RAG）。numpy 用于精确检索的矩阵加速——没有它也能跑（纯 Python
+# 逐块点积），但规模上限从 5 万块收紧到 3000 块（RAG_MAX_CHUNKS_NO_NUMPY），
+# 所以生产部署应当装它。pypdf 支 PDF 语料解析；docx 想支持时补 python-docx。
+rag = ["numpy>=1.26", "pypdf>=4.0"]
 
 [build-system]
 requires = ["setuptools>=69"]

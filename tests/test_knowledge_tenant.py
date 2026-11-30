@@ -1,0 +1,208 @@
+"""知识库多租户隔离：G1 解析、单/多租户模式切换、交叉不可见。
+
+关键口径（方案 §1.1 / §7）：
+- 单租户模式（默认）：`X-Tenant` 头被**忽略**，所有数据落 default；
+- 多租户模式：不认识的租户 / 不属于你的租户 → **404**（不是 403），
+  不泄漏存在性；
+- 交叉矩阵：租户 A 的文档，对钉在租户 B 的请求不可读也不可枚举。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from core.config import get_settings
+
+TENANT_A = "TN-0001"
+TENANT_B = "TN-0002"
+
+DOC_A = "# 租户A文档\n\n租户A的专属退货政策，时限15天。"
+DOC_B = "# 租户B文档\n\n租户B的专属物流政策，时效20天。"
+
+
+@pytest.fixture()
+def patch_settings():
+    """Settings 是 frozen dataclass，覆盖配置走 override_settings。"""
+    from core.config import Settings, override_settings
+
+    base = get_settings()
+
+    def _patch(**fields):
+        override_settings(Settings(**{**base.__dict__, **fields}))
+
+    yield _patch
+    override_settings(base)
+
+
+@pytest.fixture(autouse=True)
+def _kb_clean():
+    """kb 域每个用例前清库（理由见 test_knowledge_ingest.py）。"""
+    from core.db.models import KbAcl, KbChunk, KbDocument, KbIngestJob, KbQueryLog, KbTenant, KbTenantUser
+    from core.db.session import get_session
+
+    with get_session() as db:
+        for model in (KbChunk, KbIngestJob, KbQueryLog, KbDocument, KbAcl, KbTenantUser, KbTenant):
+            db.query(model).delete()
+        db.commit()
+    yield
+
+
+@pytest.fixture()
+def multi_tenant(client, patch_settings):
+    """打开多租户开关并预置两个租户。yield 后还原配置。"""
+    patch_settings(rag_multi_tenant=True)
+    for name, code in (("租户甲", TENANT_A), ("租户乙", TENANT_B)):
+        resp = client.post(
+            "/api/v1/knowledge/tenants",
+            json={"name": name, "code": code},
+        )
+        assert resp.status_code == 201, resp.text
+    yield
+
+
+def _upload_as(client, tenant: str, content: str):
+    return client.post(
+        "/api/v1/knowledge/documents",
+        data={"text": content, "title": content.splitlines()[0][2:]},
+        headers={"X-Tenant": tenant},
+    )
+
+
+def _ask_as(client, tenant: str, question: str):
+    return client.post(
+        "/api/v1/knowledge/query", json={"question": question}, headers={"X-Tenant": tenant}
+    )
+
+
+class TestSingleTenantMode:
+    def test_x_tenant_header_ignored(self, client):
+        """单租户模式：伪造 X-Tenant 不产生任何效果，数据落 default。"""
+        resp = client.post(
+            "/api/v1/knowledge/documents",
+            data={"text": "# 单租户\n\n内容。", "title": "单租户"},
+            headers={"X-Tenant": "TN-9999"},
+        )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["data"]["document"]["tenant_id"] == "default"
+
+    def test_tenants_endpoint_not_registered(self, client):
+        """多租户关闭时不注册租户管理端点（方案 §9 端点 7）。"""
+        assert client.get("/api/v1/knowledge/tenants").status_code in (404, 405)
+
+    def test_default_tenant_seeded_lazily(self, client):
+        """第一次用到知识库时才种 default 租户行，没启用的部署不多一行。"""
+        from core.db.models import KbTenant
+        from core.db.session import get_session
+
+        client.post("/api/v1/knowledge/documents", data={"text": "# t\n\nx", "title": "t"})
+        with get_session() as db:
+            row = db.query(KbTenant).filter(KbTenant.code == "default").one_or_none()
+        assert row is not None and row.isolation == "logical"
+
+
+class TestMultiTenantMode:
+    def test_missing_header_rejected(self, client, multi_tenant):
+        """多租户模式必须显式声明租户：没有头不给"猜默认"的路径。"""
+        resp = client.post("/api/v1/knowledge/query", json={"question": "退货"})
+        assert resp.status_code == 400
+        assert "X-Tenant" in resp.json()["error"]["message"]
+
+    def test_unknown_tenant_404(self, client, multi_tenant):
+        """不认识的租户 → 404。跨租户与不存在共用响应，防存在性探测。"""
+        resp = client.get("/api/v1/knowledge/documents", headers={"X-Tenant": "TN-9999"})
+        assert resp.status_code == 404
+        assert resp.json()["error"]["code"] == "WH-404-NOT_FOUND"
+
+    def test_cross_tenant_document_invisible(self, client, multi_tenant):
+        """交叉矩阵：A 的文档对钉在 B 的请求不可读、不可枚举。"""
+        upload = _upload_as(client, TENANT_A, DOC_A)
+        assert upload.status_code == 201, upload.text
+        doc_id = upload.json()["data"]["document"]["id"]
+
+        # B 的列表里没有 A 的文档
+        listing = client.get("/api/v1/knowledge/documents", headers={"X-Tenant": TENANT_B}).json()["data"]
+        assert listing["total"] == 0
+        # B 的详情是 404，不是 403
+        assert client.get(f"/api/v1/knowledge/documents/{doc_id}", headers={"X-Tenant": TENANT_B}).status_code == 404
+        # B 的检索召不回 A 的内容（同一份 embedding 口径，词法相关性成立）
+        hits = _ask_as(client, TENANT_B, "退货政策 时限").json()["data"]
+        assert hits["insufficient_context"] is True
+        # B 也删不掉 A 的文档
+        assert client.delete(f"/api/v1/knowledge/documents/{doc_id}", headers={"X-Tenant": TENANT_B}).status_code == 404
+
+    def test_tenant_a_still_sees_own_data(self, client, multi_tenant):
+        """隔离不能误伤：A 自己的数据、自己的问答都正常。"""
+        _upload_as(client, TENANT_A, DOC_A)
+        listing = client.get("/api/v1/knowledge/documents", headers={"X-Tenant": TENANT_A}).json()["data"]
+        assert listing["total"] == 1
+        hits = _ask_as(client, TENANT_A, "退货政策 时限").json()["data"]
+        assert hits["insufficient_context"] is False
+        assert hits["citations"][0]["title"] == "租户A文档"
+
+    def test_tenants_endpoint_registered_and_gated(self, client, multi_tenant):
+        resp = client.get("/api/v1/knowledge/tenants")
+        assert resp.status_code == 200, resp.text
+        codes = {item["code"] for item in resp.json()["data"]["items"]}
+        # default 租户只在单租户路径上懒创建，这里只有显式建的两个
+        assert {TENANT_A, TENANT_B} <= codes
+
+    def test_tenants_endpoint_gated_when_off(self, client):
+        """多租户关闭时：端点存在但运行期 404。"""
+        resp = client.get("/api/v1/knowledge/tenants")
+        assert resp.status_code == 404
+        assert resp.json()["error"]["code"] == "WH-404-NOT_FOUND"
+
+    def test_create_tenant_auto_code(self, client, multi_tenant):
+        resp = client.post("/api/v1/knowledge/tenants", json={"name": "新租户"})
+        assert resp.status_code == 201, resp.text
+        code = resp.json()["data"]["code"]
+        assert code.startswith("TN-")
+
+    def test_create_duplicate_code_409(self, client, multi_tenant):
+        resp = client.post("/api/v1/knowledge/tenants", json={"name": "重复", "code": TENANT_A})
+        assert resp.status_code == 409
+
+    def test_disabled_tenant_404(self, client, multi_tenant):
+        """停用的租户对所有人都是 404（包括 admin）——停用即关门。"""
+        from core.db.models import KbTenant
+        from core.db.session import get_session
+
+        with get_session() as db:
+            row = db.query(KbTenant).filter(KbTenant.code == TENANT_B).one()
+            row.status = "disabled"
+            db.commit()
+        assert client.get("/api/v1/knowledge/documents", headers={"X-Tenant": TENANT_B}).status_code == 404
+
+
+class TestTenantIsolationUnit:
+    """G2 单元级：TenantScope 构造的语句逐条带租户谓词（SQLite 没有 RLS，
+    应用层谓词必须显式断言——方案 §12 限制 5）。"""
+
+    def test_documents_stmt_always_has_tenant_predicate(self, client):
+        from core.knowledge.repo import TenantScope
+
+        for kwargs in ({}, {"status": "ready"}, {"keyword": "退货"}, {"include_deleted": True}):
+            stmt = TenantScope("TN-X").documents_stmt(**kwargs)
+            compiled = stmt.compile()
+            params = compiled.params
+            assert params.get("tenant_id_1") == "TN-X", f"谓词缺失：{kwargs}"
+
+    def test_ready_chunks_stmt_filters_store_keys(self):
+        from core.knowledge.repo import TenantScope
+
+        # 空集显全拒：语句可编译且带租户谓词；结果层行为由行为测试覆盖
+        stmt = TenantScope("default").ready_chunks_stmt(store_keys=frozenset())
+        assert "tenant_id" in str(stmt.compile())
+        # None = 不限：语句不带 store_key 过滤
+        stmt2 = TenantScope("default").ready_chunks_stmt(store_keys=None)
+        assert "store_key" not in str(stmt2.compile())
+
+    def test_scope_pinns_tenant(self):
+        """TenantScope.__slots__ 只声明 tenant_id：钉住租户后没有可变的
+        钩子（换租户必须重新走 G1 解析，不能在对象上改字段）。"""
+        from core.knowledge.repo import TenantScope
+
+        scope = TenantScope("default")
+        assert scope.tenant_id == "default"
+        with pytest.raises(AttributeError):
+            scope.other = 1  # type: ignore[attr-defined]

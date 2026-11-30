@@ -267,6 +267,43 @@ class Settings:
     # 默认同步间隔（分钟）。6 小时是跨境店铺的常见节奏：Listing 价格一天变不了几次，
     # 而 30 天日汇总每天补一次就够；比这更密只会在平台上撞限流。
     store_sync_interval_minutes: int = 360
+    # 知识库（RAG）。
+    #
+    # 多租户默认**关闭**：单租户部署（绝大多数存量）没有租户管理面可言，
+    # 关闭时所有 kb_* 行都落在 "default" 租户，`X-Tenant` 头被忽略——
+    # 这样存量部署的行为与没有这个功能时完全一致，升级零回归。
+    rag_multi_tenant: bool = False
+    # embedding 出口：auto（配了 LLM 走 hub 的 /embeddings，否则 hashing）/
+    # hub（强制走 OpenAI 兼容 /embeddings，没配直接 503）/ hashing（本地
+    # 确定性词哈希向量，仅供开发、CI 与演示——它是词法相似度，不是语义
+    # 相似度，模型名固定 hashing-v1，检索结果里可见，防止被当成真语义检索）。
+    rag_embed_mode: str = "auto"
+    # hub 模式下的 embedding 模型名。与 chat 模型分开设：embedding 模型
+    # 决定向量维度，换模型 = 全量重建，不能跟着 chat 模型悄悄变。
+    rag_embed_model: str = "text-embedding-3-small"
+    rag_embed_dims: int = 1024
+    # 切块参数：单块上限 800 字 / 重叠 120 字（方案 §6.1）。
+    rag_chunk_chars: int = 800
+    rag_chunk_overlap: int = 120
+    # 检索参数：先取 50 条候选（P2 混合检索的两路都按这个量取），最终返回
+    # top_k 条。分开是因为"候选量"影响质量、"返回量"影响上下文预算。
+    rag_candidate_k: int = 50
+    rag_top_k: int = 8
+    # 相似度下限：低于它的命中直接丢弃（而不是返回"最不相关的 top-k"）。
+    # 没有这条，"量子力学是什么"也能从退货制度里召回 0.01 分的片段当上下文，
+    # 模型拿着垃圾上下文生成一本正经的胡说。hashing 向量的无关对在 0.03 以下、
+    # 词法相关对在 0.1 以上；换语义模型后可按实际分布调（写进接口文档）。
+    rag_min_score: float = 0.05
+    # 生成阶段喂给模型的上下文 token 预算。超出按名次截断并标注"已截断"。
+    rag_context_budget: int = 3000
+    # embedding 批量。批太小打一次 API 一条向量，配额与延迟都吃亏；
+    # 批太大超时风险集中。64 是 OpenAI 兼容接口的常见安全值。
+    rag_embed_batch: int = 64
+    # SQLite 精确检索的规模上限（单租户 chunk 数）。有 numpy 时 5 万块
+    # （分批算，不常驻内存）；没有 numpy 时纯 Python 逐块点积，上限收紧到
+    # 3000——超过直接 503 RAG_SCALE_EXCEEDED，**不静默变慢**。
+    rag_max_chunks: int = 50000
+    rag_max_chunks_no_numpy: int = 3000
     root: Path = field(default_factory=lambda: ROOT)
 
     @property
@@ -335,9 +372,7 @@ class Settings:
     @classmethod
     def load(cls, env_file: Path | None = None) -> Settings:
         _load_env_file(env_file or (ROOT / ".env"))
-        roles = tuple(
-            r.strip() for r in os.getenv("ALLOWED_ROLES", ",".join(BUILTIN_ROLES)).split(",") if r.strip()
-        )
+        roles = tuple(r.strip() for r in os.getenv("ALLOWED_ROLES", ",".join(BUILTIN_ROLES)).split(",") if r.strip())
         tokens = cls._parse_tokens(os.getenv("API_TOKENS", ""))
         return cls(
             database_url=os.getenv("DATABASE_URL", "sqlite:///./data/wh.db"),
@@ -359,12 +394,23 @@ class Settings:
             llm_provider_hint=os.getenv("LLM_PROVIDER_HINT") or None,
             hub_admin_token=os.getenv("HUB_ADMIN_TOKEN", "").strip(),
             store_oauth_redirect_base=os.getenv("STORE_OAUTH_REDIRECT_BASE", "").strip(),
-            store_auto_sync=os.getenv("STORE_AUTO_SYNC", "1").strip().lower()
-            not in ("0", "false", "no", "off"),
-            store_scheduler=os.getenv("STORE_SCHEDULER", "1").strip().lower()
-            not in ("0", "false", "no", "off"),
+            store_auto_sync=os.getenv("STORE_AUTO_SYNC", "1").strip().lower() not in ("0", "false", "no", "off"),
+            store_scheduler=os.getenv("STORE_SCHEDULER", "1").strip().lower() not in ("0", "false", "no", "off"),
             store_sync_tick_seconds=int(os.getenv("STORE_SYNC_TICK_SECONDS", "300")),
             store_sync_interval_minutes=int(os.getenv("STORE_SYNC_INTERVAL_MINUTES", "360")),
+            rag_multi_tenant=os.getenv("RAG_MULTI_TENANT", "0").strip().lower() in ("1", "true", "yes", "on"),
+            rag_embed_mode=os.getenv("RAG_EMBED_MODE", "auto").strip().lower(),
+            rag_embed_model=os.getenv("RAG_EMBED_MODEL", "text-embedding-3-small").strip(),
+            rag_embed_dims=int(os.getenv("RAG_EMBED_DIMS", "1024")),
+            rag_chunk_chars=int(os.getenv("RAG_CHUNK_CHARS", "800")),
+            rag_chunk_overlap=int(os.getenv("RAG_CHUNK_OVERLAP", "120")),
+            rag_candidate_k=int(os.getenv("RAG_CANDIDATE_K", "50")),
+            rag_top_k=int(os.getenv("RAG_TOP_K", "8")),
+            rag_min_score=float(os.getenv("RAG_MIN_SCORE", "0.05")),
+            rag_context_budget=int(os.getenv("RAG_CONTEXT_BUDGET", "3000")),
+            rag_embed_batch=int(os.getenv("RAG_EMBED_BATCH", "64")),
+            rag_max_chunks=int(os.getenv("RAG_MAX_CHUNKS", "50000")),
+            rag_max_chunks_no_numpy=int(os.getenv("RAG_MAX_CHUNKS_NO_NUMPY", "3000")),
             mock_latency_ms=int(os.getenv("MOCK_LATENCY_MS", "0")),
             app_env=os.getenv("APP_ENV", "local").strip().lower(),
             docs_enabled=_docs_enabled(os.getenv("APP_ENV", "local").strip().lower()),
@@ -377,9 +423,7 @@ class Settings:
             rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "600")),
             write_rate_limit_per_minute=int(os.getenv("WRITE_RATE_LIMIT_PER_MINUTE", "300")),
             rate_limit_backend=os.getenv("RATE_LIMIT_BACKEND", "memory").strip().lower(),
-            rate_limit_redis_url=(
-                os.getenv("RATE_LIMIT_REDIS_URL") or os.getenv("REDIS_URL") or ""
-            ).strip(),
+            rate_limit_redis_url=(os.getenv("RATE_LIMIT_REDIS_URL") or os.getenv("REDIS_URL") or "").strip(),
             single_replica=os.getenv("WH_SINGLE_REPLICA", "").strip() == "1",
             max_body_bytes=int(os.getenv("MAX_BODY_BYTES", str(2 * 1024 * 1024))),
             request_timeout_ms=int(os.getenv("REQUEST_TIMEOUT_MS", "60000")),
@@ -487,6 +531,13 @@ class Settings:
             if not 15 <= self.store_sync_interval_minutes <= 1440:
                 # 低于 15 分钟等于把平台配额当无限用；高于 24 小时则"定时"名不副实。
                 problems.append("STORE_SYNC_INTERVAL_MINUTES 必须在 15~1440 之间")
+        if self.rag_embed_mode not in ("auto", "hub", "hashing"):
+            problems.append("RAG_EMBED_MODE 只能是 auto / hub / hashing")
+        if self.rag_chunk_overlap >= self.rag_chunk_chars:
+            # 重叠不小于块长，切块就永远收敛不了（每块都比上一块"前进"不了）。
+            problems.append("RAG_CHUNK_OVERLAP 必须小于 RAG_CHUNK_CHARS")
+        if not 64 <= self.rag_embed_dims <= 4096:
+            problems.append("RAG_EMBED_DIMS 必须在 64~4096 之间")
         if self.app_env == "prod":
             problems.extend(self._prod_problems())
         if problems:
@@ -526,7 +577,9 @@ class Settings:
             problems.append("prod 必须配置 METRICS_TOKEN（或显式设置 WH_METRICS_PUBLIC=1 承担指标暴露风险）")
         if self.rate_limit_backend != "redis" and not self.single_replica:
             # 多副本时进程内限流的上限 = 配置值 × 副本数，防爆破按副本数打折。
-            problems.append("prod 多副本必须用 RATE_LIMIT_BACKEND=redis；确实只有一个副本请显式设置 WH_SINGLE_REPLICA=1")
+            problems.append(
+                "prod 多副本必须用 RATE_LIMIT_BACKEND=redis；确实只有一个副本请显式设置 WH_SINGLE_REPLICA=1"
+            )
         return problems
 
 

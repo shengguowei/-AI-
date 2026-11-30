@@ -16,9 +16,7 @@ from core.paging import PageParams, paginate_keyset, paginate_stmt
 from core.privacy.identity import ERASED_DISPLAY
 from core.privacy.service import erased_usernames
 
-router = APIRouter(
-    prefix="/audit", tags=["audit"], dependencies=[Depends(require_any("audit:read"))]
-)
+router = APIRouter(prefix="/audit", tags=["audit"], dependencies=[Depends(require_any("audit:read"))])
 
 
 @router.get("/action-logs")
@@ -28,7 +26,9 @@ def action_logs(
     agent: str | None = None,
     decision: str | None = None,
     limit: int = Query(30, ge=1, le=200),
-    after: str | None = Query(None, description="游标：审计日志只增不改，深翻页用游标比 OFFSET 稳定（翻页时不会有新日志把行挤下去）"),
+    after: str | None = Query(
+        None, description="游标：审计日志只增不改，深翻页用游标比 OFFSET 稳定（翻页时不会有新日志把行挤下去）"
+    ),
     mode: str = Query("offset", description="offset / keyset"),
 ) -> dict:
     ctx.require("audit")
@@ -43,7 +43,9 @@ def action_logs(
     if after or mode == "keyset":
         rows, pagination = paginate_keyset(ctx.session, stmt, ActionLog.created_at, params, cursor=after)
     else:
-        rows, pagination = paginate_stmt(ctx.session, stmt.order_by(ActionLog.created_at.desc(), ActionLog.id.desc()), params)
+        rows, pagination = paginate_stmt(
+            ctx.session, stmt.order_by(ActionLog.created_at.desc(), ActionLog.id.desc()), params
+        )
     erased = erased_usernames(ctx.session, [row.decision_by for row in rows if row.decision_by])
     return respond(
         ctx,
@@ -114,10 +116,18 @@ def replay(ctx: Ctx, run_id: str) -> dict:
     run = ctx.session.execute(select(AgentRun).where(AgentRun.run_id == run_id)).scalar_one_or_none()
     if run is None:
         raise not_found("运行记录", run_id)
-    tools = ctx.session.execute(select(ToolCall).where(ToolCall.run_id == run_id).order_by(ToolCall.seq)).scalars().all()
-    log = ctx.session.execute(
-        select(ActionLog).where(ActionLog.run_id == run_id).order_by(ActionLog.created_at.desc(), ActionLog.id.desc())
-    ).scalars().first()
+    tools = (
+        ctx.session.execute(select(ToolCall).where(ToolCall.run_id == run_id).order_by(ToolCall.seq)).scalars().all()
+    )
+    log = (
+        ctx.session.execute(
+            select(ActionLog)
+            .where(ActionLog.run_id == run_id)
+            .order_by(ActionLog.created_at.desc(), ActionLog.id.desc())
+        )
+        .scalars()
+        .first()
+    )
     snapshots = sorted({item.snapshot_version for item in tools if item.snapshot_version})
     return respond(
         ctx,
@@ -159,7 +169,9 @@ def stats(ctx: Ctx) -> dict:
     approvals_pending = ctx.session.execute(
         select(func.count(Approval.id)).where(Approval.status.in_(OPEN_APPROVAL_STATUSES))
     ).scalar_one()
-    tokens = ctx.session.execute(select(func.coalesce(func.sum(AgentRun.tokens_in + AgentRun.tokens_out), 0))).scalar_one()
+    tokens = ctx.session.execute(
+        select(func.coalesce(func.sum(AgentRun.tokens_in + AgentRun.tokens_out), 0))
+    ).scalar_one()
     return respond(
         ctx,
         {
