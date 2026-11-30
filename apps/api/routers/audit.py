@@ -13,6 +13,8 @@ from core.db.models import OPEN_APPROVAL_STATUSES, ActionLog, AgentRun, Approval
 from core.errors import not_found
 from core.obs import audit_chain as audit_chain_mod
 from core.paging import PageParams, paginate_keyset, paginate_stmt
+from core.privacy.identity import ERASED_DISPLAY
+from core.privacy.service import erased_usernames
 
 router = APIRouter(
     prefix="/audit", tags=["audit"], dependencies=[Depends(require_any("audit:read"))]
@@ -42,6 +44,7 @@ def action_logs(
         rows, pagination = paginate_keyset(ctx.session, stmt, ActionLog.created_at, params, cursor=after)
     else:
         rows, pagination = paginate_stmt(ctx.session, stmt.order_by(ActionLog.created_at.desc(), ActionLog.id.desc()), params)
+    erased = erased_usernames(ctx.session, [row.decision_by for row in rows if row.decision_by])
     return respond(
         ctx,
         [
@@ -53,7 +56,8 @@ def action_logs(
                 "action_id": row.action_id,
                 "approval_id": row.approval_id,
                 "decision": row.decision,
-                "decision_by": row.decision_by,
+                # 库里的明文不能动（审计链有哈希），只在读出来时按注销台账脱敏
+                "decision_by": ERASED_DISPLAY if row.decision_by in erased else row.decision_by,
                 "snapshot_version": row.snapshot_version,
                 "prompt_version": row.prompt_version,
                 "model": row.model,
@@ -91,7 +95,11 @@ def action_log_detail(ctx: Ctx, log_id: str) -> dict:
             "tokens_out": row.tokens_out,
             "cost_usd": float(row.cost_usd or 0),
             "decision": row.decision,
-            "decision_by": row.decision_by,
+            "decision_by": (
+                ERASED_DISPLAY
+                if row.decision_by in erased_usernames(ctx.session, [row.decision_by] if row.decision_by else [])
+                else row.decision_by
+            ),
             "decision_at": row.decision_at.isoformat() if row.decision_at else None,
             "receipt": row.receipt,
             "created_at": row.created_at.isoformat(),

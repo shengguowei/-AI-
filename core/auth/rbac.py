@@ -364,6 +364,24 @@ PERMISSIONS: list[dict[str, Any]] = [
         "description": "按保留策略销毁已软删附件的字节，并回收孤儿文件",
         "sort": 850,
     },
+    # —— 个人信息权利 ——
+    # 两个权限点刻意不合并：导出是"看"，擦除是"不可逆地改"。把它们给同一个
+    # 角色不是问题（admin 本来就全有），但**同一个人不能既是处理人又是批准人**，
+    # 这条在 privacy 服务层按 user_id 校验，不靠权限矩阵表达——矩阵管不到"两个人"。
+    {
+        "code": "privacy:read",
+        "name": "个人信息导出与受理",
+        "group": "个人信息",
+        "description": "导出指定主体的个人信息、受理删除申请（不批准、不执行）",
+        "sort": 940,
+    },
+    {
+        "code": "privacy:erase",
+        "name": "个人信息删除批准与执行",
+        "group": "个人信息",
+        "description": "批准并执行匿名化删除，批准人不得与处理人为同一账号",
+        "sort": 950,
+    },
 ]
 
 ALL_PERMISSION_CODES: tuple[str, ...] = tuple(item["code"] for item in PERMISSIONS)

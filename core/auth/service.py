@@ -20,8 +20,9 @@ from sqlalchemy.orm import Session
 from core.auth import rbac
 from core.auth.password import hash_password, needs_rehash, verify_password
 from core.auth.token import TokenError, issue_token, revoke_all_tokens, verify_token
-from core.db.models import AppUser, DeptDef, LoginAudit, PermissionDef, RoleDef, RolePermission
+from core.db.models import AppUser, DeptDef, ErasedIdentity, LoginAudit, PermissionDef, RoleDef, RolePermission
 from core.errors import ApiError, forbidden, invalid_argument, not_found
+from core.privacy.identity import subject_hash
 
 # ---------------------------------------------------------------------------
 # 锁定策略
@@ -441,6 +442,25 @@ def create_user(
         raise invalid_argument("用户名至少 3 位，且只能包含字母、数字、下划线、点")
     if get_user_by_username(session, username) is not None:
         raise ApiError(409, "WH-409-DUPLICATE", f"用户名 {username} 已存在", {"username": username})
+    # 匿名化会把原用户名腾出来。只查 app_user 的话，注销账号的名字立刻能被别人
+    # 注册，而历史流水里那些同名操作看上去就成了新人的行为——等于冒用。
+    try:
+        username_hash = subject_hash(username)
+    except RuntimeError:
+        # 开发档可以不配母钥；那时也不可能有注销台账。prod 档位会强制校验母钥，
+        # 不会走到这条分支——不能让"脱敏查重"反过来挡住所有账号创建。
+        username_hash = ""
+    if username_hash:
+        erased = session.execute(
+            select(ErasedIdentity.id).where(ErasedIdentity.username_hash == username_hash)
+        ).first()
+        if erased is not None:
+            raise ApiError(
+                409,
+                "WH-409-DUPLICATE",
+                f"用户名 {username} 已注销，不能重新注册",
+                {"username": username, "reason": "erased_identity"},
+            )
     if session.get(DeptDef, dept_code) is None:
         raise invalid_argument(f"部门 {dept_code} 不存在")
     role = session.get(RoleDef, role_code)

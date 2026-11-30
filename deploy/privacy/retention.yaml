@@ -1,0 +1,19 @@
+# 个人信息保留期表 —— 待法务确认，尚未生效
+#
+# 这份文件由法务提供，代码只负责加载、校验与执行，不在代码里硬编码"留多久"。
+# 在 approved 为 false 之前，加载器一律视为"没有任何已批准的保留规则"，
+# 并且 default_blocks_erase=true 会让所有删除请求停在 blocked_retention——
+# 宁可不做删除，也不能在口径未定时由研发临场判断。
+#
+# 字段说明：
+#   data_type      规则 key，必须是 core/privacy/retention.py 里 CHECKERS 支持的项
+#   label          给处理人看的中文名
+#   retention_days 自记录创建起的天数；0 表示"不留"
+#   legal_basis    依据条款原文，会原样写进 PrivacyRequest.reason
+#   blocks_erase   是否阻挡删除（false 表示只披露、不阻挡）
+#
+# 法务文件到位后，把规则填进 rules，并把 approved 改成 true。
+version: 1
+approved: false
+default_blocks_erase: true
+rules: []
