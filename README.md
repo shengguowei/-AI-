@@ -8,7 +8,7 @@
 [![pages](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/pages.yml/badge.svg)](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/pages.yml)
 [![ci](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/ci.yml/badge.svg)](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/ci.yml)
 ![coverage](https://img.shields.io/badge/coverage%20gate-80%25-brightgreen)
-![tests](https://img.shields.io/badge/tests-1137-brightgreen)
+![tests](https://img.shields.io/badge/tests-1141-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![node](https://img.shields.io/badge/node-20-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -158,7 +158,7 @@ cd apps/web && npm ci && npm run build && cd ../..
 | HTTP 接口 | 328 个操作 / 295 条路径 |
 | 权限点 | 64（8 部门 / 12 角色） |
 | 前端菜单项 | 72（63 个页面 key，9 项跨部门复用同一页面） |
-| 自动化测试 | 1137 条（含 18 条 demo 护栏用例；少数按环境跳过）；覆盖率门槛 80%（`fail_under`，由 CI 采集与拦截） |
+| 自动化测试 | 1141 条（含 18 条 demo 护栏用例；少数按环境跳过）；覆盖率门槛 80%（`fail_under`，由 CI 采集与拦截） |
 | 运行时依赖 | 8 个 Python 包 + 3 个可选 extra（`stores` / `pg` / `rag`）、6 个前端库 |
 
 ## 关键取舍
@@ -184,7 +184,7 @@ apps/hub/    AI 中台：模型路由、配额、灰度
 mock/        仿真世界：数据集、事件重放、故障注入、14 个场景
 deploy/      Docker compose、Kustomize（base / staging / prod）、Prometheus 规则
 scripts/     初始化 / 灌数 / 验收 / 备份 / 演练 / 压测
-tests/       1137 条测试
+tests/       1141 条测试
 docs/        设计文档：需求、结构、接口、技术实现、运维
 ```
 
