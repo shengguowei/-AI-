@@ -8,7 +8,7 @@
 [![pages](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/pages.yml/badge.svg)](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/pages.yml)
 [![ci](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/ci.yml/badge.svg)](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/ci.yml)
 ![coverage](https://img.shields.io/badge/coverage%20gate-80%25-brightgreen)
-![tests](https://img.shields.io/badge/tests-1141-brightgreen)
+![tests](https://img.shields.io/badge/tests-1163-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![node](https://img.shields.io/badge/node-20-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -155,7 +155,7 @@ cd apps/web && npm ci && npm run build && cd ../..
 
 ## 知识库与隐私权
 
-- **知识库（RAG）**：多租户隔离，四道闸门（G1 租户成员 → G2 查询谓词 → G3 全候选后置断言 → 违规 `500` 留痕）；按标题切块、向量检索。未配 LLM 时回落 `hashing-v1` 词哈希（词法检索，非语义，仅供 dev / CI / 演示）。多租户模式要求 jwt 身份——dev/token 静态身份无 `user_id`，统一返回 `400 WH-400-JWT_REQUIRED`。方案见[知识库模块](docs/知识库模块/00_多租户隔离RAG可行方案.md)。
+- **知识库（RAG）**：多租户隔离，四道闸门（G1 租户成员 → G2 查询谓词 → G3 全候选后置断言 → 违规 `500` 留痕）；按标题切块、向量检索。未配 LLM 时回落 `hashing-v1` 词哈希（词法检索，非语义，仅供 dev / CI / 演示）。多租户模式要求 jwt 身份——dev/token 静态身份无 `user_id`，统一返回 `400 WH-400-JWT_REQUIRED`。前端入口 P44「知识库」页：文档库（上传 / 入库任务追踪 / 切块预览）、问答工作台（回答必附引用，可点回原文）、租户管理（仅多租户模式渲染）；租户 Tab 与检索模式横幅由 `GET /meta/knowledge` 驱动显隐。方案见[知识库模块](docs/知识库模块/00_多租户隔离RAG可行方案.md)。
 - **数据导出与删除权**：导出为 zip（manifest + sha256）；删除走四步双人分离，审计链原文保留、接口层脱敏，注销用户名写入 `ErasedIdentity` 防止冒用重注册。保留期表 `deploy/privacy/retention.yaml` 当前 `approved: true` 且 `rules: []`（按明确要求开启，法务规则到位前不视为合规审批完成）。
 
 ## 六个 Agent
@@ -190,10 +190,10 @@ cd apps/web && npm ci && npm run build && cd ../..
 | 指标 | 数值 |
 |---|---|
 | 数据表 | 103 |
-| HTTP 接口 | 328 个操作 / 295 条路径 |
+| HTTP 接口 | 329 个操作 / 296 条路径 |
 | 权限点 | 64（8 部门 / 12 角色） |
-| 前端菜单项 | 72（63 个页面 key，9 项跨部门复用同一页面） |
-| 自动化测试 | 1141 条（含 18 条 demo 护栏用例；少数按环境跳过）；覆盖率门槛 80%（`fail_under`，由 CI 采集与拦截） |
+| 前端菜单项 | 73（64 个页面 key，9 项跨部门复用同一页面） |
+| 自动化测试 | 1163 条（含 27 条 demo 护栏用例；少数按环境跳过）；覆盖率门槛 80%（`fail_under`，由 CI 采集与拦截） |
 | 运行时依赖 | 8 个 Python 包 + 3 个可选 extra（`stores` / `pg` / `rag`）、6 个前端库 |
 
 ## 关键取舍
@@ -233,8 +233,11 @@ docs/        设计文档：需求、结构、接口、技术实现、运维
 
 ## 边界
 
-- **多租户**：不做。一个客户一套部署（独立库、独立域名），比在单库里加 `tenant_id` 便宜且安全；
-  要 SaaS 化是另一次架构改动。
+- **多租户**：分两层。96 张业务表**不做**——一个客户一套部署（独立库、独立域名），比在单库里
+  加 `tenant_id` 便宜且安全；整库 SaaS 化是另一次架构改动。知识库（RAG）层**已做**逻辑多租户：
+  7 张 `kb_*` 表按租户隔离、四道闸门（成员校验 → 查询谓词 → 全候选后置断言 → 违规 500 留痕），
+  `RAG_MULTI_TENANT` 默认关闭，打开后多租户身份只认 jwt。详见
+  [知识库方案](docs/知识库模块/00_多租户隔离RAG可行方案.md)。
 - **移动端**：不做原生 App。页面响应式，手机浏览器可用，但不为触屏重做交互。
 - **内部系统适配器**：WMS / OMS / ERP / TMS / SCM / BI 六个外部系统走 `core/integrations` 的契约层，
   当前是 `kind=virtual` 的仿真实现（延迟、失败率、调用计数可注入），接真系统只换实现，调用方不改。
