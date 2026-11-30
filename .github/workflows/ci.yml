@@ -78,6 +78,27 @@ jobs:
         working-directory: apps/web
         run: npm run test
 
+      # 中台有 40 条用例依赖真实 Redis（配额键 / Stream / 意图缓存 / 指标）。
+      # 没有 Redis 时它们会 skip，而「跳过」在 CI 里等于没测——这就是这 40 条
+      # 长期没进过自动化的原因：本机 Docker 起过就绿，CI runner 从来没起过。
+      # 启动参数逐字照抄 docker-compose.yml 的 wh-hub-redis：密码、AOF、noeviction
+      # 三者本身就是被断言的对象（tests/test_hub_redis.py），少一个就会红。
+      - name: 启动 Redis（中台用例依赖）
+        run: |
+          docker run -d --name wh-redis -p 127.0.0.1:6379:6379 redis:7-alpine \
+            redis-server --appendonly yes --appendfsync everysec \
+            --maxmemory-policy noeviction --save "" --requirepass hub_local_dev
+          for i in $(seq 1 30); do
+            if docker exec wh-redis redis-cli -a hub_local_dev --no-auth-warning ping 2>/dev/null | grep -q PONG; then
+              echo "Redis 就绪（${i}s）"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Redis 30 秒内未就绪，容器日志如下："
+          docker logs wh-redis
+          exit 1
+
       # 覆盖率门槛在 pyproject 的 [tool.coverage.report] 里（fail_under = 80）。
       # 本地 `pytest` 不带 --cov，跑得快；只在 CI 采集，避免开发时为了一行数字
       # 多等几分钟。
@@ -154,6 +175,24 @@ jobs:
         run: |
           mkdir -p apps/web/dist/assets
           printf '<html><body><div id="root"></div></body></html>' > apps/web/dist/index.html
+
+      # 与 backend 作业同一个理由：全量测试里有 40 条依赖真实 Redis，
+      # 缺了它们只会 skip，于是 PG 作业「全绿」但中台一段都没跑。参数同 compose。
+      - name: 启动 Redis（中台用例依赖）
+        run: |
+          docker run -d --name wh-redis -p 127.0.0.1:6379:6379 redis:7-alpine \
+            redis-server --appendonly yes --appendfsync everysec \
+            --maxmemory-policy noeviction --save "" --requirepass hub_local_dev
+          for i in $(seq 1 30); do
+            if docker exec wh-redis redis-cli -a hub_local_dev --no-auth-warning ping 2>/dev/null | grep -q PONG; then
+              echo "Redis 就绪（${i}s）"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Redis 30 秒内未就绪，容器日志如下："
+          docker logs wh-redis
+          exit 1
 
       - name: 全量测试（PostgreSQL）
         run: |

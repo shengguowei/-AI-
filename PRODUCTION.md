@@ -338,7 +338,9 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 - `deploy/k8s/overlays/prod/`：`pvc-data.yaml`、`pvc-backup.yaml`、`cronjob-backup.yaml`；`kustomization.yaml` 增加卷替换与 ConfigMap 档位补丁
 - `deploy/k8s/base/`：`secrets.env` 增加 `AUTH_SECRET` / `STORE_TOKEN_KEY` / `RATE_LIMIT_REDIS_URL`；`networkpolicy.yaml` 增加限流 Redis 与备份 Pod 放通；镜像 tag 对齐 1.0.0
 - `Dockerfile`：安装 `postgresql-client`（备份 CronJob 与应用共用镜像）
-- `.github/workflows/ci.yml`：新增 `supply-chain` 作业（观察模式）
+- `.github/workflows/ci.yml`：新增 `supply-chain` 作业（观察模式）；`backend` 与 `postgres`
+  两个作业各加一步 `docker run` 起 Redis（参数照抄 compose 的 `wh-hub-redis`）
+  ——中台有 40 条用例缺 Redis 就 skip，等于从没进过自动化
 
 **文档与测试**
 
@@ -389,8 +391,8 @@ curl -fsS https://<域名>/api/v1/health            # service=wh-agent、version
 
 | 项 | 结果 |
 |---|---|
-| 全量测试 | **1008 条收集，1005 条通过、3 条按环境跳过**（`EXIT=0`）；其中新增 33 条（限流后端 8 + 生产档位与自检 25） |
+| 全量测试 | **1041 条收集，1038 条通过、3 条按环境跳过**（`EXIT=0`，2026-11-30 复跑）；3 条跳过均为 `test_pg_backup`（需 PG 容器与 `postgresql-client`）。补齐前是 42 条跳过：40 条因无 Redis——已改为 CI 里起 Redis，见 §4 |
 | 静态检查 / 分层契约 | `ruff` 通过；`lint-imports` 3 条契约全部 KEPT |
 | K8s 渲染与断言 | `staging` PASS（12 份资源）；`prod` PASS（15 份资源）；`--strict` 仅剩 7 个占位符提醒（等真实密钥） |
-| 上线自检 | 本机（`APP_ENV=local`）跑出 4 PASS / 2 WARN / 0 FAIL，如实反映"这是本地环境"，不伪装通过 |
-| 未覆盖 | 未连真实 PG / Redis / 集群：限流 Redis 语义用假客户端验证，K8s 为渲染后静态断言。这两项必须由第 5 节的条件 2/3/4 在真实环境复核 |
+| 上线自检 | 本机（`APP_ENV=local`）跑出 6 PASS / 2 WARN / 0 FAIL，如实反映"这是本地环境"，不伪装通过 |
+| 未覆盖 | 未连真实 PG / 集群：K8s 为渲染后静态断言；限流 Redis 语义在 CI 用真实容器验证，生产多副本行为仍需第 5 节条件 2/3/4 复核 |
