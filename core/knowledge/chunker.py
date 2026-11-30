@@ -23,11 +23,13 @@ from dataclasses import dataclass
 PARSABLE_EXTS: frozenset[str] = frozenset({".txt", ".md", ".markdown", ".pdf", ".docx"})
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
-# 软换行：行尾不是句读（。！？；.!?;：:）就认为下一行是同一段落被排版截断
-_SOFT_BREAK_RE = re.compile(r"(?<![。！？；.!?；：:])\n(?!\n)")
 _PAGE_NO_RE = re.compile(r"^\s*[-—–]?\s*(?:第\s*\d+\s*页|[Pp]age\s*\d+|第?\s*\d+\s*/\s*\d+)\s*[-—–]?\s*$")
 _BLANK_LINE_RE = re.compile(r"\n{3,}")
 _FULLWIDTH_SPACE_RE = re.compile(r"[\u3000]+")
+# 结构行：标题、列表、引用。软换行合并绝不能碰它们——"行尾无句读"对
+# 这些行是常态而非排版截断，合并会把标题标题名并进正文（# 退货政策
+# 所有商品支持7天退货）、把相邻列表项粘成一个词串。
+_STRUCTURAL_RE = re.compile(r"^\s*(?:#{1,6}\s|>|[-*+]\s|\d+[.、)）]\s*)")
 
 
 class ParseError(Exception):
@@ -117,6 +119,12 @@ def normalize(text: str) -> str:
 
     顺序有讲究：页码行必须在合并软换行**之前**删——否则它与相邻行粘成
     一段，正则就再也认不出它了。
+
+    软换行合并只发生在**空行隔开的段落内部**：先把双换行当段落边界切开，
+    段落内"行尾无句读"才接下一行。直接对全文做正则会出两个事故——
+    无句读结尾的段落与下一段粘成一段（段落边界丢失）；标题/列表行被
+    吞进正文（heading_path 从此对不上原文位置）。标题、列表、引用行
+    永不参与合并（_STRUCTURAL_RE）。
     """
     lines: list[str] = []
     seen_transitions: dict[str, int] = {}
@@ -134,10 +142,26 @@ def normalize(text: str) -> str:
         prev = line
     headers = {line for line, count in seen_transitions.items() if count >= 3}
     lines = [line for line in lines if line not in headers]
-    joined = "\n".join(lines)
-    # 软换行合并：行尾没有句读就接下一行。段落间（空行）不受影响。
-    joined = _SOFT_BREAK_RE.sub("", joined)
-    return _BLANK_LINE_RE.sub("\n\n", joined).strip()
+    joined = _BLANK_LINE_RE.sub("\n\n", "\n".join(lines))
+
+    paragraphs = joined.split("\n\n")
+    rebuilt: list[str] = []
+    for para in paragraphs:
+        buf: list[str] = []
+        for line in para.split("\n"):
+            if not buf:
+                buf.append(line)
+                continue
+            if _STRUCTURAL_RE.match(line) or _STRUCTURAL_RE.match(buf[-1]):
+                buf.append(line)  # 结构行独立成行，不接上、不接纳
+            elif not line:
+                buf.append(line)  # 空行是硬边界（段内只可能来自原样保留）
+            elif buf[-1] and buf[-1][-1] not in "。！？；.!?；：:":
+                buf[-1] += line  # 软换行：上一行行尾无句读，接上
+            else:
+                buf.append(line)  # 行尾有句读：并列行，保留换行
+        rebuilt.append("\n".join(buf))
+    return "\n\n".join(rebuilt).strip()
 
 
 def chunk(text: str, *, max_chars: int = 800, overlap: int = 120) -> list[Segment]:

@@ -395,7 +395,7 @@ P0 ──► P1 ──► P2
 
 | # | 原文 | 实现 | 理由 |
 |---|---|---|---|
-| 1 | 缺 numpy → 503 RAG_UNAVAILABLE | 有 numpy 走分批矩阵乘（上限 5 万块）；没有则纯 Python 逐块点积（结果逐位一致），上限收紧到 3000 块，超限 503 | CI 与演示环境不必装 numpy 就能验证全链路；"结果一致、只是慢"不等于"降级" |
+| 1 | 缺 numpy → 503 RAG_UNAVAILABLE | 有 numpy 走分批矩阵乘（上限 5 万块）；没有则纯 Python 逐块点积（分数 round 到 6 位后一致），上限收紧到 3000 块，超限 503 | CI 与演示环境不必装 numpy 就能验证全链路；"结果一致、只是慢"不等于"降级" |
 | 2 | 入库异步（202 + job 队列） | P0 请求内联执行，201 ready / 202 failed；状态机每步落库 | 没有独立 worker 是部署问题，不该挡功能验收；换 worker 只换"谁调 run_ingest" |
 | 3 | embedding 走中台 /v1/embeddings | `HubEmbedder` 直接打 OpenAI 兼容 `/embeddings`；未配 LLM 时回落 `hashing-v1` 词哈希（dev/CI/演示专用，非语义检索） | 中台端点是 P1 依赖（§11 里程碑不变）；CI 无外网也无 embedding 服务，确定性词哈希让全链路可测可复现 |
 | 4 | 端点 7 个 | 8 个（补 `POST /knowledge/tenants` 建租户） | 多租户模式总得有地方建租户，手工插库不可审计 |
@@ -418,3 +418,18 @@ P0 ──► P1 ──► P2
   user_id 映射，不能拿 actor 字符串直接当 user_id）、跨租户"全局问答"（若评审要）、
   文档 `store_scope` 过滤（§12 限制 3 的泄漏面）。
 - P2：pgvector + HNSW、混合检索 + RRF、rerank、embedding 缓存、重建断点续跑、独立 worker 队列。
+
+### P0 质量检测与修复（2026-11-30 第二轮）
+
+对 P0 全量代码（tests 75 条全绿 + `lint_tenant` 通过）做逐文件审查，检出 6 处不足并当场修复：
+
+| # | 级别 | 问题 | 修复 |
+|---|---|---|---|
+| 1 | P0 bug | `normalize` 软换行正则把标题行吞进正文（`# 退货政策` 与正文粘连，heading_path 全错），且无句读结尾的段落边界 `\n\n` 被粘掉、相邻列表项粘成词串 | 重写为"按空行分段、段内合并、结构行（标题/列表/引用，`_STRUCTURAL_RE`）永不参与合并"；3 条新回归测试 |
+| 2 | P0 bug | G3 击穿时的 `blocked` 审计行与 500 同 session，middleware 对 5xx 一律 rollback（`finalize_request`）→ 审计**永远落不了库**，告警数据源恒空；旧测试手工 `db.commit()` 恰好掩盖了这一点 | service 落审计后立即 `session.commit()` 再抛；测试改为"不手工 commit 也查得到"的真回归口径 |
+| 3 | P0 bug | 建租户查重用原始输入、service 再归一化补前缀：`TN-0001` 已存在时传 `tn-0001` / `0001` 查重漏检 → 落库撞唯一键 500 | 归一化提为 `service.normalize_tenant_code`，查重与落库共用；2 条新回归测试（变体 409 + 自动补前缀） |
+| 4 | 加固 | G3 后置断言只核对最终返回的 top-k，候选池其余行不查——外来行只要排到 k 名之外就能静默通过排序 | 断言提前到排序前，覆盖**全部候选行** |
+| 5 | 清理 | `RAG_CANDIDATE_K` 是死配置（全仓无一处使用） | 删除，P2 混合检索落地时再按需引入 |
+| 6 | 文档 | `index.py` 与本文档宣称 numpy/纯 Python 两路径"结果逐位一致"——float32/float64 累加不可能逐位一致 | 改为"分数 round 到 6 位后一致"（实现与 `技术实现.md` 偏离表同步修正） |
+
+另确认两项**不是**缺陷：上传大小由全局 `max_body_bytes`（413）兜底，无需知识库层重复设限；`store_key` 只记录不过滤是 §12 已声明并回写正文的 P0 决策，维持不动。入库幂等在并发上传同一内容时的唯一键竞态（PG 下 IntegrityError→500）记为 P2 已知限制，随独立 worker 一起处理。

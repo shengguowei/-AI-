@@ -5,7 +5,9 @@ P0 的检索路径与生产形态的差距要摆在明面上：
   PG 上的 pgvector + HNSW 属于 P2；换库时只动本文件与 embedding 列类型，
   `search()` 的签名与返回不变——这也是方案 §5 把 VectorIndex 定义成协议的原因。
 - numpy 有就用分批矩阵乘（5 万块 × 1024 维 ≈ 分批后每次只常驻 4096 行）；
-  没有就用纯 Python 逐块点积，慢一个数量级但结果**逐位一致**——所以规模
+  没有就用纯 Python 逐块点积，慢一个数量级。float32 与 float64 的累加
+  顺序不同，两条路径的分数**不可能逐位一致**，但 round 到 6 位小数后
+  一致（检索分数只保留 6 位），top-k 集合因此稳定。所以规模
   上限收紧到 `RAG_MAX_CHUNKS_NO_NUMPY`（默认 3000），超过直接 503，
   **不静默变慢，更不静默降级到关键词**。
 """
@@ -78,6 +80,17 @@ def search(
         raise rag_scale_exceeded(limit, chunks=int(total))
 
     rows = session.execute(stmt).all()
+    # G3（后置断言）：逐条核对租户——对**全部候选行**，不是只对最终返回的
+    # top-k。只查返回的 k 条等于"被污染的候选池只要把外来行排到 k 名之外
+    # 就能静默通过"；断言被击穿说明 G2 已经失效，宁可 500 也不能让别人的
+    # 片段在任何位置参与排序。
+    for row in rows:
+        if row[0].tenant_id != scope.tenant_id:
+            raise tenant_violation(
+                expected=scope.tenant_id,
+                actual=row[0].tenant_id,
+                chunk_id=row[0].id,
+            )
     hits: list[Hit] = []
     if _np is not None and rows:
         query_arr = _np.asarray(query_vector, dtype=_np.float32)
@@ -101,14 +114,6 @@ def search(
     top: list[Hit] = []
     for row, score in hits[: max(k, 0)]:
         chunk_row, title = row
-        # G3（后置断言）：逐条核对租户。这一行成立的前提是谓词没漏，
-        # 断言被击穿说明 G2 已经失效，宁可 500 也不能把别人的片段返出去。
-        if chunk_row.tenant_id != scope.tenant_id:
-            raise tenant_violation(
-                expected=scope.tenant_id,
-                actual=chunk_row.tenant_id,
-                chunk_id=chunk_row.id,
-            )
         top.append(
             Hit(
                 chunk_id=chunk_row.id,

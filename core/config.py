@@ -285,9 +285,6 @@ class Settings:
     # 切块参数：单块上限 800 字 / 重叠 120 字（方案 §6.1）。
     rag_chunk_chars: int = 800
     rag_chunk_overlap: int = 120
-    # 检索参数：先取 50 条候选（P2 混合检索的两路都按这个量取），最终返回
-    # top_k 条。分开是因为"候选量"影响质量、"返回量"影响上下文预算。
-    rag_candidate_k: int = 50
     rag_top_k: int = 8
     # 相似度下限：低于它的命中直接丢弃（而不是返回"最不相关的 top-k"）。
     # 没有这条，"量子力学是什么"也能从退货制度里召回 0.01 分的片段当上下文，
@@ -404,7 +401,6 @@ class Settings:
             rag_embed_dims=int(os.getenv("RAG_EMBED_DIMS", "1024")),
             rag_chunk_chars=int(os.getenv("RAG_CHUNK_CHARS", "800")),
             rag_chunk_overlap=int(os.getenv("RAG_CHUNK_OVERLAP", "120")),
-            rag_candidate_k=int(os.getenv("RAG_CANDIDATE_K", "50")),
             rag_top_k=int(os.getenv("RAG_TOP_K", "8")),
             rag_min_score=float(os.getenv("RAG_MIN_SCORE", "0.05")),
             rag_context_budget=int(os.getenv("RAG_CONTEXT_BUDGET", "3000")),

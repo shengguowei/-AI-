@@ -345,6 +345,7 @@ def create_tenant(ctx: Ctx, body: TenantCreate) -> dict:
         code = body.code.strip()
         if not code.replace("-", "").isalnum():
             raise invalid_argument("租户编码只允许字母、数字与连字符")
+        code = service.normalize_tenant_code(code)
         if TenantScope.tenant_by_code(ctx.session, code) is not None:
             from core.errors import duplicate
 

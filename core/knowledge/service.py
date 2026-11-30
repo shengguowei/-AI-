@@ -56,10 +56,20 @@ def ensure_default_tenant(session: Session, clock: Any, actor: str = "system") -
     return row
 
 
+def normalize_tenant_code(code: str) -> str:
+    """租户编码归一化：缺 TN- 前缀补上，统一大写。
+
+    查重与落库必须用**同一个函数**——router 若拿原始输入查重、service
+    再归一化，"TN-ABC 已存在时传 abc"就查不到重复，最后撞唯一键变 500。
+    """
+    stripped = code.strip().upper()
+    return stripped if stripped.startswith("TN-") else f"TN-{stripped}"
+
+
 def create_tenant(session: Session, clock: Any, *, code: str, name: str,
                   actor: str, isolation: str = "logical") -> KbTenant:
-    code = code.strip().upper() if code.upper().startswith("TN-") else f"TN-{code.strip().upper()}"
-    row = KbTenant(id=ulid(), code=code, name=name, isolation=isolation, status="active",
+    row = KbTenant(id=ulid(), code=normalize_tenant_code(code), name=name,
+                   isolation=isolation, status="active",
                    created_by=actor, created_at=clock.now())
     session.add(row)
     session.flush()

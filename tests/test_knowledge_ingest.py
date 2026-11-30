@@ -310,6 +310,24 @@ class TestChunker:
         table = "\n".join(["SKU-001 | 无"] * 10)
         assert chunker.normalize(table).count("无") == 10
 
+    def test_normalize_keeps_heading_lines(self):
+        """标题行行尾没有句读是常态，软换行合并绝不能把标题吞进正文——
+        否则 heading_path 从此对不上原文位置，引用点不回去。"""
+        text = "# 退货政策\n所有商品支持7天退货\n\n# 质量标准\n外观无划痕"
+        segments = chunker.chunk(chunker.normalize(text))
+        assert [seg.heading_path for seg in segments] == ["退货政策", "质量标准"]
+        assert segments[0].text == "所有商品支持7天退货"
+
+    def test_normalize_keeps_paragraph_breaks(self):
+        """无句读结尾的段落之间双换行是段落边界，不是软换行——粘掉它
+        两段就会挤进同一个 chunk，heading_path 与引用位置全错。"""
+        assert "\n\n" in chunker.normalize("第一段无句读结尾\n\n第二段无句读结尾")
+
+    def test_normalize_keeps_list_lines(self):
+        """相邻列表项行尾同样没有句读，合并会把它们粘成一个词串。"""
+        norm = chunker.normalize("退货流程：\n- 提交申请\n- 等待审核")
+        assert "- 提交申请\n- 等待审核" in norm
+
     def test_chunk_overlap_bounded(self):
         text = "。" * 1 + "退货时限三十天。" * 100
         segments = chunker.chunk(chunker.normalize(text), max_chars=100, overlap=20)

@@ -100,6 +100,11 @@ def query(
                 "created_at": clock.now(),
             },
         )
+        # 立刻提交：middleware 对 5xx 一律 rollback（deps.finalize_request），
+        # 不 commit 的话这条审计行会跟 500 一起被回滚——告警的数据源永远是
+        # 空的，G3 击穿成了"只报错不留痕"。查询路径在这一点上没有其他
+        # 未提交写入，提前提交不会把半截业务数据放出去。
+        session.commit()
         raise
 
     merged = index.merge_adjacent(hits)
