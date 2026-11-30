@@ -6,7 +6,7 @@ PY ?= .venv/Scripts/python.exe
 API ?= .venv/Scripts/python.exe -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
 DAYS ?= 14
 
-.PHONY: help install start stop status dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci eval-gate eval-schedule clean k8s-check k8s-check-strict k8s-render preflight preflight-strict audit slo-baseline staging-up staging-preflight staging-smoke staging-status staging-down
+.PHONY: help install start stop status dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci eval-gate eval-schedule clean k8s-check k8s-check-strict k8s-render preflight preflight-strict audit slo-baseline staging-up staging-preflight staging-smoke staging-status staging-hub-up staging-hub-logs staging-down
 
 help:
 	@echo "start       一键启动（自检环境 + 端口避让 + 打开浏览器），等同双击 启动.bat"
@@ -15,9 +15,10 @@ help:
 	@echo "k8s-check   渲染 K8s 清单并做上线前静态自检（探针/资源/权限/容量）"
 	@echo "preflight   上线前自检：运行档位 / 母钥 / 备份新鲜度 / 磁盘 / K8s 清单"
 	@echo "preflight-strict  同上，按生产口径（--expect-prod --strict），WARN 也算失败"
-	@echo "staging-up  本机预发环境：PG + Redis + 生产档位配置 + 迁移 + 备份"
+	@echo "staging-up  本机预发环境：PG + Redis + 生产档位 + 独立中台（18088）"
 	@echo "staging-preflight  对预发环境跑 --expect-prod --strict"
-	@echo "staging-smoke  起 API 跑四条冒烟（健康/就绪/登录/母钥/附件）"
+	@echo "staging-smoke  起 API 跑六项冒烟（含一次真实模型调用）"
+	@echo "staging-hub-logs  中台日志（模型调不通时先看这个）"
 	@echo "install     按 uv.lock 安装依赖（自动建 .venv；需先装 uv）"
 	@echo "migrate     初始化/升级数据库结构"
 	@echo "seed        导入演示数据集 sku_a_v1（含 SKU-A/SKU-B）"
@@ -158,8 +159,9 @@ preflight:
 preflight-strict:
 	$(PY) scripts/preflight.py --expect-prod --strict
 
-# 本机预发环境：PG + Redis + 生产档位。证明"这套配置在生产档位下能起来、能自检"，
-# 不证明"外部平台通了"——mock 与未接模型这两条只能靠真实凭证解决。
+# 本机预发环境：PG + Redis + 生产档位 + 独立 AI 中台（18088）。
+# 证明"这套配置在生产档位下能起来、能自检、模型出口真通"；
+# 不证明"外部平台通了"——mock 那一条只能靠真实平台凭证解决。
 staging-up:
 	$(PY) scripts/staging.py up
 
@@ -171,6 +173,12 @@ staging-smoke:
 
 staging-status:
 	$(PY) scripts/staging.py status
+
+staging-hub-up:
+	$(PY) scripts/staging.py hub up
+
+staging-hub-logs:
+	$(PY) scripts/staging.py hub logs
 
 staging-down:
 	$(PY) scripts/staging.py down
