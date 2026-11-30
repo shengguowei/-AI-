@@ -1,14 +1,14 @@
 # 跨境电商经营中台 · WH-CORE
 
 一套可以上线生产、也能自己跑起来的跨境电商经营系统：**真实店铺授权（Amazon / TikTok）+ 6 个只读 Agent +
-8 部门 12 角色权限 + 103 张表的业务底座**。金额全程十进制（后端 `Decimal` 四位小数、前端 BigInt 最小单位整数域），
+8 部门 12 角色权限 + 107 张表的业务底座**。金额全程十进制（后端 `Decimal` 四位小数、前端 BigInt 最小单位整数域），
 不出现浮点累加误差；每个结论都能点回来源行、快照版本与执行链路。
 
 [![在线演示](https://img.shields.io/badge/demo-在线试用-2f6feb)](https://shengguowei.github.io/AI-cross-border-marketplace/)
 [![pages](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/pages.yml/badge.svg)](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/pages.yml)
 [![ci](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/ci.yml/badge.svg)](https://github.com/shengguowei/AI-cross-border-marketplace/actions/workflows/ci.yml)
 ![coverage](https://img.shields.io/badge/coverage%20gate-80%25-brightgreen)
-![tests](https://img.shields.io/badge/tests-1163-brightgreen)
+![tests](https://img.shields.io/badge/tests-1231-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![node](https://img.shields.io/badge/node-20-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -158,6 +158,14 @@ cd apps/web && npm ci && npm run build && cd ../..
 - **知识库（RAG）**：多租户隔离，四道闸门（G1 租户成员 → G2 查询谓词 → G3 全候选后置断言 → 违规 `500` 留痕）；按标题切块、向量检索。未配 LLM 时回落 `hashing-v1` 词哈希（词法检索，非语义，仅供 dev / CI / 演示）。多租户模式要求 jwt 身份——dev/token 静态身份无 `user_id`，统一返回 `400 WH-400-JWT_REQUIRED`。前端入口 P44「知识库」页：文档库（上传 / 入库任务追踪 / 切块预览）、问答工作台（回答必附引用，可点回原文）、租户管理（仅多租户模式渲染）；租户 Tab 与检索模式横幅由 `GET /meta/knowledge` 驱动显隐。方案见[知识库模块](docs/知识库模块/00_多租户隔离RAG可行方案.md)。
 - **数据导出与删除权**：导出为 zip（manifest + sha256）；删除走四步双人分离，审计链原文保留、接口层脱敏，注销用户名写入 `ErasedIdentity` 防止冒用重注册。保留期表 `deploy/privacy/retention.yaml` 当前 `approved: true` 且 `rules: []`（按明确要求开启，法务规则到位前不视为合规审批完成）。
 
+## 竞品对标（P0：人工 CSV）
+
+- **不做爬虫**：竞品快照只从人工录入的 CSV 进来（一天一只竞品一行：价格 / 评论数 / 评分 / 图片数 / 视频 / A+ / 标题长度）。爬虫既违反平台条款，也让每条证据失去"谁在什么时候记的"——而这份模块的全部价值在于证据可回溯。
+- **五个指标全是确定性计算**：价格带、变价率、评论增速、价差、Listing 质量分，纯函数 + `Decimal`，同一份快照重算必得同一结果；`BSR` 只在趋势里展示，不参与任何计算（幂律反推销量的误差 ±30–50%，拿它算份额就是不可辩护的数字游戏）。
+- **快照 append-only**：同日重复录入被 `409 COMP-SNAPSHOT-EXISTS` 挡回；改历史只能先作废再重录，唯一索引只约束未作废行（`superseded_at IS NULL`），作废记录本身留着——删行会让已发出的报告证据链断掉。
+- **四条门禁在落库之前跑**：G3「数字有据」是硬失败（结论里的数字找不到对应指标就直接 `422`，整份报告不进库）；G1「证据完备」、G2「指标可依」、G4「措辞可证」只降级成"假设"——缺证据的结论仍有参考价值，但必须标注清楚。门禁是断言，不是 prompt 里的请求。
+- 前端是商品页 P24 的行内只读面板（取全部历史版本，可翻版本、点回证据快照）；无 `competitor:read` 时整列不渲染。任务卡见[竞品分析模块](docs/竞品分析模块/02_任务卡.md)。
+
 ## 六个 Agent
 
 | Agent | 域 | 干什么 | 边界 |
@@ -189,11 +197,11 @@ cd apps/web && npm ci && npm run build && cd ../..
 
 | 指标 | 数值 |
 |---|---|
-| 数据表 | 103 |
-| HTTP 接口 | 329 个操作 / 296 条路径 |
-| 权限点 | 64（8 部门 / 12 角色） |
+| 数据表 | 107 |
+| HTTP 接口 | 338 个操作 / 303 条路径 |
+| 权限点 | 66（8 部门 / 12 角色） |
 | 前端菜单项 | 73（64 个页面 key，9 项跨部门复用同一页面） |
-| 自动化测试 | 1163 条（含 27 条 demo 护栏用例；少数按环境跳过）；覆盖率门槛 80%（`fail_under`，由 CI 采集与拦截） |
+| 自动化测试 | 1231 条（含 27 条 demo 护栏用例；少数按环境跳过）；覆盖率门槛 80%（`fail_under`，由 CI 采集与拦截） |
 | 运行时依赖 | 8 个 Python 包 + 3 个可选 extra（`stores` / `pg` / `rag`）、6 个前端库 |
 
 ## 关键取舍
@@ -210,8 +218,9 @@ cd apps/web && npm ci && npm run build && cd ../..
 
 ```
 core/        底座：鉴权 / 库存写入 / 可观测 / 人工增改 / 审核决策 / 附件 / 导入 / 迁移
-  stores/    店铺域：平台适配器、OAuth、凭据加密、SigV4/HMAC 签名、令牌续期、定时同步
-  knowledge/ 知识库（RAG）：多租户隔离、按标题切块、向量检索、四道隔离闸门
+  stores/      店铺域：平台适配器、OAuth、凭据加密、SigV4/HMAC 签名、令牌续期、定时同步
+  knowledge/   知识库（RAG）：多租户隔离、按标题切块、向量检索、四道隔离闸门
+  competitors/ 竞品对标：快照 append-only、五指标确定性计算、报告四道门禁
 modules/     六个业务 Agent（只读为主，写操作一律走人工确认）
 apps/api/    FastAPI，统一 {data, meta, error} 封套
 apps/web/    React 18 + TS + AntD 5 + ECharts
@@ -219,7 +228,7 @@ apps/hub/    AI 中台：模型路由、配额、灰度
 mock/        仿真世界：数据集、事件重放、故障注入、14 个场景
 deploy/      Docker compose、Kustomize（base / staging / prod）、Prometheus 规则
 scripts/     初始化 / 灌数 / 验收 / 备份 / 演练 / 压测
-tests/       1141 条测试
+tests/       1231 条测试
 docs/        设计文档：需求、结构、接口、技术实现、运维
 ```
 
