@@ -236,6 +236,35 @@ def main() -> int:
                 except Exception as exc:
                     print(f"  [warn] 中台页未切到演示源: {exc}", flush=True)
 
+            # 商品页的竞品面板是**行内展开**，不点「对标」列，/competitors/* 一个请求
+            # 都不会发出，演示站里点开面板只会提示"接口未录入"。优先点已绑定的行
+            # （按钮文案是「对标 2」这种带计数的），它才会去拉指标、报告与证据。
+            #
+            # 先切 Tab：p24 被三个菜单复用（Listing / FBA 费差异 / 自动同步库存），
+            # 路由进来落在哪个 Tab 取决于菜单项，默认常常是「自动同步库存」——
+            # 那里根本没有 Listing 表，找「对标」永远找不到。
+            if key == "p24":
+                try:
+                    tab = page.get_by_role("tab", name=re.compile(r"^Listing"))
+                    if tab.count():
+                        tab.first.click(timeout=3000)
+                        page.wait_for_timeout(1500)
+                    buttons = page.get_by_role("button", name=re.compile(r"^对标"))
+                    picked = None
+                    for idx in range(min(buttons.count(), 20)):
+                        if " " in (buttons.nth(idx).inner_text() or "").strip():
+                            picked = buttons.nth(idx)
+                            break
+                    if picked is None and buttons.count():
+                        picked = buttons.first
+                    if picked is not None:
+                        picked.click(timeout=3000)
+                        page.wait_for_timeout(2500)
+                    else:
+                        print("  [warn] 商品页没找到「对标」按钮", flush=True)
+                except Exception as exc:
+                    print(f"  [warn] 竞品面板未展开: {exc}", flush=True)
+
         browser.close()
 
     # ---- 补录登录页自己的接口 ----
