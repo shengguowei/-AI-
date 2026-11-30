@@ -26,6 +26,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -2918,6 +2919,204 @@ class PlatformCredential(Base):
     updated_by: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# ---------------------------------------------------------------------------
+# 知识库域（kb_ 前缀，7 张表）
+#
+# 设计依据：知识库模块/00_多租户隔离RAG可行方案.md §4。
+#
+# 租户列的取值口径：所有 kb_* 表的 `tenant_id` 存的是 `kb_tenant.code`
+# （"default" / "TN-0001" 这种可读编码），不是 kb_tenant.id（ULID）。
+# 理由有二：① 检索谓词、PG RLS 的 `current_setting('app.tenant_id')`、
+# kb_query_log 里的审计值，人眼读的时候是编码才有意义；② 方案 §7 的四道
+# 闸门都拿这个值做逐条比对，ULID 与编码混用等于给自己埋一个"比对永远
+# 不等"的 500。单租户模式（RAG_MULTI_TENANT=0）下所有行都是 "default"。
+#
+# **全部不加外键**——方案 §4 的原话是"跨租户语义会把外键约束变成权限
+# 问题"：跨租户访问要返回 404（防存在性探测），而 FK 违反是 500，两条
+# 路径对不上；约束由应用层（TenantScope 强制谓词）与测试（交叉矩阵）承担。
+#
+# embedding 存 LargeBinary（SQLite BLOB / PG BYTEA，float32 little-endian），
+# P0 在应用层做精确余弦检索，PG 的 pgvector + HNSW 属于 P2（换库时只动
+# 这一列与 index.py，接口不变）。维度绑定模型：换维度必须全量重建。
+# ---------------------------------------------------------------------------
+
+KB_TENANT_DEFAULT = "default"
+
+
+class KbTenant(Base):
+    """知识库租户：知识库的所有者，一个独立签约的外部组织。
+
+    与业务权限（ShopScope）完全正交：租户回答"这是谁的知识、谁能查"，
+    ShopScope 回答"能看哪些仓库/店铺"。一个用户属于且仅属于一个租户，
+    归属关系在 kb_tenant_user，平台管理员跨租户由路由层显式判定。
+    """
+
+    __tablename__ = "kb_tenant"
+    __table_args__ = (
+        CheckConstraint(
+            "isolation IN ('logical','dedicated') AND status IN ('active','disabled')",
+            name="ck_kb_tenant_enum",
+        ),
+    )
+
+    id: Mapped[str] = _id()
+    code: Mapped[str] = mapped_column(String(32), unique=True)
+    name: Mapped[str] = mapped_column(String(128))
+    isolation: Mapped[str] = mapped_column(String(16), default="logical", server_default="logical")
+    status: Mapped[str] = mapped_column(String(16), default="active", server_default="active")
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class KbTenantUser(Base):
+    """人与租户的归属。一个用户只属于一个租户：加唯一键而不是复合主键，
+    是为了将来允许"换租户"——删旧行建新行，历史 kb_query_log 还能对上人。"""
+
+    __tablename__ = "kb_tenant_user"
+    __table_args__ = (UniqueConstraint("tenant_id", "user_id", name="uk_kb_tenant_user"),)
+
+    id: Mapped[str] = _id()
+    tenant_id: Mapped[str] = mapped_column(String(32), index=True)
+    user_id: Mapped[str] = mapped_column(String(64))
+    # owner 管成员与配置 / editor 管文档 / viewer 只读
+    role: Mapped[str] = mapped_column(String(16), default="viewer", server_default="viewer")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class KbDocument(Base):
+    """知识库文档。原文落附件存储（storage_path），库里只存元数据与哈希。
+
+    幂等去重靠 (tenant_id, content_hash) 唯一键：同租户传同一份内容直接
+    返回已有文档，不重复计费。软删（deleted_at）之后**行还在**——重传
+    同一份内容时服务层会原位恢复并重跑管线，而不是撞唯一键报 409。
+    """
+
+    __tablename__ = "kb_document"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "content_hash", name="uk_kb_document_hash"),
+        Index("ix_kb_doc_tenant_status", "tenant_id", "status"),
+        Index("ix_kb_doc_tenant_created", "tenant_id", "created_at"),
+        CheckConstraint(
+            "status IN ('pending','parsing','chunking','embedding','ready','failed','superseded')",
+            name="ck_kb_doc_status",
+        ),
+    )
+
+    id: Mapped[str] = _id()
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    title: Mapped[str] = mapped_column(String(256))
+    # upload 文件上传 / text 直接粘贴 / url 外部地址（P0 只登记不抓取）
+    source: Mapped[str] = mapped_column(String(16), default="upload", server_default="upload")
+    # 文档的店铺归属标注（可选）。P0 只记录不参与过滤——知识库不校验
+    # "引用的店铺是否还在查询人 ShopScope 内"是已知泄漏面（方案 §12 限制 3）。
+    store_key: Mapped[str | None] = mapped_column(String(64))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # 失败原因（parse_unsupported / embed_failed / ...）。ready 之前不参与检索：
+    # 宁可查不到，也不能返回半篇文档的片段。
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    storage_path: Mapped[str | None] = mapped_column(String(256))
+    byte_size: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    ext: Mapped[str | None] = mapped_column(String(16))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class KbChunk(Base):
+    """切块与向量。一条 chunk 必有一个向量，拆表只会让每次检索多一次 join。
+
+    (document_id, seq) 唯一保证重建时整文档删干净再写，不会出现新旧版本
+    混排；(tenant_id, document_id) 索引是检索谓词的落点。
+    """
+
+    __tablename__ = "kb_chunk"
+    __table_args__ = (
+        UniqueConstraint("document_id", "seq", name="uk_kb_chunk_seq"),
+        Index("ix_kb_chunk_tenant_doc", "tenant_id", "document_id"),
+    )
+
+    id: Mapped[str] = _id()
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    document_id: Mapped[str] = mapped_column(String(32))
+    seq: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    # 标题路径（"第一章 / 退货时限 / 超期处理"）。引用可点回原文位置靠它，
+    # 也是"按标题切块"相对"按长度切块"的全部收益所在。
+    heading_path: Mapped[str | None] = mapped_column(String(512))
+    token_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # float32 little-endian 的向量字节。PG 上是 BYTEA；换 pgvector 时此列
+    # 改类型 + 全量重建（维度变更是硬限制，写进方案 §12 限制 6）。
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary)
+    embedding_model: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class KbIngestJob(Base):
+    """入库任务。P0 在请求内联执行（无独立 worker 队列），这张表的任务
+    记录的是"已经跑完的一段历史"，价值在失败可重试与状态可展示；
+    "同文档只允许一个 running"由服务层在创建时检查，不做数据库约束。"""
+
+    __tablename__ = "kb_ingest_job"
+    __table_args__ = (
+        Index("ix_kb_job_tenant_stage", "tenant_id", "stage"),
+        CheckConstraint(
+            "stage IN ('pending','parsing','chunking','embedding','ready','failed','superseded')",
+            name="ck_kb_job_stage",
+        ),
+    )
+
+    id: Mapped[str] = _id()
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    document_id: Mapped[str] = mapped_column(String(32))
+    stage: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class KbQueryLog(Base):
+    """检索审计。blocked 计数在生产上应恒为 0——出现非零说明 G3 拦过
+    跨租户数据，这是要告警的事，不是要忽略的统计噪声。"""
+
+    __tablename__ = "kb_query_log"
+    __table_args__ = (Index("ix_kb_query_tenant_created", "tenant_id", "created_at"),)
+
+    id: Mapped[str] = _id()
+    tenant_id: Mapped[str] = mapped_column(String(32))
+    actor: Mapped[str] = mapped_column(String(64))
+    question: Mapped[str] = mapped_column(Text)
+    hits: Mapped[Any | None] = mapped_column(JSONType)
+    top_score: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    answer_model: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class KbAcl(Base):
+    """文档级授权（预留）。本期只建表不启用——P3 要做文档级 ACL 时不必迁移
+    表结构；本期授权粒度是"租户 + 权限点"，够用且可解释。"""
+
+    __tablename__ = "kb_acl"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "document_id", "subject_type", "subject_id", name="uk_kb_acl"),
+    )
+
+    id: Mapped[str] = _id()
+    tenant_id: Mapped[str] = mapped_column(String(32), index=True)
+    document_id: Mapped[str] = mapped_column(String(32))
+    subject_type: Mapped[str] = mapped_column(String(16))  # user / role / dept
+    subject_id: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class PrivacyRequest(Base):

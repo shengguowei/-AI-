@@ -109,6 +109,36 @@ def agent_disabled(agent: str) -> ApiError:
     return ApiError(503, "WH-503-AGENT_DISABLED", f"{agent} 未启用（Phase 2/3）", {"agent": agent})
 
 
+def rag_unavailable(detail: str = "", **details: Any) -> ApiError:
+    """知识库依赖缺失（numpy / embedding 出口 / pgvector 扩展）。
+
+    关键约定：**不退化到关键词检索**。"能跑但答得差"比"报错"更难排查——
+    用户拿到一段似是而非的回答，不会怀疑召回坏了；拿到 503 会去装依赖。
+    """
+    return ApiError(503, "WH-503-RAG_UNAVAILABLE", f"知识库不可用：{detail}", details, True)
+
+
+def rag_scale_exceeded(limit: int, **details: Any) -> ApiError:
+    """SQLite 精确检索超过规模上限。不静默变慢，也不静默降级。"""
+    return ApiError(
+        503,
+        "WH-503-RAG_SCALE_EXCEEDED",
+        f"知识库规模超出当前检索路径上限（{limit} 块），请切换 PostgreSQL 或缩小范围",
+        {"limit": limit, **details},
+        True,
+    )
+
+
+def tenant_violation(**details: Any) -> ApiError:
+    """G3 断言命中：检索结果里混入了其他租户的数据。
+
+    这是 500 而不是 404/403：它不是用户的错误，是隔离防线被击穿，
+    每一次都必须留审计（kb_query_log.blocked / action_log），宁可答不出来，
+    也不能把别人的片段返给用户。
+    """
+    return ApiError(500, "WH-500-TENANT_VIOLATION", "检索结果租户校验失败，已丢弃全部结果", details)
+
+
 class ToolError(Exception):
     """工具内部错误（不直接暴露给前端）。"""
 

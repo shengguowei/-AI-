@@ -364,6 +364,37 @@ PERMISSIONS: list[dict[str, Any]] = [
         "description": "按保留策略销毁已软删附件的字节，并回收孤儿文件",
         "sort": 850,
     },
+    # —— 知识库（RAG）——
+    # read 与 query 分开（方案 §8.1）："能看文档列表"和"能问问题"在客户合同里
+    # 常是两档功能；合一个权限点的后果是买"只读"的客户自动获得问答，反之亦然。
+    {
+        "code": "knowledge:read",
+        "name": "查看知识库",
+        "group": "知识库",
+        "description": "查看文档列表、详情与切块预览",
+        "sort": 900,
+    },
+    {
+        "code": "knowledge:write",
+        "name": "维护知识库",
+        "group": "知识库",
+        "description": "上传、删除与重建索引",
+        "sort": 910,
+    },
+    {
+        "code": "knowledge:query",
+        "name": "知识库问答",
+        "group": "知识库",
+        "description": "调用检索与生成",
+        "sort": 920,
+    },
+    {
+        "code": "knowledge:admin",
+        "name": "租户管理",
+        "group": "知识库",
+        "description": "创建租户、分配成员与查看租户列表（仅多租户模式）",
+        "sort": 930,
+    },
     # —— 个人信息权利 ——
     # 两个权限点刻意不合并：导出是"看"，擦除是"不可逆地改"。把它们给同一个
     # 角色不是问题（admin 本来就全有），但**同一个人不能既是处理人又是批准人**，
@@ -804,6 +835,23 @@ for _role in _ROLE_DEFS:
         for _perm in _STOCK_DOC_PERMISSIONS:
             if _perm not in _perms:
                 _perms.append(_perm)
+
+# 知识库（RAG）授权：知识库是跨部门共享资产（制度、商品资料、话术），
+# read + query 给管理层与全部部门角色；write 只给运营专员——商品资料与
+# 话术的日常维护方，避免"人人能删文档"；admin 角色走 ALL_PERMISSION_CODES
+# 全集；knowledge:admin 不进任何部门角色，多租户管理是平台管理员的事。
+_KB_READ_QUERY_ROLES = frozenset(
+    {"exec", "wh_manager", "pur_manager", "ops_specialist", "cs_agent", "fin_analyst", "fin_controller", "log_coordinator"}
+)
+_KB_WRITE_ROLES = frozenset({"ops_specialist"})
+for _role in _ROLE_DEFS:
+    _perms = _role["perms"]
+    if _role["code"] in _KB_READ_QUERY_ROLES:
+        for _perm in ("knowledge:read", "knowledge:query"):
+            if _perm not in _perms:
+                _perms.append(_perm)
+    if _role["code"] in _KB_WRITE_ROLES and "knowledge:write" not in _perms:
+        _perms.append("knowledge:write")
 
 STATIC_ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "viewer": _STATIC_READ_SCOPE,

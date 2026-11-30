@@ -26,9 +26,10 @@ from core.auth.service import identity_from_token
 from core.clock import DbClock
 from core.config import Settings, get_settings
 from core.db.session import get_session
-from core.errors import ApiError, forbidden
+from core.errors import ApiError, forbidden, invalid_argument, not_found
 from core.gate.rules import require_capability
 from core.ids import ulid
+from core.knowledge.repo import TenantScope
 from core.stores.filter import StoreFilter, resolve_store_filter
 
 
@@ -356,6 +357,43 @@ def get_store_filter(
 
 
 StoreQ = Annotated[StoreFilter, Depends(get_store_filter)]
+
+
+def get_tenant_scope(ctx: Ctx, x_tenant: Annotated[str | None, Header()] = None) -> TenantScope:
+    """知识库租户解析（隔离四道闸门之 G1）。
+
+    单租户模式（RAG_MULTI_TENANT=0，默认）：所有请求固定落 `default` 租户，
+    `X-Tenant` 头被**忽略**——存量部署的行为与没有这个功能时完全一致，
+    攻击者伪造该头也换不到任何数据，因为谓词根本不看它。
+
+    多租户模式：头里的租户必须存在、启用，且当前用户属于它。跨租户一律
+    404 而不是 403——租户边界是硬边界，泄漏"这个租户存在"本身就是信息
+    （方案 §1.1），与店铺"存在但不归你管返回 403"刻意不一致。
+
+    dev 模式的 admin 是平台管理员，显式允许跨租户：每个请求仍只钉住一个
+    租户（返回的 TenantScope 不可变），不存在"一次请求看全部租户"的路径。
+    """
+    settings = ctx.settings
+    if not settings.rag_multi_tenant:
+        from core.knowledge.service import ensure_default_tenant
+
+        ensure_default_tenant(ctx.session, ctx.clock, actor=ctx.actor)
+        return TenantScope("default")
+
+    code = (x_tenant or "").strip()
+    if not code:
+        raise invalid_argument("多租户模式需要在请求头携带 X-Tenant")
+    tenant = TenantScope.tenant_by_code(ctx.session, code)
+    if tenant is None or tenant.status != "active":
+        # 不存在 / 停用 / 不属于你：同一个 404，不给探测者任何区分度
+        raise not_found("租户", code)
+    if not (ctx.settings.auth_mode == "dev" and ctx.is_admin):
+        if not ctx.user_id or TenantScope.membership(ctx.session, code, ctx.user_id) is None:
+            raise not_found("租户", code)
+    return TenantScope(code)
+
+
+TenantQ = Annotated["TenantScope", Depends(get_tenant_scope)]
 
 
 def get_public_ctx(

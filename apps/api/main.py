@@ -49,6 +49,7 @@ from apps.api.routers import (
     integrations,
     inventory,
     inventory_ops,
+    knowledge,
     logistics,
     meta,
     mock,
@@ -416,7 +417,13 @@ def create_app() -> FastAPI:
             elapsed = int((time.perf_counter() - started_perf) * 1000)
             log.warning(
                 "限流命中",
-                extra={"trace_id": trace_id, "actor": actor, "path": path, "method": method, "retry_after": retry_after},
+                extra={
+                    "trace_id": trace_id,
+                    "actor": actor,
+                    "path": path,
+                    "method": method,
+                    "retry_after": retry_after,
+                },
             )
             return JSONResponse(
                 status_code=429,
@@ -565,6 +572,12 @@ def create_app() -> FastAPI:
         # 中台监测：只读中台流水库 + 转发模型增删。挂在治理模块之后，
         # 因为它解释的是"治理数据从哪来"，而不是另一块业务。
         ai_monitor.router,
+        # 知识库（RAG）：多租户隔离只覆盖 kb_* 七张新表，不动业务表；
+        # 租户管理端点在运行期按 RAG_MULTI_TENANT 开关判定（关着就 404），
+        # 而不是在 import 时决定是否注册——开关是运行时事实，
+        # 注册是 import 时事实，两者对齐靠端点内判定。
+        knowledge.router,
+        knowledge.tenants_router,
         # 附件：横跨所有业务域的横向能力（订单面单、发票、退货照片、工单截图），
         # 它不产生业务单据，所以放在最后。
         files.router,
