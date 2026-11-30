@@ -39,7 +39,15 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 上线前还有一条**预发演练**：`python scripts/staging.py up` 会在本机起 PG + Redis、
 按 `APP_ENV=prod` 生成配置并迁移，然后 `staging.py preflight` / `staging.py smoke`
 分别回答"配置过不过得去"与"起来之后能不能响应"。这条路径的价值在
-"SQLite 上绿、PG 上红"那类问题——它们只在真 PG 上才现形。详见 `deploy/staging/README.md`。
+"SQLite 上绿、PG 上红"那类问题——它们只在真 PG 上才现形。
+
+`up` 还会在 **18088** 起一个独立的 AI 中台实例（不是我日常用的 8088），用 `.env.hub`
+里的上游 key 回填 `LLM_*`，并**真发一次请求**确认链路通。中台的库、pepper、admin token
+都在 `data/staging/hub/` 下，与开发实例隔离——否则一次 `down --purge` 就会带走
+开发环境的配额流水与已签发密钥。`preflight` 只判断配置里有没有 `base_url` 与 `model`，
+喂一份会 401 的配置它照样 PASS，所以"接通"只能由这次真实调用来证明。
+
+详见 `deploy/staging/README.md`。
 
 ## 3. 发现与处置
 
@@ -400,4 +408,5 @@ curl -fsS https://<域名>/api/v1/health            # service=wh-agent、version
 | 静态检查 / 分层契约 | `ruff` 通过；`lint-imports` 3 条契约全部 KEPT |
 | K8s 渲染与断言 | `staging` PASS（12 份资源）；`prod` PASS（15 份资源）；`--strict` 仅剩 7 个占位符提醒（等真实密钥） |
 | 上线自检 | 本机（`APP_ENV=local`）跑出 6 PASS / 2 WARN / 0 FAIL，如实反映"这是本地环境"，不伪装通过 |
-| 未覆盖 | 未连真实 PG / 集群：K8s 为渲染后静态断言；限流 Redis 语义在 CI 用真实容器验证，生产多副本行为仍需第 5 节条件 2/3/4 复核 |
+| 预发演练 | staging（`APP_ENV=prod` + 真 PG + 真中台）：`--strict` **5 PASS / 1 WARN / 0 FAIL**；六项冒烟全过，其中模型调用 `DEGRADED=false`、中台流水有对应 `request_id`。余下 1 条 WARN 是 `ADAPTER_MODE=mock`，只能靠真实平台凭证消除 |
+| 未覆盖 | 未连集群：K8s 为渲染后静态断言；多副本行为（共享附件、跨副本令牌）仍需第 5 节条件 4 在集群里复核 |
