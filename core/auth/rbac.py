@@ -226,6 +226,22 @@ PERMISSIONS: list[dict[str, Any]] = [
     {"code": "promotion:read", "name": "促销与清货", "group": "运营", "description": "查看促销方案、清货候选与让利测算", "sort": 400},
     {"code": "promotion:draft", "name": "制定促销方案", "group": "运营", "description": "新建促销方案并推进状态", "sort": 410},
     {"code": "listing:read", "name": "页面健康", "group": "运营", "description": "查看 Listing 可售状态与页面异常", "sort": 420},
+    # 竞品分析单列，不并进 promotion：能看"别人卖多少钱"的人，与能改"我们卖多少钱"
+    # 的人不是同一批。给它独立权限点，才可能只让选品看竞品、不让实习生导出整份竞品名单。
+    {
+        "code": "competitor:read",
+        "name": "竞品分析",
+        "group": "运营",
+        "description": "查看竞品清单、观测快照与对标指标",
+        "sort": 430,
+    },
+    {
+        "code": "competitor:draft",
+        "name": "竞品数据维护",
+        "group": "运营",
+        "description": "导入竞品快照、确认竞品绑定、作废错误快照",
+        "sort": 440,
+    },
     # 维护性写入单列一点，而不是并进 catalog:write：建档是采购域（决定"卖不卖这个品"），
     # 上下架与 A+ 是运营域（决定"这个品怎么出现在客户面前"）。两者都能改 listing，
     # 但改的不是同一批字段，合并权限会让采购顺手改掉运营的页面状态。
@@ -457,6 +473,8 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "audit:read",
             "purchase:read",
             "promotion:read",
+            # 管理层看竞品是为了判断"定价还有没有空间"，只读，不含导入与确认绑定
+            "competitor:read",
             # 管理层要看"有几家店、几家授权掉了"，但不碰令牌，所以只给 read
             "store:read",
             "listing:read",
@@ -617,6 +635,10 @@ _ROLE_DEFS: list[dict[str, Any]] = [
             "fba:read",
             "promotion:read",
             "promotion:draft",
+            # 竞品数据由运营专员录入与确认：手动抄价、判定是否同一款，
+            # 这两件事本来就在他们的日常里，不必另开角色。
+            "competitor:read",
+            "competitor:draft",
             "listing:read",
             # 运营专员是本系统里唯一同时能看订单、能标发、能写运营日志的角色：
             # 这三件事在真实岗位上是同一个人的一天，拆给三个人反而谁都不闭环。
@@ -784,6 +806,9 @@ _STATIC_READ_SCOPE: tuple[str, ...] = (
     # 这些页面会表现为"菜单有、接口 403"。
     "purchase:read",
     "promotion:read",
+    # 竞品页同样要给静态角色只读：漏了它，dev 下的表现是"菜单能点、接口 403"，
+    # 而排障的人通常先怀疑前端，最后才想到权限表少一行。
+    "competitor:read",
     # 店铺管理页也要在这里补：静态角色看不到它时，dev 模式下的表现是
     # "菜单有、接口 403"，排障的人很难联想到权限表少了一行。
     "store:read",

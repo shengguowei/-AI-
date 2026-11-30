@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import { SyncOutlined } from "@ant-design/icons";
 import { api, fetchData } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
 import { PageTitle } from "../components/AgentOutput";
 import { ErrorState, LoadingState } from "../components/StateViews";
 import { KpiCard, MoneyText } from "../components/ui";
 import { useAsync } from "../hooks/useAsync";
+import CompetitorPanel from "./CompetitorPanel";
 import SalesDiagnosisPanel from "./SalesDiagnosisPanel";
 
 const { Text } = Typography;
@@ -94,10 +96,15 @@ const SYNC_TAG: Record<string, { color: string; text: string }> = {
 };
 
 export default function P24Catalog({ initialTab }: { initialTab?: string }) {
+  const { has } = useAuth();
+  // 入口按权限隐藏而不是点了再 403：没有 competitor:read 的角色看到按钮会反复点，
+  // 每次弹一个权限错误，比看不到入口更让人以为系统坏了。
+  const canCompetitor = has("competitor:read");
   const [tab, setTab] = useState(initialTab || "listing");
   // 点 SKU 把它带进下方的诊断面板。用 key 强制重挂而不是传 prop：
   // 面板内部用 useState 记住输入框，父层改 prop 不会让已输入的内容跟着变。
   const [diagnoseSku, setDiagnoseSku] = useState<string>("");
+  const [competitorSku, setCompetitorSku] = useState<string>("");
   const [keyword, setKeyword] = useState("");
   const [statusFilter, setStatusFilter] = useState<string | undefined>();
   const [busy, setBusy] = useState<string | null>(null);
@@ -115,6 +122,24 @@ export default function P24Catalog({ initialTab }: { initialTab?: string }) {
   );
   const publish = useAsync<PublishData>(() => fetchData<PublishData>("/catalog-ops/publish-board"), []);
   const feeDiff = useAsync<FeeDiffData>(() => fetchData<FeeDiffData>("/catalog-ops/fba-fee-diff"), []);
+
+  // 一次拿全「已确认」的竞品目标，按 own_sku 数出每个 Listing 绑了几个。
+  // 逐行请求会变成 N+1 次调用；这里只多一次请求，且没有权限时直接不发。
+  const competitors = useAsync<{ items: { id: string; own_sku: string | null }[] }>(
+    () =>
+      canCompetitor
+        ? fetchData<{ items: { id: string; own_sku: string | null }[] }>("/competitors/targets?status=confirmed")
+        : Promise.resolve({ items: [] }),
+    [canCompetitor],
+  );
+  const competitorCount = useMemo(() => {
+    const counter = new Map<string, number>();
+    for (const item of competitors.data?.items || []) {
+      if (!item.own_sku) continue;
+      counter.set(item.own_sku, (counter.get(item.own_sku) || 0) + 1);
+    }
+    return counter;
+  }, [competitors.data]);
 
   const refresh = () => {
     listings.reload();
@@ -262,6 +287,28 @@ export default function P24Catalog({ initialTab }: { initialTab?: string }) {
             </Space>
           ),
         },
+        ...(canCompetitor
+          ? [
+              {
+                title: "竞品",
+                width: 96,
+                render: (_: unknown, row: ListingRow) => {
+                  const count = competitorCount.get(row.sku) || 0;
+                  // 0 个也保留入口：点开是「怎么绑定竞品」的引导，比一个点不动的灰按钮有用
+                  return (
+                    <Button
+                      size="small"
+                      type={count ? "link" : "text"}
+                      style={{ padding: 0 }}
+                      onClick={() => setCompetitorSku(row.sku)}
+                    >
+                      {count ? `对标 ${count}` : "对标"}
+                    </Button>
+                  );
+                },
+              },
+            ]
+          : []),
         {
           title: "操作",
           width: 170,
@@ -531,6 +578,9 @@ export default function P24Catalog({ initialTab }: { initialTab?: string }) {
                   </Space>
                   {listingTable}
                   <SalesDiagnosisPanel key={diagnoseSku || "auto"} sku={diagnoseSku} />
+                  {canCompetitor && competitorSku ? (
+                    <CompetitorPanel key={competitorSku} sku={competitorSku} />
+                  ) : null}
                 </>
               ),
             },

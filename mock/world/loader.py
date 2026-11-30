@@ -32,6 +32,10 @@ from core.db.models import (
     Batch,
     BatchSegment,
     ChannelOrder,
+    CompetitorMetric,
+    CompetitorReport,
+    CompetitorSnapshot,
+    CompetitorTarget,
     DiscrepancyCase,
     DiscrepancyHypothesis,
     EventInbox,
@@ -105,6 +109,14 @@ from mock.world.faults import FAULT_CODES, apply_faults
 DATASET_DIR = Path(__file__).resolve().parent.parent / "datasets"
 
 WIPE_ORDER = [
+    # 竞品域：四张表只互相引用（comp_snapshot/metric/report → comp_target），
+    # 不被任何业务单据按外键引用，所以可以整组先清。
+    # 不放进重置清单的后果很具体：换了数据集之后旧的竞品观测还在，
+    # 而新的自家 SKU 已经不存在，报告会拿"别人的历史价格"去比一个空 SKU。
+    CompetitorSnapshot,
+    CompetitorMetric,
+    CompetitorReport,
+    CompetitorTarget,
     # 店铺域：三张子表都带 `store.id` 外键（SQLite 已开 PRAGMA foreign_keys），
     # 必须清在 Store 之前。放在最前面是因为它们不引用任何业务单据——
     # 店铺注册表本身被七张表按字符串引用，没有外键，所以先清不会连带别人。
@@ -227,7 +239,14 @@ def read_dataset(name: str) -> dict[str, Any]:
 
 
 def available_datasets() -> list[str]:
-    return sorted(path.stem for path in DATASET_DIR.glob("sku_*.json"))
+    """`mock/datasets/` 下可作为"数据集"装载的 JSON 名。
+
+    `policies.json` 必须排掉：它是制度库的输入，由 `load_policies()` 单独装，
+    没有 `name` / `clock_start` 字段。如果只看 `sku_*.json`，`--dataset all`
+    就永远装不进竞品基线，新装环境首屏没有竞品可看；而把 glob 直接放成
+    `*.json` 又会把 policies 当成数据集，重置当场报错。
+    """
+    return sorted(path.stem for path in DATASET_DIR.glob("*.json") if path.stem != "policies")
 
 
 def wipe(session: Session) -> None:
@@ -285,6 +304,13 @@ def _sales_series(spec: dict[str, Any], start: datetime, seed: Any) -> list[tupl
 
 def load(session: Session, name: str, clock) -> dict[str, Any]:
     data = read_dataset(name)
+    if data.get("kind") == "competitor":
+        # 竞品快照与 SKU 世界是两种形态：它没有仓库/批次/订单，只有"某天某只竞品
+        # 长什么样"。硬塞进下面的 SKU 装载流程，会让每个字段都走 get(..., []) 的
+        # 空分支，最后只写出一条 MockDataset 记录、什么数据都没进库。
+        from mock.world import competitor_seed
+
+        return competitor_seed.seed_competitor(session, clock, data)
     now = clock.now()
     start = _parse_dt(data.get("clock_start")) if data.get("clock_start") else now
     if data.get("clock_start") and start < now:
@@ -595,6 +621,36 @@ def ensure_fault_rows(session: Session) -> None:
     session.flush()
 
 
+def _expand_requires(names: list[str]) -> list[str]:
+    """把数据集声明的 `requires` 补到它自己前面。
+
+    竞品快照绑的是自家 SKU：`--dataset competitor_v1` 若只装竞品，报告里的
+    价差会整段变成 `insufficient`，界面只显示"算不出来"，看不出是数据没装够。
+    依赖写进数据集而不是写死在代码里，是为了下一份"依附某个 SKU 世界"的基线
+    不用再改 loader。
+    """
+    expanded: list[str] = []
+    for name in dict.fromkeys(names):
+        for dep in read_dataset(name).get("requires") or []:
+            if dep not in expanded and dep not in names:
+                expanded.append(dep)
+        expanded.append(name)
+    return expanded
+
+
+def _plan_load(names: list[str]) -> tuple[list[str], str]:
+    """算出装载顺序与时钟来源。
+
+    竞品排到队尾；`clock_start` 只从非竞品数据集取——它的语义是"这个仿真世界的
+    起点"，竞品只是同一世界的一份观测，不该由它决定全库时间。
+    """
+    expanded = _expand_requires(names)
+    kinds = {name: read_dataset(name).get("kind") for name in expanded}
+    order = [name for name in expanded if kinds[name] != "competitor"]
+    order += [name for name in expanded if kinds[name] == "competitor"]
+    return order, order[0]
+
+
 def reset(
     session: Session,
     clock,
@@ -610,7 +666,7 @@ def reset(
     """
     from core.domain import snapshot as snapshot_service
 
-    datasets = datasets or available_datasets() or ["sku_a_v1"]
+    order, clock_source = _plan_load(datasets or available_datasets() or ["sku_a_v1"])
     fault_state = [(row.code, row.enabled, dict(row.params or {})) for row in session.execute(select(MockFault)).scalars()]
     wipe(session)
     if not keep_faults:
@@ -619,8 +675,8 @@ def reset(
         fault_state = []
 
     now = clock.now()
-    if reset_clock and datasets:
-        base = read_dataset(datasets[0]).get("clock_start")
+    if reset_clock and order:
+        base = read_dataset(clock_source).get("clock_start")
         if base:
             now = _parse_dt(base)
     clock.set(now)
@@ -628,7 +684,7 @@ def reset(
     session.flush()
 
     loaded = []
-    for name in datasets:
+    for name in order:
         loaded.append(load(session, name, clock))
     load_policies(session, clock)
     ensure_fault_rows(session)
@@ -661,8 +717,9 @@ def load_policies(session: Session, clock) -> int:
 def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str, Any]:
     """首次初始化：数据集 + 制度 + 故障字典 + 快照 + 演示业务单。
 
-    不指定数据集时装 `mock/datasets/` 下全部 `sku_*.json` —— 演示库里有多形态 SKU，
-    默认只装 sku_a 会让首屏只剩一个样本。
+    不指定数据集时装 `mock/datasets/` 下全部数据集（`policies.json` 除外）——
+    演示库里有多形态 SKU，默认只装 sku_a 会让首屏只剩一个样本；竞品基线
+    `competitor_v1` 也在这批里，新装环境打开商品页就有竞品可看。
 
     最后一步补「业务单」是必须的：数据集只给库存与流水，待审批、客服工单、促销方案、
     入库质检这些**人手要处理的东西**原本全靠手动点「生成演示数据」。结果是新装的系统
@@ -670,7 +727,16 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
     基线自带一批单子，页面一打开就有内容可看、有流程可走。
     """
     result = reset(session, clock, datasets=datasets or available_datasets() or ["sku_a_v1"], keep_faults=True)
-    from mock.world import catalog_ops_seed, chain_seed, demo_ops, fba_seed, fin_seed, review_seed, store_seed
+    from mock.world import (
+        catalog_ops_seed,
+        chain_seed,
+        competitor_seed,
+        demo_ops,
+        fba_seed,
+        fin_seed,
+        review_seed,
+        store_seed,
+    )
 
     result["demo_ops"] = {
         # 店铺注册表排第一：其余种子往七张表里写 `store_name` 字符串，
@@ -699,6 +765,10 @@ def seed(session: Session, clock, datasets: list[str] | None = None) -> dict[str
         # 必须排在 chain_seed 之后——上架动作会新增 listing，先跑会漏掉新上的那批 SKU，
         # 结果是"商品列表有 8 个 SKU，订单列表只覆盖 5 个"这种对不上的演示。
         **catalog_ops_seed.seed_catalog_ops(session, clock),
+        # 竞品报告必须排在最后：`price_gap` 要读自家 listing 的当前价，listing 由
+        # chain_seed 在上一行才建好。早一步生成，整段指标都是 insufficient，
+        # 界面上看起来像"算法算不出来"，实际是"这个 SKU 还没上架"。
+        **competitor_seed.seed_competitor_reports(session, clock),
     }
     return result
 

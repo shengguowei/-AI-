@@ -21,6 +21,7 @@ from fastapi.responses import Response
 from apps.api import audit
 from apps.api.deps import Ctx
 from apps.api.envelope import respond
+from core.competitors import service as competitor_service
 from core.db.models import AppFile
 from core.db.sequence import format_code, next_value
 from core.errors import invalid_argument, rule_violation
@@ -36,6 +37,9 @@ IMPORT_PERMISSIONS = {
     "partners": "finance:draft",
     "listings": "listing:write",
     "opening_stock": "inventory:opening",
+    # 竞品快照能影响调价判断，所以给独立的 draft，而不是借用 listing:write：
+    # 能改自家售价的人，不一定要能看到"我们正在盯谁"。
+    "competitor_snapshots": "competitor:draft",
 }
 
 
@@ -102,20 +106,23 @@ def _read_upload(file: UploadFile, limit: int) -> tuple[bytes, str]:
 def _preflight(ctx: Ctx, spec, result) -> tuple[list[dict], list[dict], list[dict]]:
     """格式校验通过后的第二轮：这批数据在**当前库里**能不能成立。
 
-    只有期初库存需要这一轮——供应商与刊登是主数据，格式对就能写；
-    期初库存要落进批次/分段/台账三张互相约束的表，得先问库里同不同意
-    （SKU 是否存在、批次号是否撞车）。不写库，纯读。
+    只有期初库存需要查库（SKU 是否存在、批次号是否撞车）；竞品快照只需要
+    "口径层面"的校验（币种、价格、未来日期），不查库——它允许出现新的 ASIN。
+    供应商与刊登是主数据，格式对就能写。
     """
-    if spec.kind != "opening_stock":
-        return result.rows, result.errors, []
-    ok_rows, db_errors, warnings = opening.preflight(ctx.session, result.rows)
-    return ok_rows, [*result.errors, *db_errors], warnings
+    if spec.kind == "opening_stock":
+        ok_rows, db_errors, warnings = opening.preflight(ctx.session, result.rows)
+        return ok_rows, [*result.errors, *db_errors], warnings
+    if spec.kind == "competitor_snapshots":
+        ok_rows, db_errors = competitor_service.preflight_rows(result.rows, ctx.clock.today())
+        return ok_rows, [*result.errors, *db_errors], []
+    return result.rows, result.errors, []
 
 
 @router.post("/preview")
 def preview(
     ctx: Ctx,
-    kind: Annotated[str, Query(description="partners / listings / opening_stock")],
+    kind: Annotated[str, Query(description="partners / listings / opening_stock / competitor_snapshots")],
     file: Annotated[UploadFile, File()],
 ) -> dict:
     """只解析与校验，一行不写库。返回逐行错误，前端可直接标红。"""
@@ -145,7 +152,7 @@ def preview(
 @router.post("/commit")
 def commit(
     ctx: Ctx,
-    kind: Annotated[str, Query(description="partners / listings / opening_stock")],
+    kind: Annotated[str, Query(description="partners / listings / opening_stock / competitor_snapshots")],
     file: Annotated[UploadFile, File()],
     skip_invalid: Annotated[bool, Query(description="是否跳过错误行只导有效行；默认 False（全对才导）")] = False,
 ) -> dict:
@@ -161,12 +168,19 @@ def commit(
     result.errors = errors
 
     if result.invalid and not skip_invalid:
+        # 预校验给了具体 rule 时透传：前端要按规则提示"改币种"还是"改日期"，
+        # 只回一句"有错误行"等于把定位工作又推回给人。没给 rule 的类型保持原样。
+        rule = next((item.get("rule") for item in result.errors if item.get("rule")), None)
+        details = {
+            "total": result.total,
+            "invalid": result.invalid,
+            "errors": result.errors[:20],
+            "hint": "修正后重新提交，或传 skip_invalid=true 只导入有效行",
+        }
         raise rule_violation(
             "文件中有错误行，未写入任何数据",
-            total=result.total,
-            invalid=result.invalid,
-            errors=result.errors[:20],
-            hint="修正后重新提交，或传 skip_invalid=true 只导入有效行",
+            **({"rule": rule} if rule else {}),
+            **details,
         )
     if not result.rows:
         raise rule_violation("没有可导入的有效行", total=result.total, invalid=result.invalid)
@@ -176,6 +190,12 @@ def commit(
         counts = opening.apply(ctx.session, ctx.clock, result.rows, generated_by=f"import:{ctx.actor}")
         counts["created"] = counts["created_batches"]
         counts["updated"] = 0
+    elif spec.kind == "competitor_snapshots":
+        # 竞品快照同样不是 upsert：它是"某天的市场长这样"，重导同一天会覆盖历史观测。
+        # 撞键整批回滚的实现在 service 里，这里只负责把 actor 传下去。
+        counts = competitor_service.commit_snapshots(
+            ctx.session, ctx.clock, result.rows, actor=ctx.username or ctx.actor
+        )
     else:
         counts = import_service.apply_rows(ctx.session, ctx.clock, spec, result.rows)
 

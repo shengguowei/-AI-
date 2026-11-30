@@ -3183,3 +3183,148 @@ class ErasedIdentity(Base):
     request_no: Mapped[str] = mapped_column(String(32))
     erased_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# ── 竞品分析域（2026-11）──────────────────────────────────────────────
+# 四张表，对应 `竞品分析模块/02_任务卡.md` 的 CA-01。
+#
+# 分工：`listing` / `sales_daily` 描述"自家"，`comp_*` 描述"别家"。两组之间**没有**
+# 共享唯一键，只能通过 `comp_target.own_sku` 建立**人工确认**的对应关系——竞品匹配
+# 有变体、跟卖、同款多 ASIN 三类歧义，自动绑定错一次，后面所有结论都是错的。
+#
+# 为什么不给 `own_sku` 设外键到 `listing.sku`：`listing` 的唯一键是
+# `(sku, store_name)`，一个 SKU 可能多店在售，外键会把"一个竞品对一排 SKU"
+# 写死成一对一，而这里要表达的是"我拿哪个 SKU 去比"。
+
+
+class CompetitorTarget(Base):
+    """竞品主体：一个 ASIN（或自定编码）在一个站点。
+
+    `match_status` 三态而不是布尔：`rejected` 与 `pending` 都"没绑定"，但前者是
+    "人看过、判定不是对手"，后者是"还没人看"。混成一个 `matched=false` 之后，
+    待办列表会永远挂着一批已被否决的竞品，运营就不再看了。
+    """
+
+    __tablename__ = "comp_target"
+    __table_args__ = (
+        UniqueConstraint("target_code", "marketplace", name="uk_comp_target_code"),
+        Index("ix_comp_target_match", "match_status"),
+        Index("ix_comp_target_own_sku", "own_sku"),
+        CheckConstraint(
+            "match_status IN ('pending','confirmed','rejected')",
+            name="ck_comp_target_match_status",
+        ),
+    )
+
+    id: Mapped[str] = _id()
+    target_code: Mapped[str] = mapped_column(String(64))
+    marketplace: Mapped[str] = mapped_column(String(8), default="US")
+    store_name: Mapped[str] = mapped_column(String(64), default="")
+    title: Mapped[str] = mapped_column(String(512), default="")
+    # 自家对标 SKU。空表示还没确认；有值也不代表 confirmed（可能先填后否）。
+    own_sku: Mapped[str | None] = mapped_column(String(64))
+    match_status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    # 否决与改绑的理由。竞品名单会换人维护，半年后要能回答"当初为什么换掉它"。
+    match_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CompetitorSnapshot(Base):
+    """竞品观测快照：一次录入 = 一天一只竞品的一行。
+
+    **只增不改**。它记录的是"某天市场长这样"，不是"当前真相"——后者是主数据的语义。
+    所以这里没有 upsert：同日重复录入必须被拒绝，修正只能先 `superseded_at` 作废
+    再重导。改一条历史快照，等于让已经发出去的报告指向一个不存在的过去。
+
+    `superseded_at` 而不是物理删除：报告引用了 `snapshot:<id>`，删行会让旧报告
+    的证据链断掉，而"这条数据后来被作废了"本身就是应该保留的信息。
+    """
+
+    __tablename__ = "comp_snapshot"
+    __table_args__ = (
+        # 唯一性只作用于**未作废**的行：作废一条快照后，同一天要能重新录入，
+        # 而普通 UniqueConstraint 会让那条作废行永久占住 (target_id, capture_date)，
+        # "先作废再重导"就变成一句空话。部分唯一索引在 SQLite 与 PG 都支持，
+        # 两个方言的 WHERE 必须同时给，否则换库时约束会静默消失。
+        Index(
+            "uk_comp_snapshot_active",
+            "target_id",
+            "capture_date",
+            unique=True,
+            sqlite_where=text("superseded_at IS NULL"),
+            postgresql_where=text("superseded_at IS NULL"),
+        ),
+        Index("ix_comp_snapshot_target_date", "target_id", "capture_date"),
+    )
+
+    id: Mapped[str] = _id()
+    target_id: Mapped[str] = mapped_column(String(32), ForeignKey("comp_target.id"))
+    capture_date: Mapped[date] = mapped_column(Date)
+    price: Mapped[Decimal] = mapped_column(Numeric(18, 4))
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    review_count: Mapped[int | None] = mapped_column(Integer)
+    rating: Mapped[Decimal | None] = mapped_column(Numeric(3, 2))
+    # 只在趋势里展示，不参与任何计算：BSR→销量的幂律模型误差 ±30–50%，
+    # 一旦有人拿它算份额，报告就变成不可辩护的数字游戏。
+    bsr: Mapped[int | None] = mapped_column(Integer)
+    image_count: Mapped[int | None] = mapped_column(Integer)
+    has_video: Mapped[bool | None] = mapped_column(Boolean)
+    has_aplus: Mapped[bool | None] = mapped_column(Boolean)
+    title_len: Mapped[int | None] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(32), default="manual_csv")
+    imported_by: Mapped[str] = mapped_column(String(64), default="")
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    superseded_reason: Mapped[str | None] = mapped_column(String(200))
+    note: Mapped[str | None] = mapped_column(String(200))
+
+
+class CompetitorMetric(Base):
+    """派生指标：算法输出，**可重算**。
+
+    与快照的 append-only 相反：算法改了口径，就应该原地重算同一周期的行。
+    历史输入（快照）不能变，历史输出（指标）必须能跟着算法更新——否则修好一个
+    公式，旧报告仍带着错数，而没人知道哪些是旧算法算的。
+    """
+
+    __tablename__ = "comp_metric"
+    __table_args__ = (
+        UniqueConstraint(
+            "target_id", "metric_key", "period_start", "period_end", name="uk_comp_metric_period"
+        ),
+        Index("ix_comp_metric_target_period", "target_id", "period_start", "period_end"),
+    )
+
+    id: Mapped[str] = _id()
+    target_id: Mapped[str] = mapped_column(String(32), ForeignKey("comp_target.id"))
+    metric_key: Mapped[str] = mapped_column(String(32))
+    period_start: Mapped[date] = mapped_column(Date)
+    period_end: Mapped[date] = mapped_column(Date)
+    value_json: Mapped[Any] = mapped_column(JSONType, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="ok")
+    # insufficient 时写原因（样本不足 / 字段缺失 / 评论数下降），前端要显示它，
+    # 而不是显示 0——0 是"真实值为零"，和"算不出来"是两件事。
+    reason: Mapped[str | None] = mapped_column(String(200))
+    evidence_ids: Mapped[Any] = mapped_column(JSONType, default=list)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CompetitorReport(Base):
+    """对标报告版本：只增不改，允许同周期多次生成。
+
+    每次生成都是一次"当时算法 + 当时数据"的快照。覆盖旧报告会让"上周给采购看的
+    结论"变成另一份内容，而对方手里的 PDF 不会跟着变。
+    """
+
+    __tablename__ = "comp_report"
+    __table_args__ = (Index("ix_comp_report_target_period", "target_id", "period_start", "period_end"),)
+
+    id: Mapped[str] = _id()
+    target_id: Mapped[str] = mapped_column(String(32), ForeignKey("comp_target.id"))
+    period_start: Mapped[date] = mapped_column(Date)
+    period_end: Mapped[date] = mapped_column(Date)
+    payload_json: Mapped[Any] = mapped_column(JSONType, default=dict)
+    degraded: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    agent_run_id: Mapped[str | None] = mapped_column(String(32))
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

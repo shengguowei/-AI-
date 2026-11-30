@@ -127,7 +127,46 @@ OPENING_STOCK = ImportSpec(
     ),
 )
 
-SPECS: tuple[ImportSpec, ...] = (PARTNERS, LISTINGS, OPENING_STOCK)
+COMPETITOR_SNAPSHOTS = ImportSpec(
+    kind="competitor_snapshots",
+    label="竞品观测快照",
+    # 文件内去重键必须带 marketplace：同一个 ASIN 在 US/UK 是两个独立主体，
+    # 少了站点会把两边观测当成一行重复而跳过。
+    key=("target_code", "marketplace", "capture_date"),
+    note=(
+        "一行 = 某天一只竞品的一次观测。**只增不改**：同一天重复导入会被整批拒绝，"
+        "要修正请先作废原快照再重导。币种只收 USD（跨币种比价会引入汇率时点问题）。"
+        "ASIN 首次出现时自动建为「待确认」，不会自动绑定自家 SKU。"
+    ),
+    columns=(
+        Column("target_code", "竞品编码", required=True, example="B0EXAMPLE1"),
+        Column(
+            "marketplace",
+            "站点",
+            kind="enum",
+            choices=("US", "UK", "DE", "JP"),
+            default="US",
+            example="US",
+        ),
+        Column("capture_date", "采样日期", required=True, kind="date", example="2026-11-01"),
+        Column("price", "售价", required=True, kind="decimal", example="19.99"),
+        # currency 不做 enum：非 USD 要给出专门的 rule=COMP-CURRENCY，
+        # 而不是一句"取值不在枚举内"——后者看起来像填错，实际是口径不支持。
+        Column("currency", "币种", default="USD", example="USD"),
+        Column("review_count", "评论数", kind="int", example="1280"),
+        Column("rating", "星级", kind="decimal", example="4.3"),
+        Column("bsr", "类目排名", kind="int", example="1520"),
+        Column("image_count", "主图数", kind="int", example="7"),
+        Column(
+            "has_video", "有无视频", kind="enum", choices=("yes", "no"), example="yes"
+        ),
+        Column("has_aplus", "有无A+", kind="enum", choices=("yes", "no"), example="no"),
+        Column("title_len", "标题字符数", kind="int", example="132"),
+        Column("note", "观测备注", example="首页第 2 位"),
+    ),
+)
+
+SPECS: tuple[ImportSpec, ...] = (PARTNERS, LISTINGS, OPENING_STOCK, COMPETITOR_SNAPSHOTS)
 SPEC_BY_KIND: dict[str, ImportSpec] = {spec.kind: spec for spec in SPECS}
 
 

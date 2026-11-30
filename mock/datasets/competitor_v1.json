@@ -1,0 +1,87 @@
+{
+  "name": "competitor_v1",
+  "version": "1.0",
+  "kind": "competitor",
+  "seed": 20261004,
+  "clock_start": "2026-10-04T08:00:00Z",
+  "requires": ["sku_a_v1", "sku_b_v1"],
+  "description": "竞品分析演示基线：3 只竞品 × 60 天人工录入快照。刻意造了三处——一只缺 1 天数据、一只评论数被重置（末值低于首值）、一只价格单日跳 69% 且尚未确认绑定。",
+  "targets": [
+    {
+      "target_code": "B0K7T2Q9M1",
+      "marketplace": "US",
+      "store_name": "GlowMart US",
+      "title": "Insulated Tumbler 20 oz Stainless Steel Vacuum Cup with Lid and Straw, Leak Proof Travel Mug for Hot and Cold Drinks",
+      "own_sku": "SKU-A",
+      "match_status": "confirmed",
+      "match_reason": "同款杯型、同容量，主图与五点描述高度重合，价格带长期贴着我们走",
+      "snapshot": {
+        "days": 60,
+        "price": {
+          "base": "44.90",
+          "steps": [
+            {"days_before_end": 42, "value": "43.50"},
+            {"days_before_end": 16, "value": "41.99"}
+          ],
+          "noise": 0.004
+        },
+        "review": {"base": 1820, "per_day": 4},
+        "rating": {"from": "4.5", "to": "4.4"},
+        "bsr": {"from": 1240, "to": 980, "noise": 60},
+        "image_count": 7,
+        "has_video": true,
+        "has_aplus": true,
+        "title_len": 186,
+        "missing_days_before_end": [12]
+      }
+    },
+    {
+      "target_code": "B0L3W8N5R2",
+      "marketplace": "US",
+      "store_name": "KitchenLoop",
+      "title": "Replacement Lid Compatible with 20 oz Tumblers, 2 Pack Spill Proof Covers",
+      "own_sku": "SKU-B",
+      "match_status": "confirmed",
+      "match_reason": "同类配件，吃的是同一批搜索词，客单价只差 3 美元",
+      "snapshot": {
+        "days": 60,
+        "price": {"base": "36.90", "noise": 0.004},
+        "review": {
+          "base": 640,
+          "per_day": 3,
+          "restart": {"days_before_end": 20, "value": 380}
+        },
+        "rating": {"from": "4.3", "to": "4.2"},
+        "bsr": {"from": 4200, "to": 3900, "noise": 180},
+        "image_count": 7,
+        "has_video": false,
+        "has_aplus": true,
+        "title_len": 142
+      }
+    },
+    {
+      "target_code": "B0M9C4X6T3",
+      "marketplace": "US",
+      "store_name": "BudgetSip Store",
+      "title": "20oz Tumbler",
+      "own_sku": null,
+      "match_status": "pending",
+      "match_reason": null,
+      "snapshot": {
+        "days": 60,
+        "price": {
+          "base": "12.99",
+          "steps": [{"days_before_end": 20, "value": "21.99"}],
+          "noise": 0.002
+        },
+        "review": {"base": 90, "per_day": 1},
+        "rating": {"from": "4.2", "to": "4.1"},
+        "bsr": {"from": 8600, "to": 7900, "noise": 400},
+        "image_count": 5,
+        "has_video": false,
+        "has_aplus": false,
+        "title_len": 62
+      }
+    }
+  ]
+}

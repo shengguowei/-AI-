@@ -1,0 +1,435 @@
+"""竞品分析：竞品目标、人工录入的快照、五个确定性指标。
+
+这一组接口刻意不提供"改价"或"自动跟价"：竞品价只是输入，任何调价动作必须走
+既有的 `price_change_task` 申请单。给竞品模块开一个改价旁路，等于绕开审批。
+
+指标端点用 POST 而不是 GET：它会**写** `comp_metric`（同周期原地覆盖）。
+用 GET 承担写操作，会让"刷新页面"和"重算指标"变成同一件事。
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+
+from apps.api import audit
+from apps.api.deps import Ctx, require_any
+from apps.api.envelope import respond
+from core.competitors import metrics as metric_engine
+from core.competitors import report as report_service
+from core.competitors import service as competitor_service
+from core.db.models import CompetitorReport, CompetitorSnapshot, CompetitorTarget
+from core.errors import invalid_argument, not_found
+
+router = APIRouter(
+    prefix="/competitors",
+    tags=["competitors"],
+    dependencies=[Depends(require_any("competitor:read", "listing:read"))],
+)
+
+
+class MatchRequest(BaseModel):
+    status: str = Field(description="confirmed / rejected")
+    own_sku: str | None = Field(default=None, description="确认时必填：自家对标 SKU")
+    reason: str | None = Field(default=None, description="否决时必填（≥5 字）")
+
+
+class SupersedeRequest(BaseModel):
+    reason: str
+
+
+class MetricsRequest(BaseModel):
+    period_start: date
+    period_end: date
+
+
+class ReportRequest(BaseModel):
+    target_id: str
+    period_start: date
+    period_end: date
+
+
+# 证据抽屉一次最多取的快照数：90 天窗口的 `price_band` 会带满 90 个 id，
+# 上限放到 120；再大基本说明调用方把指标的全部证据当成了结论的证据。
+MAX_EVIDENCE_IDS = 120
+
+
+def _target(ctx: Ctx, target_id: str) -> CompetitorTarget:
+    row = ctx.session.get(CompetitorTarget, target_id)
+    if row is None:
+        raise not_found("竞品目标", target_id)
+    return row
+
+
+def _snapshot_payload(row: CompetitorSnapshot) -> dict:
+    return {
+        "id": row.id,
+        "capture_date": row.capture_date.isoformat(),
+        "price": str(row.price),
+        "currency": row.currency,
+        "review_count": row.review_count,
+        "rating": float(row.rating) if row.rating is not None else None,
+        "bsr": row.bsr,
+        "image_count": row.image_count,
+        "has_video": row.has_video,
+        "has_aplus": row.has_aplus,
+        "title_len": row.title_len,
+        "source": row.source,
+        "superseded_at": row.superseded_at.isoformat() if row.superseded_at else None,
+        "superseded_reason": row.superseded_reason,
+        "note": row.note,
+    }
+
+
+def _quality(ctx: Ctx, target: CompetitorTarget, period_start: date, period_end: date) -> dict:
+    """数据质检结果。`clean` / `suspect` 二值，故意不做分数——"有多可信"编不出来。"""
+    warnings = competitor_service.data_warnings(ctx.session, target, period_start, period_end)
+    return {
+        "data_quality": "suspect" if warnings else "clean",
+        "data_warnings": [
+            {
+                "code": item.code,
+                "severity": item.severity,
+                "message": item.message,
+                "evidence_ids": list(item.evidence_ids),
+            }
+            for item in warnings
+        ],
+    }
+
+
+@router.get("/targets")
+def list_targets(
+    ctx: Ctx,
+    status: str | None = Query(default=None, description="pending / confirmed / rejected"),
+    own_sku: str | None = Query(default=None, description="按自家 SKU 过滤：面板要回答「这一行绑了谁」"),
+) -> dict:
+    """竞品清单。`snapshot_days` 与 `latest_capture` 是给运营的"该补数了"信号。
+
+    `latest_capture` 同时也是面板计算窗口的基准：前端不用本地时钟，避免
+    "页面按今天算窗口、数据停在两周前"这种看起来没数据、其实是窗口错了的情况。
+    """
+    ctx.require_perm("competitor:read")
+    query = ctx.session.query(CompetitorTarget).order_by(CompetitorTarget.created_at)
+    if status:
+        query = query.filter(CompetitorTarget.match_status == status)
+    if own_sku:
+        # 不做大小写归一：`own_sku` 落库时沿用确认那一刻的原文，而 `own_listing()`
+        # 也是精确匹配 Listing.sku。这里擅自 upper() 会让"绑的时候写小写"的
+        # 目标永远查不出来，而且症状是"面板说没绑定"，很难联想到大小写。
+        query = query.filter(CompetitorTarget.own_sku == own_sku.strip())
+    targets = query.all()
+
+    snapshot_counts: dict[str, int] = {}
+    latest: dict[str, date] = {}
+    for row in ctx.session.query(CompetitorSnapshot).all():
+        if row.superseded_at is not None:
+            continue
+        snapshot_counts[row.target_id] = snapshot_counts.get(row.target_id, 0) + 1
+        current = latest.get(row.target_id)
+        if current is None or row.capture_date > current:
+            latest[row.target_id] = row.capture_date
+
+    items = [
+        {
+            "id": row.id,
+            "target_code": row.target_code,
+            "marketplace": row.marketplace,
+            "store_name": row.store_name,
+            "title": row.title,
+            "own_sku": row.own_sku,
+            "match_status": row.match_status,
+            "match_reason": row.match_reason,
+            "snapshot_days": snapshot_counts.get(row.id, 0),
+            "latest_capture": latest[row.id].isoformat() if row.id in latest else None,
+        }
+        for row in targets
+    ]
+    return respond(
+        ctx,
+        {
+            "items": items,
+            "summary": {
+                "total": len(items),
+                "pending": len([item for item in items if item["match_status"] == "pending"]),
+                "confirmed": len([item for item in items if item["match_status"] == "confirmed"]),
+                "rejected": len([item for item in items if item["match_status"] == "rejected"]),
+            },
+        },
+    )
+
+
+@router.patch("/targets/{target_id}/match")
+def match_target(ctx: Ctx, target_id: str, payload: MatchRequest) -> dict:
+    """人工确认竞品绑定。
+
+    这是整个模块唯一的"信任入口"：机器不猜竞品对应哪个自家 SKU，
+    猜错一次，后面所有指标都指向错的对比对象，而且看起来完全正常。
+    """
+    ctx.require("draft")
+    ctx.require_perm("competitor:draft")
+    target = _target(ctx, target_id)
+    before = {"match_status": target.match_status, "own_sku": target.own_sku}
+    row = competitor_service.confirm_match(
+        ctx.session, ctx.clock, target, payload.status, payload.own_sku, payload.reason
+    )
+    audit.record(
+        ctx,
+        "competitor_match_reviewed",
+        {
+            "target_id": row.id,
+            "target_code": row.target_code,
+            "before": before,
+            "after": {"match_status": row.match_status, "own_sku": row.own_sku},
+            "reason": row.match_reason,
+        },
+    )
+    return respond(
+        ctx,
+        {
+            "target_id": row.id,
+            "target_code": row.target_code,
+            "match_status": row.match_status,
+            "own_sku": row.own_sku,
+            "match_reason": row.match_reason,
+        },
+    )
+
+
+@router.get("/snapshots")
+def list_snapshots(
+    ctx: Ctx,
+    target_id: str = Query(description="竞品目标 id"),
+    limit: int = Query(default=90, ge=1, le=365),
+    ids: str | None = Query(
+        default=None,
+        description="逗号分隔的快照 id：证据抽屉按结论里的 evidence 精确取数，不受 limit 影响",
+    ),
+) -> dict:
+    """快照列表：报告里的"证据抽屉"点开就是这里。作废的行默认返回（带 superseded_at）。
+
+    带 `ids` 时按 id 精确取，且**忽略 limit**：证据是结论指向的特定几天，如果被
+    "最近 90 条"截掉，抽屉会显示"没有证据"，正好把结论最有据的部分藏起来。
+    """
+    ctx.require_perm("competitor:read")
+    _target(ctx, target_id)
+    query = ctx.session.query(CompetitorSnapshot).filter(CompetitorSnapshot.target_id == target_id)
+    wanted = [item.strip() for item in (ids or "").split(",") if item.strip()]
+    if wanted:
+        if len(wanted) > MAX_EVIDENCE_IDS:
+            raise invalid_argument(f"一次最多查询 {MAX_EVIDENCE_IDS} 条证据", max_ids=MAX_EVIDENCE_IDS)
+        query = query.filter(CompetitorSnapshot.id.in_(wanted))
+    rows = query.order_by(CompetitorSnapshot.capture_date.desc()).limit(limit if not wanted else None).all()
+    return respond(ctx, {"items": [_snapshot_payload(row) for row in rows], "total": len(rows)})
+
+
+@router.post("/snapshots/{snapshot_id}/supersede")
+def supersede(ctx: Ctx, snapshot_id: str, payload: SupersedeRequest) -> dict:
+    """作废一条快照。作废后同日才允许重导——这是修正历史观测的唯一路径。"""
+    ctx.require("draft")
+    ctx.require_perm("competitor:draft")
+    row = competitor_service.supersede_snapshot(ctx.session, ctx.clock, snapshot_id, payload.reason)
+    audit.record(
+        ctx,
+        "competitor_snapshot_superseded",
+        {
+            "snapshot_id": row.id,
+            "target_id": row.target_id,
+            "capture_date": row.capture_date.isoformat(),
+            "reason": row.superseded_reason,
+        },
+    )
+    return respond(ctx, _snapshot_payload(row))
+
+
+@router.post("/targets/{target_id}/metrics")
+def recompute(ctx: Ctx, target_id: str, payload: MetricsRequest) -> dict:
+    """重算并落库五个指标（同周期覆盖）。
+
+    返回恒为 5 条：算不出来的那条返回 `insufficient` 与原因，而不是从列表里消失。
+    前端少一张卡时，"没这个指标"和"这个指标算不出来"看起来一模一样。
+    """
+    ctx.require("draft")
+    ctx.require_perm("competitor:draft")
+    target = _target(ctx, target_id)
+    results, own = competitor_service.recompute_metrics(
+        ctx.session, ctx.clock, target, payload.period_start, payload.period_end
+    )
+    session = ctx.session
+    items = competitor_service.ordered_metrics(
+        session, target.id, payload.period_start, payload.period_end
+    )
+    return respond(
+        ctx,
+        {
+            "target_id": target.id,
+            "target_code": target.target_code,
+            "marketplace": target.marketplace,
+            "period": {
+                "start": payload.period_start.isoformat(),
+                "end": payload.period_end.isoformat(),
+                "days": (payload.period_end - payload.period_start).days + 1,
+            },
+            "own": (
+                {
+                    "sku": own.sku,
+                    "store_name": own.store_name,
+                    "price": str(own.price),
+                }
+                if own
+                else None
+            ),
+            "coverage": {
+                "ok": len([item for item in results if item.status == metric_engine.STATUS_OK]),
+                "insufficient": len(
+                    [item for item in results if item.status == metric_engine.STATUS_INSUFFICIENT]
+                ),
+                "total": len(metric_engine.METRIC_KEYS),
+            },
+            **_quality(ctx, target, payload.period_start, payload.period_end),
+            "metrics": items,
+        },
+    )
+
+
+@router.get("/targets/{target_id}/metrics")
+def read_metrics(
+    ctx: Ctx,
+    target_id: str,
+    period_start: date = Query(),
+    period_end: date = Query(),
+) -> dict:
+    """读已算好的指标，不发计算。未计算过的周期返回 5 条 `not-computed`。"""
+    ctx.require_perm("competitor:read")
+    target = _target(ctx, target_id)
+    if (period_end - period_start).days + 1 > metric_engine.MAX_PERIOD_DAYS:
+        raise invalid_argument(
+            f"对比窗口不得超过 {metric_engine.MAX_PERIOD_DAYS} 天",
+            max_days=metric_engine.MAX_PERIOD_DAYS,
+        )
+    items = competitor_service.ordered_metrics(ctx.session, target.id, period_start, period_end)
+    # 自家价与覆盖度在 POST 里返回、GET 里漏了：面板默认走 GET，于是"自家价"
+    # 那一栏永远是空——数字其实在 `price_gap.value.own_price` 里，但界面按
+    # `own` 取值，两个形状不一致时前端只能显示 "—"，看起来像没绑上 SKU。
+    own = competitor_service.own_listing(ctx.session, target.own_sku, target.marketplace)
+    ok_count = len([item for item in items if item["status"] == metric_engine.STATUS_OK])
+    return respond(
+        ctx,
+        {
+            "target_id": target.id,
+            "target_code": target.target_code,
+            "marketplace": target.marketplace,
+            "period": {"start": period_start.isoformat(), "end": period_end.isoformat()},
+            "own": (
+                {"sku": own.sku, "store_name": own.store_name, "price": str(own.price)} if own else None
+            ),
+            "coverage": {
+                "ok": ok_count,
+                "insufficient": len(items) - ok_count,
+                "total": len(items),
+            },
+            **_quality(ctx, target, period_start, period_end),
+            "metrics": items,
+        },
+    )
+
+
+@router.post("/reports")
+def create_report(ctx: Ctx, payload: ReportRequest) -> dict:
+    """生成一份对标报告并落库。同周期重复生成是新增一版，不覆盖旧版。
+
+    门禁不过会 422，此时报告不落库——注意指标可能已经算完，但事务整体回滚，
+    所以"报告失败"不会留下半份数据。
+    """
+    ctx.require("draft")
+    ctx.require_perm("competitor:draft")
+    target = _target(ctx, payload.target_id)
+    row = report_service.generate(
+        ctx.session, ctx.clock, target, payload.period_start, payload.period_end
+    )
+    stats = row.payload_json.get("stats", {})
+    audit.record(
+        ctx,
+        "competitor_report_generated",
+        {
+            "report_id": row.id,
+            "target_id": target.id,
+            "period_start": payload.period_start.isoformat(),
+            "period_end": payload.period_end.isoformat(),
+            "claims": stats.get("claims"),
+            "verified_ratio": stats.get("verified_ratio"),
+            "data_quality": row.payload_json.get("data_quality"),
+        },
+    )
+    return respond(ctx, row.payload_json)
+
+
+def _report_summary(row: CompetitorReport, version: int) -> dict:
+    """列表里只放"够挑版本"的字段。
+
+    整份 payload 含 5 条指标的完整证据（90 天窗口下能到几百个 id），列表页一次取
+    20 版会把响应撑爆，而用户挑版本时只关心"哪一版、什么周期、几条结论有据"。
+    """
+    payload = row.payload_json or {}
+    stats = payload.get("stats") or {}
+    return {
+        "report_id": row.id,
+        "version": version,
+        "period": payload.get("period")
+        or {"start": row.period_start.isoformat(), "end": row.period_end.isoformat()},
+        "generated_at": row.generated_at.isoformat(),
+        "degraded": bool(row.degraded),
+        "wording": payload.get("wording"),
+        "coverage": payload.get("coverage") or {},
+        "data_quality": payload.get("data_quality"),
+        "claims": stats.get("claims"),
+        "verified_ratio": stats.get("verified_ratio"),
+    }
+
+
+@router.get("/reports")
+def list_reports(
+    ctx: Ctx,
+    target_id: str = Query(description="竞品目标 id"),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    """报告历史：某个目标的**全部版本**，最新在前。
+
+    同周期可以有多版（换了数据、改了口径），所以这里不按周期去重。`version`
+    按生成先后从 1 递增，翻页时用 `total - offset - index` 算，不会因为分页把
+    版本号算重。
+    """
+    ctx.require_perm("competitor:read")
+    target = _target(ctx, target_id)
+    rows, total = report_service.history(ctx.session, target.id, limit=limit, offset=offset)
+    return respond(
+        ctx,
+        {
+            "target_id": target.id,
+            "items": [
+                _report_summary(row, total - offset - index) for index, row in enumerate(rows)
+            ],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        },
+    )
+
+
+@router.get("/reports/{report_id}")
+def read_report(ctx: Ctx, report_id: str) -> dict:
+    """回放某一版报告。payload 是当时算出来的原文，不重算、不按今天的口径修订。
+
+    重算会让"上周给采购看的那份"变成另一份内容，而对面的 PDF 不会跟着变。
+    """
+    ctx.require_perm("competitor:read")
+    row = report_service.load(ctx.session, report_id)
+    if row is None:
+        raise not_found("竞品报告", report_id)
+    payload = dict(row.payload_json or {})
+    # 早期写入的 payload 里已有 report_id（生成时就带上了），这里只兜底
+    payload.setdefault("report_id", row.id)
+    return respond(ctx, payload)

@@ -2,6 +2,7 @@
 
 from core.imports import opening
 from core.imports.importer import (
+    COMPETITOR_SNAPSHOTS,
     LISTINGS,
     MAX_ROWS,
     OPENING_STOCK,
@@ -16,6 +17,7 @@ from core.imports.importer import (
 )
 
 __all__ = [
+    "COMPETITOR_SNAPSHOTS",
     "LISTINGS",
     "MAX_ROWS",
     "OPENING_STOCK",

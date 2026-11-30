@@ -15,6 +15,7 @@ from core.errors import invalid_argument, not_found
 from mock.world import (
     catalog_ops_seed,
     chain_seed,
+    competitor_seed,
     demo_ops,
     eventgen,
     fba_seed,
@@ -119,6 +120,10 @@ def reset(ctx: Ctx, payload: ResetRequest | None = None) -> dict:
             # 「调价是否落地」整块会静默消失。幂等，重复调用会整体跳过。
             # 必须排在 chain_seed 之后（上架会新增 listing，先跑会漏掉新 SKU）。
             **catalog_ops_seed.seed_catalog_ops(ctx.session, ctx.clock),
+            # 竞品报告：快照随数据集装（含在 `competitor_v1` 里），报告要等自家
+            # listing 建好才生成，否则 `price_gap` 全是 insufficient。
+            # 数据集不含竞品时库里没有 comp_target，这一步自然返回 0。
+            **competitor_seed.seed_competitor_reports(ctx.session, ctx.clock),
         }
     return respond(ctx, result)
 

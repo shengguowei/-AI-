@@ -166,7 +166,14 @@ def test_import_bad_rows_block_commit(client, reset):
 
 def test_import_template_and_specs(client):
     specs = client.get("/api/v1/imports/specs").json()["data"]["items"]
-    assert {item["kind"] for item in specs} == {"partners", "listings", "opening_stock"}
+    # 集合写死是有意的：漏挂一个 kind，前端"数据导入"页就少一种模板，
+    # 而那种缺失不会报错。新增类型时在这里补一行。
+    assert {item["kind"] for item in specs} == {
+        "partners",
+        "listings",
+        "opening_stock",
+        "competitor_snapshots",
+    }
 
     template = client.get("/api/v1/imports/template/partners")
     assert template.status_code == 200

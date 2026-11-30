@@ -36,6 +36,7 @@ from apps.api.routers import (
     catalog,
     catalog_ops,
     chain,
+    competitors,
     discrepancy,
     events,
     exports,
@@ -549,6 +550,8 @@ def create_app() -> FastAPI:
         # 本身不产生业务单据，所以放在所有业务路由之后注册。
         review.router,
         operations.router,
+        # 竞品分析：只读自家 Listing 的价格做对比，不产生业务单据；放在运营域之后
+        competitors.router,
         service.router,
         finance.router,
         finance_ops.router,
