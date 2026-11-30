@@ -1,0 +1,64 @@
+# 本机 staging 的外部依赖：PG + Redis。
+#
+# 为什么另起一份，而不是复用根目录的 docker-compose.yml：
+# 那份是**开发档**——SQLite、mock、单进程，端口与日常开发共用。staging 要的是
+# 「和生产一样的形状」：PG 而不是 SQLite、有 Redis 计数（多副本才谈得上共享）、
+# 数据落在独立目录。两者混用会让「本机绿、线上红」重新出现。
+#
+# 数据落在 data/staging/（已被 .gitignore 覆盖），删掉即重置：
+#   python scripts/staging.py down --purge
+#
+# 口令是固定值而不是随机值：这两条只有 127.0.0.1 能连，且不用于任何真实环境。
+# 真正需要随机的三个（AUTH_SECRET / 母钥 / METRICS_TOKEN）由 scripts/staging.py 生成。
+
+name: wh-agent-staging
+
+services:
+  pg:
+    image: postgres:15-alpine
+    container_name: wh-staging-pg
+    environment:
+      POSTGRES_USER: wh
+      POSTGRES_PASSWORD: wh_staging_pg
+      POSTGRES_DB: wh
+    # 端口只绑回环，且避开本机可能已有的 5432：staging 不该把别人的库顶掉。
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      # 连数据目录一起放进工作区：清空 data/staging/pg 等于把 staging 库重置，
+      # 不需要去 Docker 卷列表里找"到底是哪一个"。
+      - ../../data/staging/pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wh -d wh"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: wh-staging-redis
+    # 参数与 docker-compose.yml 的 wh-hub-redis 一致：noeviction + AOF 是硬要求，
+    # LRU 淘汰会把限流与幂等键删掉（前者防爆破失效，后者重复计费）。
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory-policy
+      - noeviction
+      - --save
+      - ""
+      - --requirepass
+      - wh_staging_redis
+    ports:
+      - "127.0.0.1:56379:6379"
+    volumes:
+      - ../../data/staging/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "wh_staging_redis", "--no-auth-warning", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped

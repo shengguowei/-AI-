@@ -36,6 +36,11 @@ python scripts/k8s_check.py          # 渲染 staging + prod 并静态断言
 python scripts/preflight.py          # 档位、母钥、备份、磁盘
 ```
 
+上线前还有一条**预发演练**：`python scripts/staging.py up` 会在本机起 PG + Redis、
+按 `APP_ENV=prod` 生成配置并迁移，然后 `staging.py preflight` / `staging.py smoke`
+分别回答"配置过不过得去"与"起来之后能不能响应"。这条路径的价值在
+"SQLite 上绿、PG 上红"那类问题——它们只在真 PG 上才现形。详见 `deploy/staging/README.md`。
+
 ## 3. 发现与处置
 
 ### 3.1 已修复（P0：会导致数据丢失或鉴权失效）
