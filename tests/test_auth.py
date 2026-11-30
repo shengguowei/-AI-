@@ -625,7 +625,10 @@ def test_builtin_admin_cannot_be_deleted(client, jwt_mode):
     token = _token_of(client, "admin")
     users = client.get("/api/v1/org/users", headers=_auth(token)).json()["data"]
     admin = next(item for item in users if item["username"] == "admin")
-    assert client.delete(f"/api/v1/org/users/{admin['user_id']}", headers=_auth(token)).status_code == 403
+    # 物理删号整体停用：内置 admin 也返回 410，并给出匿名化流程的替代路径
+    response = client.delete(f"/api/v1/org/users/{admin['user_id']}", headers=_auth(token))
+    assert response.status_code == 410
+    assert "privacy" in response.json()["error"]["details"]["request_flow"]
 
 
 # ---------------------------------------------------------------------------

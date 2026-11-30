@@ -232,6 +232,10 @@ class Settings:
     # 附件保留期：软删超过这么多天才允许物理清理。默认 180 天不是拍脑袋——
     # 平台纠纷与税务回查的窗口通常在一个财务年度内，删早了等于自证不了。
     file_retention_days: int = 180
+    # 个人信息删除请求的处理时限（天）。到期未完成转 expired，不能一直挂着。
+    privacy_request_days: int = 30
+    # 保留期表由法务提供，代码只读不写；未批准（approved=false）时一律阻挡删除。
+    privacy_retention_file: str = "deploy/privacy/retention.yaml"
     # ClamAV 的 clamd 地址。留空表示"没接杀毒"，此时只做内容嗅探（魔数校验）。
     # 之所以不打包一个内置扫描器：真正的病毒库比对不是靠正则能做出的东西，
     # 假杀毒比没有杀毒更危险——它会让人以为传上去的文件已经被检查过。
@@ -408,6 +412,8 @@ class Settings:
             storage_s3_region=os.getenv("STORAGE_S3_REGION", "").strip(),
             storage_s3_endpoint=os.getenv("STORAGE_S3_ENDPOINT", "").strip(),
             file_retention_days=int(os.getenv("FILE_RETENTION_DAYS", "180")),
+            privacy_request_days=int(os.getenv("PRIVACY_REQUEST_DAYS", "30")),
+            privacy_retention_file=os.getenv("PRIVACY_RETENTION_FILE", "deploy/privacy/retention.yaml").strip(),
             clamav_host=os.getenv("CLAMAV_HOST", "").strip(),
             clamav_port=int(os.getenv("CLAMAV_PORT", "3310")),
             clamav_timeout_ms=int(os.getenv("CLAMAV_TIMEOUT_MS", "5000")),

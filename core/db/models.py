@@ -2918,3 +2918,69 @@ class PlatformCredential(Base):
     updated_by: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PrivacyRequest(Base):
+    """个人信息权利请求：导出与删除的受理、审批、执行全在这张表上。
+
+    为什么不能用邮件/工单代替：30 天时限要从**受理时间**算起，而"哪天算受理"
+    在邮件里是扯不清的；另外撤销、阻挡（法定保留期未到）也要有状态可查。
+    这张表只追加状态流转，不删除历史行——它自己就是删除动作的一部分证据。
+
+    `username_hash` 而不是明文：请求在主体被匿名化后仍需能关联回去，而明文用户名
+    会随删除一起消失。hash 用 STORE_TOKEN_KEY 作 pepper（见 core/privacy/identity.py），
+    普通 sha256 对用户名这种低熵值等于没做保护。
+    """
+
+    __tablename__ = "privacy_request"
+    __table_args__ = (
+        UniqueConstraint("request_no", name="uk_privacy_request_no"),
+        Index("ix_privacy_request_subject", "subject_id", "created_at"),
+        CheckConstraint(
+            "status IN ('received','approved','completed','blocked_retention','rejected','expired')",
+            name="ck_privacy_request_status",
+        ),
+    )
+
+    id: Mapped[str] = _id()
+    request_no: Mapped[str] = mapped_column(String(32))
+    # 主体以 user_id 为准：username 会被匿名化，不能当长期键。
+    subject_id: Mapped[str] = mapped_column(String(32))
+    username_hash: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16))  # export / erase
+    status: Mapped[str] = mapped_column(String(24), default="received", server_default="received")
+    legal_basis: Mapped[str] = mapped_column(String(64), default="")
+    # 处理说明：保留义务与删除冲突时，法务口径写在这里，不让研发临场判断。
+    reason: Mapped[str | None] = mapped_column(Text)
+    evidence: Mapped[Any | None] = mapped_column(JSONType, default=dict)
+    handler: Mapped[str] = mapped_column(String(64), default="")
+    approver: Mapped[str | None] = mapped_column(String(64))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 命中保留义务时记录"最早可删日"，到期前一律 blocked_retention。
+    retention_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ErasedIdentity(Base):
+    """已注销用户名台账：防止注销后的用户名被另一个人注册冒用。
+
+    匿名化会把 `app_user.username` 腾出来；`create_user()` 只查那张表的话，
+    原用户名立刻可以重新注册，而历史流水里的同名操作看上去就成了新人的行为。
+    这里只存带 pepper 的 hash，不存明文——台账本身不该成为新的个人信息副本。
+    """
+
+    __tablename__ = "erased_identity"
+    __table_args__ = (
+        UniqueConstraint("username_hash", name="uk_erased_identity_hash"),
+        Index("ix_erased_identity_erased_at", "erased_at"),
+    )
+
+    id: Mapped[str] = _id()
+    username_hash: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[str] = mapped_column(String(32))
+    request_no: Mapped[str] = mapped_column(String(32))
+    erased_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -17,7 +17,7 @@ from apps.api.deps import Ctx
 from apps.api.envelope import respond
 from core.auth import service
 from core.auth.password import validate_password_strength
-from core.errors import invalid_argument
+from core.errors import gone, invalid_argument
 
 router = APIRouter(prefix="/org", tags=["org"])
 
@@ -127,9 +127,17 @@ def update_user(user_id: str, payload: UpdateUserRequest, ctx: Ctx) -> dict:
 
 @router.delete("/users/{user_id}")
 def delete_user(user_id: str, ctx: Ctx) -> dict:
+    """物理删号已停用，保留路由只为给老调用方一个明确的 410 与替代路径。
+
+    直接删行会把审计链上的 decision_by 变成悬空用户名，还会把用户名腾出来
+    让别人注册冒用。账号注销一律走 /privacy 的申请→批准→匿名化流程。
+    """
     ctx.require_perm("user:manage")
-    service.delete_user(ctx.session, user_id, actor=ctx.actor)
-    return respond(ctx, {"deleted": user_id})
+    raise gone(
+        "账号物理删除已停用",
+        "请走个人信息删除流程：申请 → 批准 → 执行匿名化；历史单据保留操作人 id",
+        request_flow="POST /api/v1/privacy/requests → POST /api/v1/privacy/requests/{no}/approve → POST /api/v1/privacy/erase",
+    )
 
 
 @router.post("/users/{user_id}/reset-password")

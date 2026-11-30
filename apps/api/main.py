@@ -57,6 +57,7 @@ from apps.api.routers import (
     ops_center,
     orders_ops,
     org,
+    privacy,
     purchasing,
     replenishment,
     returns,
@@ -572,6 +573,8 @@ def create_app() -> FastAPI:
         # 批量导入 / 单据导出：补「客户上线第一天导数据」与「单据落地成文件」两个缺口
         imports.router,
         exports.router,
+        # 个人信息权利：导出按主体（不是按业务单据），删除走申请/批准/执行三步
+        privacy.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

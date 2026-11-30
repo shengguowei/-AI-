@@ -14,7 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-TEST_DB = ROOT / "data" / "test.db"
+# 默认 test.db；受管环境下旧库可能删不掉（回收站不可用），
+# 用 WH_TEST_DB_NAME 指定一个新文件名即可隔离，不必和清理机制较劲。
+TEST_DB = ROOT / "data" / os.environ.get("WH_TEST_DB_NAME", "test.db")
 TEST_FILES = ROOT / "data" / "_test_uploads"
 # 默认 SQLite；设 WH_TEST_DATABASE_URL 可让整套用例跑在 PostgreSQL 上（CI 的 pg job 用）。
 # 这层开关不是"顺便支持一下"：SQLite 与 PG 在并发写、NULL 排序、类型严格度上完全不同，
@@ -80,8 +82,18 @@ def _clean() -> None:
     else:
         for suffix in ("", "-wal", "-shm"):
             path = Path(str(TEST_DB) + suffix)
-            if path.exists():
+            if not path.exists():
+                continue
+            try:
                 path.unlink()
+            except OSError:
+                # 某些受管环境禁用了删除（回收站不可用），unlink 会 fail-closed。
+                # 让开旧文件、用新文件建库即可；改名同样失败时至少不要让整个
+                # 套件停在夹具上——那会让"环境能力不足"看起来像"代码坏了"。
+                try:
+                    os.replace(path, str(path) + ".old")
+                except OSError:
+                    print(f"[conftest] 旧测试库无法移走：{path}")
     # 上次跑崩留下的附件也清掉，否则按 ULID 命名的文件会一直累积。
     if TEST_FILES.exists():
         shutil.rmtree(TEST_FILES, ignore_errors=True)
