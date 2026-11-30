@@ -86,7 +86,7 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 | SLO 数值与错误预算 | 指标（成功率 / P95 / 工具失败率）已经能取，但"99.5% 还是 99.9%"是业务承诺，不该由代码猜 | 上线后按真实流量定基线 |
 | 日志聚合与 trace 后端 | 现状是 JSON 写 stdout + span 落库（写库失败才落 `spans_spill.jsonl`），接 Loki/Jaeger 是选型问题 | 有集群后按现有日志平台接入 |
 | 附件改对象存储 | RWX PVC 已解决"丢"与"跨副本读不到"，对象存储是成本与扩展性优化 | 附件超过 50 GiB 或跨区域时 |
-| 数据导出/删除权（个保法、GDPR） | 涉及产品流程与法务口径，不是纯技术动作 | 面向欧盟/境内个人用户正式运营前必须补 |
+| 数据导出/删除权（个保法、GDPR） | 涉及产品流程与法务口径，不是纯技术动作 | 代码侧已补齐（§3.5 F）；保留期表待法务提供并签字，签字前删除请求一律阻挡 |
 | 混沌与故障演练常态化 | 已有 7 类故障注入与场景回放，但没有定期演练机制 | 有值班表之后按月做 |
 
 补法见 3.5，每项都写了"怎么算做完"，避免改完不知道算不算完。
@@ -103,7 +103,9 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
       ——代码侧已就位，接采集器与 trace 后端属外部条件
 - [x] **E 附件对象存储**（前置：容量触发）：新增 `S3FileStore` + 两处流式改造
       ——代码与测试就位，切换需要桶、凭据与 `WITH_S3=1` 的镜像
-- [ ] **F 数据导出/删除权**（前置：法务口径）：新增两个接口 + `PrivacyRequest` 表
+- [x] **F 数据导出/删除权**（前置：法务口径）：四个接口 + `PrivacyRequest` / `ErasedIdentity` 两张表
+      ——代码与测试就位；`deploy/privacy/retention.yaml` 当前是空表（`approved=false`），
+      **删除请求一律停在 `blocked_retention`**，法务文件到位并签字后才生效
 - [ ] **G 混沌演练常态化**（前置：值班表）：每月 staging 演练 + 记录
 
 #### A. 依赖版本锁定
@@ -292,6 +294,13 @@ python scripts/preflight.py          # 档位、母钥、备份、磁盘
 现状：`/exports/*` 是**业务单据**导出（`finance:read`），不是按人导出；`AppUser` 有 `status` 与
 `token_version`，但没有任何删除路径。个保法/GDPR 要的是"以主体为键"的导出与删除。
 
+**已实现（与下面原方案的差异）**：做成四个接口而不是两个——`POST /privacy/requests` 受理、
+`POST /privacy/requests/{no}/approve` 批准、`POST /privacy/erase` 执行、`GET /privacy/export` 导出；
+批准人按 `user_id` 校验，不得与受理人相同。新增 `ErasedIdentity` 台账（第二张表），
+防止注销用户名被重新注册冒用；原 `DELETE /org/users/{id}` 改为 410 并指向新流程——
+它此前能物理删号，是删除权的后门。历史流水里的用户名库里保留（审计链有哈希），
+查询接口按台账显示为"已注销用户"。保留期表未获法务签字时一律阻挡删除。
+
 1. `GET /privacy/export?subject=<username>`：导出该账号档案、以其为操作人的 `ActionLog` / `AgentRun` /
    `Approval`、其上传的附件清单；打 zip 带 `manifest.json`（含条数），导出动作本身写审计链。
 2. `POST /privacy/erase`：**不是 `DELETE FROM`**，是匿名化 + 停用——`username` / `display_name` / `email`
@@ -409,4 +418,5 @@ curl -fsS https://<域名>/api/v1/health            # service=wh-agent、version
 | K8s 渲染与断言 | `staging` PASS（12 份资源）；`prod` PASS（15 份资源）；`--strict` 仅剩 7 个占位符提醒（等真实密钥） |
 | 上线自检 | 本机（`APP_ENV=local`）跑出 6 PASS / 2 WARN / 0 FAIL，如实反映"这是本地环境"，不伪装通过 |
 | 预发演练 | staging（`APP_ENV=prod` + 真 PG + 真中台）：`--strict` **5 PASS / 1 WARN / 0 FAIL**；六项冒烟全过，其中模型调用 `DEGRADED=false`、中台流水有对应 `request_id`。余下 1 条 WARN 是 `ADAPTER_MODE=mock`，只能靠真实平台凭证消除 |
+| 个人信息权利（F） | 15 条定向测试通过：manifest 条数与 sha256 一致、匿名化后旧用户名不可注册、审计链原文保留而查询显示"已注销"、保留期未批准时阻挡、受理/批准权限分离；SQLite 与 PG 均可建出两张新表。**未验收项**：法务保留期表尚未提供，当前所有删除请求按设计阻挡 |
 | 未覆盖 | 未连集群：K8s 为渲染后静态断言；多副本行为（共享附件、跨副本令牌）仍需第 5 节条件 4 在集群里复核 |
