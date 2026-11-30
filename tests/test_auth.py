@@ -642,26 +642,26 @@ EXPECTED_MENUS: dict[str, set[str]] = {
         "workbench", "company", "replenishment", "discrepancy", "aging", "returns",
         "approval", "purchase", "logistics", "promotion", "service", "finance",
         "users", "roles", "mock", "observability", "fba", "review", "stock_ops",
-        "stores",
+        "stores", "knowledge",
     },
     "zhangwei": {
         "workbench", "company", "replenishment", "discrepancy", "aging", "returns",
         "approval", "purchase", "logistics", "promotion", "service", "finance",
-        "observability", "fba", "review", "stores",
+        "observability", "fba", "review", "stores", "knowledge",
     },
     "liuyang": {
         "workbench", "replenishment", "discrepancy", "aging", "returns", "approval",
-        "logistics", "review", "stock_ops",
+        "logistics", "review", "stock_ops", "knowledge",
     },
     "wangfang": {
         "workbench", "replenishment", "discrepancy", "aging", "returns", "approval",
         "review", "stock_ops",
     },
     "chenhao": {"workbench", "replenishment", "approval", "purchase", "logistics", "review"},
-    "zhaomin": {"workbench", "replenishment", "aging", "returns", "promotion", "fba", "review", "stores"},
-    "sunli": {"workbench", "returns", "service", "review"},
-    "zhouqiang": {"workbench", "aging", "approval", "purchase", "finance", "review"},
-    "wujun": {"workbench", "replenishment", "discrepancy", "purchase", "logistics", "fba", "review"},
+    "zhaomin": {"workbench", "replenishment", "aging", "returns", "promotion", "fba", "review", "stores", "knowledge"},
+    "sunli": {"workbench", "returns", "service", "review", "knowledge"},
+    "zhouqiang": {"workbench", "aging", "approval", "purchase", "finance", "review", "knowledge"},
+    "wujun": {"workbench", "replenishment", "discrepancy", "purchase", "logistics", "fba", "review", "knowledge"},
 }
 
 MENU_PERMISSION: dict[str, str] = {
@@ -689,6 +689,8 @@ MENU_PERMISSION: dict[str, str] = {
     # 店铺管理与「商品页面」分开：能看 Listing 不等于能看店铺授权是否还有效。
     # 对应 App.tsx 里 p43 的 permission。
     "stores": "store:read",
+    # 知识库（P44）：入口 knowledge:read，与路由级 require_any 四权限点对齐。
+    "knowledge": "knowledge:read",
 }
 
 

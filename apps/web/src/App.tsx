@@ -56,6 +56,7 @@ import {
   MoneyCollectOutlined,
   PayCircleOutlined,
   PercentageOutlined,
+  ReadOutlined,
   SwapOutlined,
   SyncOutlined,
   ApiOutlined,
@@ -116,6 +117,7 @@ const P40AiClosure = lazy(() => import("./pages/P40AiClosure"));
 const P41StockOps = lazy(() => import("./pages/P41StockOps"));
 const P42AiMonitor = lazy(() => import("./pages/P42AiMonitor"));
 const P43Stores = lazy(() => import("./pages/P43Stores"));
+const P44Knowledge = lazy(() => import("./pages/knowledge/KnowledgePage"));
 const F0Overview = lazy(() => import("./pages/finance/F0Overview"));
 const F1PayPool = lazy(() => import("./pages/finance/F1PayPool"));
 const F2Payments = lazy(() => import("./pages/finance/F2Payments"));
@@ -199,6 +201,7 @@ type PageKey =
   | "p41"
   | "p42"
   | "p43"
+  | "p44"
   | "f0"
   | "f1"
   | "f2"
@@ -620,6 +623,18 @@ const PAGES: PageDef[] = [
     permission: "store:read",
     desc: "多店铺授权状态与数据同步",
     render: () => <P43Stores />,
+  },
+  {
+    // 知识库是平台级能力，与导入、集成、监控同类，挂「组织与系统」而不是业务部门组；
+    // icon 用 ReadOutlined：BookOutlined 已被运营日志占用。
+    key: "p44",
+    module: "组织与系统",
+    group: "知识平台",
+    label: "知识库",
+    icon: <ReadOutlined />,
+    permission: "knowledge:read",
+    desc: "上传制度文档，提问带引用回答",
+    render: (_nav, _dept, tab) => <P44Knowledge initialTab={tab} />,
   },
   {
     key: "p30",
