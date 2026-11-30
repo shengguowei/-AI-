@@ -244,7 +244,14 @@ export default function P24Catalog({ initialTab }: { initialTab?: string }) {
       dataIndex: "price",
       width: 110,
       align: "right" as const,
-      render: (value: number, row: ListingRow) => <MoneyText value={`${value.toFixed(2)} ${row.currency}`} />,
+      // 币种不能拼进 `MoneyText` 的 value：它内部是 `Number(value)` 再格式化，
+      // 传 "48.10 USD" 会得到 NaN，整列售价显示成 "NaN"。金额与币种分两段渲染。
+      render: (value: number, row: ListingRow) => (
+        <Space size={4}>
+          <MoneyText value={Number(value).toFixed(2)} />
+          <Text type="secondary" style={{ fontSize: 12 }}>{row.currency}</Text>
+        </Space>
+      ),
     },
     {
       title: "可用库存",
