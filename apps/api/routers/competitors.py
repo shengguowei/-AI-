@@ -112,7 +112,12 @@ def list_targets(
     "页面按今天算窗口、数据停在两周前"这种看起来没数据、其实是窗口错了的情况。
     """
     ctx.require_perm("competitor:read")
-    query = ctx.session.query(CompetitorTarget).order_by(CompetitorTarget.created_at)
+    # 时间并列时必须带主键兜底：同一批导入的 target 往往 `created_at` 完全相同，
+    # 只按时间排时 SQLite 与 PG 给的顺序可以不一致，翻页会出现"这条看了两遍、
+    # 那条没出现"。id 是 ULID，本身单调，兜底同时也是稳定的展示序。
+    query = ctx.session.query(CompetitorTarget).order_by(
+        CompetitorTarget.created_at, CompetitorTarget.id
+    )
     if status:
         query = query.filter(CompetitorTarget.match_status == status)
     if own_sku:
@@ -221,7 +226,13 @@ def list_snapshots(
         if len(wanted) > MAX_EVIDENCE_IDS:
             raise invalid_argument(f"一次最多查询 {MAX_EVIDENCE_IDS} 条证据", max_ids=MAX_EVIDENCE_IDS)
         query = query.filter(CompetitorSnapshot.id.in_(wanted))
-    rows = query.order_by(CompetitorSnapshot.capture_date.desc()).limit(limit if not wanted else None).all()
+    # 与指标引擎同一口径：时间列带主键兜底，同日两条（一条已作废）时顺序才是确定的。
+    # 这里按倒序取「最近 N 天」，主键也跟着倒序，展示序与取数序一致。
+    rows = (
+        query.order_by(CompetitorSnapshot.capture_date.desc(), CompetitorSnapshot.id.desc())
+        .limit(limit if not wanted else None)
+        .all()
+    )
     return respond(ctx, {"items": [_snapshot_payload(row) for row in rows], "total": len(rows)})
 
 

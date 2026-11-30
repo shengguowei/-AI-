@@ -412,7 +412,10 @@ def load_points(session: Session, target_id: str, period_start: date, period_end
             CompetitorSnapshot.capture_date <= period_end,
             CompetitorSnapshot.superseded_at.is_(None),
         )
-        .order_by(CompetitorSnapshot.capture_date)
+        # 同日只可能有一条未作废快照（部分唯一索引保证），但作废行仍在库里；
+        # 时间列后面必须带主键兜底，否则"同一天两条"时 SQLite 与 PG 给的顺序
+        # 可以不同，指标会跟着两份不同的序列算出两个结果。
+        .order_by(CompetitorSnapshot.capture_date, CompetitorSnapshot.id)
     ).all()
     return [_point(row) for row in rows]
 
