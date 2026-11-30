@@ -176,3 +176,24 @@ def policy_search(ctx: Ctx, q: str = Query(..., min_length=1), top_k: int = 3) -
         ToolContext(session=ctx.session, clock=ctx.clock, settings=ctx.settings), query=q, top_k=min(top_k, 10)
     )
     return respond(ctx, {"query": q, "results": data, "quality_flag": source.quality_flag})
+
+
+@router.get("/knowledge")
+def knowledge_meta(ctx: Ctx) -> dict:
+    """知识库运行模式：前端 P44 用它驱动两件事，仅此而已。
+
+    1. `rag_embed_mode`：解析成**实际生效值**（auto → 配了 LLM 是 hub，否则 hashing）。
+       前端不该自己推断 llm_enabled——那是后端事实；如果在这里返回原始的 "auto"，
+       页面就得复制一遍 build_embedder 的判定逻辑，两处口径迟早漂移。
+    2. `rag_multi_tenant`：租户 Tab 的显隐依据。关着时前端**不渲染** Tab，
+       而不是渲染出来点进去吃 404——"资源不存在"不该以可点击的 Tab 形式出现。
+
+    不放 rag_max_chunks 之类的运行参数：那些是容量事实，页面层不拿它做判断，
+    503 时后端错误码自会说明原因。
+    """
+    settings = ctx.settings
+    embed_mode = settings.rag_embed_mode
+    if embed_mode == "auto":
+        # 与 build_embedder 的 auto 分支同一判定口径（embedding.py §build_embedder）
+        embed_mode = "hub" if settings.llm_enabled else "hashing"
+    return respond(ctx, {"rag_embed_mode": embed_mode, "rag_multi_tenant": settings.rag_multi_tenant})

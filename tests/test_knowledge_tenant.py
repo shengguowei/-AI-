@@ -400,3 +400,51 @@ class TestTenantIsolationUnit:
         assert scope.tenant_id == "default"
         with pytest.raises(AttributeError):
             scope.other = 1  # type: ignore[attr-defined]
+
+
+class TestKnowledgeMeta:
+    """GET /meta/knowledge：P44 前端的显隐与提示依据。
+
+    合同就两条：multi_tenant 开关如实回传；embed_mode 解析成**实际生效值**
+    （auto → llm_enabled ? hub : hashing），前端不复制判定逻辑。
+    """
+
+    def test_meta_default_mode(self, client):
+        data = client.get("/api/v1/meta/knowledge").json()["data"]
+        assert data["rag_multi_tenant"] is False
+        # 测试环境没配 LLM：auto 必须解析为 hashing，不能把原始配置值漏出去
+        assert data["rag_embed_mode"] == "hashing"
+
+    def test_meta_multi_tenant_on(self, client, patch_settings):
+        patch_settings(rag_multi_tenant=True)
+        data = client.get("/api/v1/meta/knowledge").json()["data"]
+        assert data["rag_multi_tenant"] is True
+
+    def test_meta_embed_mode_explicit_hashing(self, client, patch_settings):
+        patch_settings(rag_embed_mode="hashing")
+        data = client.get("/api/v1/meta/knowledge").json()["data"]
+        assert data["rag_embed_mode"] == "hashing"
+
+
+class TestKnowledgeMeta:
+    """GET /meta/knowledge：P44 前端的显隐与提示依据。
+
+    合同就两条：multi_tenant 开关如实回传；embed_mode 解析成**实际生效值**
+    （auto → llm_enabled ? hub : hashing），前端不复制判定逻辑。
+    """
+
+    def test_meta_default_mode(self, client):
+        data = client.get("/api/v1/meta/knowledge").json()["data"]
+        assert data["rag_multi_tenant"] is False
+        # 测试环境没配 LLM：auto 必须解析为 hashing，不能把原始配置值漏出去
+        assert data["rag_embed_mode"] == "hashing"
+
+    def test_meta_multi_tenant_on(self, client, patch_settings):
+        patch_settings(rag_multi_tenant=True)
+        data = client.get("/api/v1/meta/knowledge").json()["data"]
+        assert data["rag_multi_tenant"] is True
+
+    def test_meta_embed_mode_explicit_hashing(self, client, patch_settings):
+        patch_settings(rag_embed_mode="hashing")
+        data = client.get("/api/v1/meta/knowledge").json()["data"]
+        assert data["rag_embed_mode"] == "hashing"
