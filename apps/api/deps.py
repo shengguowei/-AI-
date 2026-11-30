@@ -89,6 +89,25 @@ class RequestCtx:
                 dept=self.dept,
             )
 
+    def require_real_user(self) -> str:
+        """要求 jwt 登录身份，返回真实 user_id。
+
+        dev / token 静态身份没有用户主键，不能拿空串去查用户表、成员表或写外键。
+        统一从这里拒绝，避免每个调用点各写一遍 `if not ctx.user_id`，把「鉴权模式
+        用错」误报成「资源不存在」或空结果。
+        """
+        if not self.user_id:
+            raise ApiError(
+                400,
+                "WH-400-JWT_REQUIRED",
+                "该操作需要 jwt 登录身份，dev/token 静态身份没有真实 user_id",
+                {
+                    "hint": "请先调用 POST /api/v1/auth/login 获取令牌，并以 Bearer 方式携带",
+                    "auth_mode": self.settings.auth_mode,
+                },
+            )
+        return self.user_id
+
     def has_perm(self, permission: str) -> bool:
         return self.settings.auth_mode == "dev" and self.is_admin or permission in self.permissions
 
@@ -391,16 +410,10 @@ def get_tenant_scope(ctx: Ctx, x_tenant: Annotated[str | None, Header()] = None)
         # 不存在 / 停用 / 不属于你：同一个 404，不给探测者任何区分度
         raise not_found("租户", code)
     if not (ctx.settings.auth_mode == "dev" and ctx.is_admin):
-        if ctx.settings.auth_mode != "jwt":
-            # dev/token 的非 admin 没有真实 user_id，membership 必然查不到。
-            # 此时回 404 会让调用方以为租户配错了；回 400 才能直接指出根因。
-            raise ApiError(
-                400,
-                "WH-400-JWT_REQUIRED",
-                "多租户模式要求 jwt 身份：dev/token 模式没有真实 user_id，无法校验租户成员资格",
-                {"hint": "请先调用 POST /api/v1/auth/login 获取令牌，并以 Bearer 方式携带"},
-            )
-        if not ctx.user_id or TenantScope.membership(ctx.session, code, ctx.user_id) is None:
+        # dev/token 静态身份没有真实 user_id，membership 必然查不到。
+        # 统一守卫直接回 400 并指向登录，避免把「鉴权模式用错」伪装成 404。
+        user_id = ctx.require_real_user()
+        if TenantScope.membership(ctx.session, code, user_id) is None:
             raise not_found("租户", code)
     return TenantScope(code)
 

@@ -280,6 +280,39 @@ class TestMultiTenantMode:
         assert resp.json()["error"]["code"] == "WH-404-NOT_FOUND"
 
 
+class TestRequestCtxGuard:
+    """`require_real_user()` 是静态身份与真实用户身份的唯一分界线。"""
+
+    def _ctx(self, **fields):
+        from apps.api.deps import RequestCtx
+
+        defaults = {
+            "session": None,
+            "clock": None,
+            "settings": get_settings(),
+            "actor": "svc-static",
+            "role": "viewer",
+            "trace_id": "TR-GUARD",
+        }
+        defaults.update(fields)
+        return RequestCtx(**defaults)
+
+    def test_static_identity_rejected_with_jwt_required(self):
+        """dev/token 的 user_id 为空：统一 400，不给空串流进下游查询。"""
+        from core.errors import ApiError
+
+        with pytest.raises(ApiError) as exc:
+            self._ctx().require_real_user()
+        assert exc.value.status_code == 400
+        assert exc.value.code == "WH-400-JWT_REQUIRED"
+        assert "jwt" in exc.value.message
+        assert "login" in exc.value.details["hint"]
+
+    def test_jwt_identity_returns_real_user_id(self):
+        """jwt 身份带真实 user_id：守卫只校验、不改写身份。"""
+        assert self._ctx(user_id="USR-GUARD-1", role="wh_manager").require_real_user() == "USR-GUARD-1"
+
+
 class TestTenantIsolationUnit:
     """G2 单元级：TenantScope 构造的语句逐条带租户谓词（SQLite 没有 RLS，
     应用层谓词必须显式断言——方案 §12 限制 5）。"""
