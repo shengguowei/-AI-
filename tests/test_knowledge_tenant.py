@@ -214,6 +214,19 @@ class TestMultiTenantMode:
         resp = client.post("/api/v1/knowledge/tenants", json={"name": "重复", "code": TENANT_A})
         assert resp.status_code == 409
 
+    def test_create_duplicate_code_normalized_409(self, client, multi_tenant):
+        """查重必须用归一化后的编码：TN-0001 已存在时传小写 / 缺前缀的
+        变体也要 409——否则查重漏检，落库撞唯一键变 500。"""
+        for variant in ("tn-0001", "0001", "TN-0001", "tn-0001 "):
+            resp = client.post("/api/v1/knowledge/tenants", json={"name": "重复", "code": variant})
+            assert resp.status_code == 409, (variant, resp.text)
+
+    def test_create_tenant_code_gets_prefix(self, client, multi_tenant):
+        """缺前缀的编码自动补 TN-，与查重同一形态（normalize_tenant_code）。"""
+        resp = client.post("/api/v1/knowledge/tenants", json={"name": "补前缀", "code": "9001"})
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["data"]["code"] == "TN-9001"
+
     def test_disabled_tenant_404(self, client, multi_tenant):
         """停用的租户对所有人都是 404（包括 admin）——停用即关门。"""
         from core.db.models import KbTenant

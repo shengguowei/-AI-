@@ -213,7 +213,13 @@ class TestG3Assertion:
         assert exc_info.value.code == "WH-500-TENANT_VIOLATION"
 
     def test_blocked_query_recorded(self, client, monkeypatch):
-        """G3 拦下的查询按 blocked=True 落 kb_query_log——生产告警的数据源。"""
+        """G3 拦下的查询按 blocked=True 落 kb_query_log——生产告警的数据源。
+
+        回归口径：service 必须**自己提交**这条审计。HTTP 层上 middleware
+        对 500 一律回滚 session（deps.finalize_request），审计行若不提前
+        commit 就会跟 500 一起被回滚——所以这里断言"不手工 commit 也查
+        得到"，修一个"service 落了库、HTTP 层却永远看不到"的暗坑。
+        """
         _seed(client)
         real_stmt = TenantScope.ready_chunks_stmt
         rows_scope = TenantScope("default")
@@ -238,7 +244,7 @@ class TestG3Assertion:
                     settings=get_settings(), embedder=embedder,
                     actor="pytest", clock=clock,
                 )
-            db.commit()
+            # 故意不 commit——审计行由 service 内部提前提交
 
         from core.db.models import KbQueryLog
 
