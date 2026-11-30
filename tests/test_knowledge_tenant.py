@@ -103,6 +103,15 @@ def jwt_multi_tenant(client, patch_settings):
     yield {"headers": headers, "user_id": user_id}
 
 
+@pytest.fixture()
+def jwt_admin_headers(client, patch_settings):
+    """多租户 + jwt 平台管理员，用于验证租户管理入口的真实 user_id 守卫。"""
+    patch_settings(rag_multi_tenant=True, auth_mode="jwt")
+    login = client.post("/api/v1/auth/login", json={"username": "admin", "password": "Demo@2026"})
+    assert login.status_code == 200, login.text
+    return {"Authorization": f"Bearer {login.json()['data']['token']}"}
+
+
 def _upload_as(client, tenant: str, content: str):
     return client.post(
         "/api/v1/knowledge/documents",
@@ -246,6 +255,39 @@ class TestMultiTenantMode:
         )
         assert resp.status_code == 400, resp.text
         assert resp.json()["error"]["code"] == "WH-400-JWT_REQUIRED"
+
+    def test_dev_admin_can_still_manage_tenants(self, client, multi_tenant):
+        """dev admin 的平台管理员豁免与 G1 一致，Bootstrap 路径不能被守卫挡死。"""
+        assert client.get("/api/v1/knowledge/tenants").status_code == 200
+        created = client.post(
+            "/api/v1/knowledge/tenants", json={"name": "租户丙", "code": "TN-0003"}
+        )
+        assert created.status_code == 201, created.text
+
+    def test_token_static_admin_cannot_manage_tenants(self, client, patch_settings):
+        """token 静态身份即便角色 admin 也没有 user_id，租户管理入口必须拒绝。"""
+        patch_settings(
+            rag_multi_tenant=True,
+            auth_mode="token",
+            api_tokens=(("tk-tenant-admin", "admin", "svc-admin"),),
+        )
+        resp = client.get(
+            "/api/v1/knowledge/tenants",
+            headers={"Authorization": "Bearer tk-tenant-admin"},
+        )
+        assert resp.status_code == 400, resp.text
+        body = resp.json()["error"]
+        assert body["code"] == "WH-400-JWT_REQUIRED"
+        assert "jwt" in body["message"]
+
+    def test_jwt_admin_can_manage_tenants(self, client, jwt_admin_headers):
+        """jwt 平台管理员带真实 user_id：租户管理入口放行。"""
+        created = client.post(
+            "/api/v1/knowledge/tenants",
+            json={"name": "租户丙", "code": "TN-0003"},
+            headers=jwt_admin_headers,
+        )
+        assert created.status_code == 201, created.text
 
     def test_jwt_real_member_can_access(self, client, jwt_multi_tenant):
         """jwt + 真实 user_id + 成员关系：隔离不能误伤合法成员。"""

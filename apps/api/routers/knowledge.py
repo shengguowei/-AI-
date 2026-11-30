@@ -47,6 +47,11 @@ def _require_multi_tenant(ctx: Ctx) -> None:
         # 404 而不是 403：单租户部署里"租户管理"这个资源根本不存在，
         # 权限对不对是它存在之后才谈的事。
         raise not_found("租户管理", "knowledge/tenants")
+    # 租户管理会写 kb_tenant / kb_tenant_user，必须能落到真实 user_id。
+    # dev admin 与 G1 一样按平台管理员豁免；token 静态身份即便角色是 admin
+    # 也没有用户主键，不能靠 actor 字符串冒充。
+    if not (ctx.settings.auth_mode == "dev" and ctx.is_admin):
+        ctx.require_real_user()
 
 # 上传接受的范围是"解析器能吃"的格式（chunker.PARSABLE_EXTS），
 # 与附件体系的 ALLOWED_EXTENSIONS 有意不同：这里收的是知识语料，
