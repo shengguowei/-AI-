@@ -413,6 +413,8 @@ P0 ──► P1 ──► P2
 
 ### 遗留到 P1/P2
 
-- P1：中台 `POST /v1/embeddings`、`kb_tenant_user` 与 jwt 用户打通（dev/token 模式无 user_id）、
-  跨租户"全局问答"（若评审要）、文档 `store_scope` 过滤（§12 限制 3 的泄漏面）。
+- P1：中台 `POST /v1/embeddings`、dev/token 身份绑定租户（当前多租户只允许 jwt，
+  dev 非 admin / token 身份回 400 `WH-400-JWT_REQUIRED`；要支持静态身份需先解决
+  user_id 映射，不能拿 actor 字符串直接当 user_id）、跨租户"全局问答"（若评审要）、
+  文档 `store_scope` 过滤（§12 限制 3 的泄漏面）。
 - P2：pgvector + HNSW、混合检索 + RRF、rerank、embedding 缓存、重建断点续跑、独立 worker 队列。
