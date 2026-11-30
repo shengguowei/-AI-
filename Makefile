@@ -1,10 +1,12 @@
 # 仓储模块 AI Agent —— 单一入口
-# 说明：Windows 下若没有 make，用等价命令 `python scripts/dev.py <target>`，见 README。
+# 说明：Windows 下若没有 make，直接跑对应脚本（`python scripts/preflight.py`、
+# `python scripts/audit.py`、`python scripts/slo_baseline.py` …），参数与下面各目标里的一致。
 
 PY ?= .venv/Scripts/python.exe
 API ?= .venv/Scripts/python.exe -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
+DAYS ?= 14
 
-.PHONY: help install start stop status dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci eval-gate eval-schedule clean k8s-check k8s-check-strict k8s-render preflight preflight-strict audit
+.PHONY: help install start stop status dev seed reset migrate test verify lint invariants demo web build-web scan alerts obs backup ci eval-gate eval-schedule clean k8s-check k8s-check-strict k8s-render preflight preflight-strict audit slo-baseline
 
 help:
 	@echo "start       一键启动（自检环境 + 端口避让 + 打开浏览器），等同双击 启动.bat"
@@ -30,6 +32,7 @@ help:
 	@echo "backup      备份数据库到 data/backups（附带完整性校验与 manifest）"
 	@echo "ci          本地跑一遍完整 CI（ruff + 契约 + 测试 + 验收 + 前端构建）"
 	@echo "audit       依赖漏洞审计（基线外即失败；基线豁免带复核日期）"
+	@echo "slo-baseline  SLO 基线：实测分布 + 逐日表 + 建议目标值（上线两周后定目标用）"
 	@echo "eval-gate   AI 评测门禁：跑样本集并与基线对比，block 时退出 1（CI 用）"
 	@echo "eval-schedule 定时评测：trigger=schedule 落库，block 时发告警"
 	@echo "drill       用最近一份备份演练迁移（补列/补索引/回填 + 行数核对 + 幂等）"
@@ -108,6 +111,10 @@ ci:
 # 审计要联网拉漏洞库；离线时用 `python scripts/audit.py --check-expiry` 只校验基线。
 audit:
 	uv run --locked --with pip-audit $(PY) scripts/audit.py
+
+# 上线满两周后用来定 SLO 目标值：出实测分布 + 建议值，见 SLO.md §5。
+slo-baseline:
+	$(PY) scripts/slo_baseline.py --days $(DAYS)
 
 eval-gate:
 	$(PY) scripts/eval_gate.py
