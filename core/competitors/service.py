@@ -84,7 +84,10 @@ def preflight_rows(rows: Sequence[dict[str, Any]], today: date) -> tuple[list[di
         # 每条问题带 `rule`：导入接口会把第一个 rule 透传到错误封套里，
         # 前端才能按规则给不同的修复提示，而不是笼统的"这一行不对"。
         problems: list[tuple[str, Any, str, str]] = []
-        currency = str(row.get("currency") or "USD").strip().upper()
+        # 不做 `.upper()`：币种的大小写是数据问题，不是显示问题。放行 "usd" 会让库里
+        # 出现两种写法，而采集端口的契约要求原样透传大写三字母（01_方案.md §4.2）——
+        # 入口挡住它，下游就不必替入口纠错。
+        currency = str(row.get("currency") or "USD").strip()
         if currency != "USD":
             problems.append(
                 ("currency", currency, "币种只支持 USD，跨币种比价需先换算口径", "COMP-CURRENCY")
@@ -114,8 +117,18 @@ def preflight_rows(rows: Sequence[dict[str, Any]], today: date) -> tuple[list[di
     return ok, errors
 
 
-def commit_snapshots(session: Session, clock, rows: Sequence[dict[str, Any]], actor: str = "") -> dict[str, Any]:
-    """整批写入快照。撞键即整批失败——"导了一半"比"一条没导"更难收拾。"""
+def commit_snapshots(
+    session: Session,
+    clock,
+    rows: Sequence[dict[str, Any]],
+    actor: str = "",
+    source: str = "manual_csv",
+) -> dict[str, Any]:
+    """整批写入快照。撞键即整批失败——"导了一半"比"一条没导"更难收拾。
+
+    `source` 记的是采集器的 `name`（`core/competitors/collect/` 的端口约定），
+    默认 `manual_csv` 与 P0 行为一致。它同时是排障入口："这行数据哪来的"。
+    """
     if not rows:
         raise rule_violation("没有可导入的有效行")
 
@@ -202,7 +215,7 @@ def commit_snapshots(session: Session, clock, rows: Sequence[dict[str, Any]], ac
                 has_video=_yes_no(row.get("has_video")),
                 has_aplus=_yes_no(row.get("has_aplus")),
                 title_len=row.get("title_len"),
-                source="manual_csv",
+                source=source,
                 imported_by=actor,
                 imported_at=now,
                 note=row.get("note"),

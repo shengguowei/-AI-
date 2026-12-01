@@ -31,6 +31,11 @@ BUILTIN_ROLES: tuple[str, ...] = (
     "log_coordinator",
 )
 
+# 与 core/competitors/collect/registry.py 的 COLLECTORS 保持一致。
+# 这里不直接 import，理由与 BUILTIN_ROLES 相同：配置层保持零业务依赖。
+# 不一致会被 tests/test_competitor_collector_contract.py 抓到——同一套办法，同一个坑。
+KNOWN_COLLECTORS: tuple[str, ...] = ("manual_csv", "http_api", "rpa")
+
 
 def _load_env_file(path: Path) -> None:
     if not path.exists():
@@ -301,6 +306,10 @@ class Settings:
     # 3000——超过直接 503 RAG_SCALE_EXCEEDED，**不静默变慢**。
     rag_max_chunks: int = 50000
     rag_max_chunks_no_numpy: int = 3000
+    # 竞品采集器的启用清单（COMPETITOR_COLLECTORS，逗号分隔）。默认只开人工 CSV。
+    # 新部署不配置这一行时，即使仓库里已经有抓取实现，也不会跑起来——采集违规的代价
+    # （封号、法务）落在业务侧，所以"默认关闭、显式开启"是唯一可接受的默认值。
+    competitor_collectors: tuple[str, ...] = ("manual_csv",)
     root: Path = field(default_factory=lambda: ROOT)
 
     @property
@@ -407,6 +416,11 @@ class Settings:
             rag_embed_batch=int(os.getenv("RAG_EMBED_BATCH", "64")),
             rag_max_chunks=int(os.getenv("RAG_MAX_CHUNKS", "50000")),
             rag_max_chunks_no_numpy=int(os.getenv("RAG_MAX_CHUNKS_NO_NUMPY", "3000")),
+            competitor_collectors=tuple(
+                item.strip()
+                for item in os.getenv("COMPETITOR_COLLECTORS", "manual_csv").split(",")
+                if item.strip()
+            ),
             mock_latency_ms=int(os.getenv("MOCK_LATENCY_MS", "0")),
             app_env=os.getenv("APP_ENV", "local").strip().lower(),
             docs_enabled=_docs_enabled(os.getenv("APP_ENV", "local").strip().lower()),
@@ -501,6 +515,13 @@ class Settings:
             problems.append("AUTH_MODE=dev 需要同时设置 WH_ALLOW_DEV_AUTH=1 才允许启动")
         if self.adapter_mode not in ("mock", "live", "hybrid"):
             problems.append(f"ADAPTER_MODE 非法：{self.adapter_mode}")
+        unknown_collectors = [name for name in self.competitor_collectors if name not in KNOWN_COLLECTORS]
+        if unknown_collectors:
+            # 拼错的名字不能"静默等于没配"：那会让人以为采集开着，实际一个都没跑。
+            problems.append(
+                f"COMPETITOR_COLLECTORS 含未注册的采集器：{', '.join(unknown_collectors)}"
+                f"（可用：{', '.join(KNOWN_COLLECTORS)}）"
+            )
         if self.llm_enabled and not self.llm_api_key:
             problems.append("配了 LLM_BASE_URL/LLM_MODEL 但没有 LLM_API_KEY")
         if self.rate_limit_per_minute <= 0:

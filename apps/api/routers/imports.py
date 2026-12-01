@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 from typing import Annotated
 
@@ -22,6 +23,7 @@ from apps.api import audit
 from apps.api.deps import Ctx
 from apps.api.envelope import respond
 from core.competitors import service as competitor_service
+from core.competitors.collect import ingest as competitor_collect
 from core.db.models import AppFile
 from core.db.sequence import format_code, next_value
 from core.errors import invalid_argument, rule_violation
@@ -191,10 +193,17 @@ def commit(
         counts["created"] = counts["created_batches"]
         counts["updated"] = 0
     elif spec.kind == "competitor_snapshots":
-        # 竞品快照同样不是 upsert：它是"某天的市场长这样"，重导同一天会覆盖历史观测。
-        # 撞键整批回滚的实现在 service 里，这里只负责把 actor 传下去。
-        counts = competitor_service.commit_snapshots(
-            ctx.session, ctx.clock, result.rows, actor=ctx.username or ctx.actor
+        # 走采集端口（core/competitors/collect/）：manual_csv 适配器负责把行包装成
+        # RawCapture，桥接层按竞品分组取数、校验契约、再整批提交。
+        # 端口在这里的直接收益不是"能抓网"（那还早），而是把"数据从哪来"与"怎么落库"
+        # 拆成了两件事——将来接官方 API 时，这一段与下面的留档一行都不用改。
+        # 幂等键取文件内容摘要：同一份文件重跑得到同一个键，适配器不得掺时间戳。
+        counts = competitor_collect.commit_rows(
+            ctx.session,
+            ctx.clock,
+            result.rows,
+            actor=ctx.username or ctx.actor,
+            idempotency_key=hashlib.sha256(content).hexdigest()[:16],
         )
     else:
         counts = import_service.apply_rows(ctx.session, ctx.clock, spec, result.rows)
