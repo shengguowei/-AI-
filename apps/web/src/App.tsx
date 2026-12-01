@@ -118,6 +118,7 @@ const P41StockOps = lazy(() => import("./pages/P41StockOps"));
 const P42AiMonitor = lazy(() => import("./pages/P42AiMonitor"));
 const P43Stores = lazy(() => import("./pages/P43Stores"));
 const P44Knowledge = lazy(() => import("./pages/knowledge/KnowledgePage"));
+const P45CompetitorBoard = lazy(() => import("./pages/P45CompetitorBoard"));
 const F0Overview = lazy(() => import("./pages/finance/F0Overview"));
 const F1PayPool = lazy(() => import("./pages/finance/F1PayPool"));
 const F2Payments = lazy(() => import("./pages/finance/F2Payments"));
@@ -202,6 +203,7 @@ type PageKey =
   | "p42"
   | "p43"
   | "p44"
+  | "p45"
   | "f0"
   | "f1"
   | "f2"
@@ -623,6 +625,19 @@ const PAGES: PageDef[] = [
     permission: "store:read",
     desc: "多店铺授权状态与数据同步",
     render: () => <P43Stores />,
+  },
+  {
+    // 竞品看板用 competitor:read 而不是 listing:read：能改 Listing 的人不一定有
+    // 竞品观测的读取权限，反过来财务角色也不该因为能看报表就看到竞品池。
+    // 四块数据由 /competitors/board 一次给，权限点与该端点的 require_perm 对齐。
+    key: "p45",
+    module: "商品与运营",
+    group: "竞品分析",
+    label: "竞品看板",
+    icon: <DashboardOutlined />,
+    permission: "competitor:read",
+    desc: "优先跟进 / 价格走势 / 评论评分 / 覆盖新鲜度（四块）",
+    render: () => <P45CompetitorBoard />,
   },
   {
     // 知识库是平台级能力，与导入、集成、监控同类，挂「组织与系统」而不是业务部门组；

@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
+from core.competitors import board as board_service
 from core.competitors import daily as daily_service
 from core.competitors import metrics as metric_engine
 from core.competitors import pool as pool_service
@@ -471,6 +472,32 @@ def competitor_pool(
             limit=limit,
         ),
     )
+
+
+@router.get("/board")
+def competitor_board(
+    ctx: Ctx,
+    window: int = Query(
+        default=board_service.BOARD_WINDOW_DAYS, ge=1, description="榜单与曲线共用的窗口天数"
+    ),
+    marketplace: str | None = Query(default=None, description="站点过滤，如 US"),
+    curve_limit: int = Query(
+        default=board_service.DEFAULT_CURVE_LIMIT, ge=1, description="画几只榜首竞品的曲线（最多 10）"
+    ),
+) -> dict:
+    """站内竞品看板：一次给四块的数据（§9.1）。
+
+    只读、不落表、不写审计。`ranking` 与同参数 `/pool` 逐字段相等（复用同一个函数），
+    `series` 是榜首几只的逐日点，`freshness` 回答"这张图能不能信"。
+    缺口在库里没有行（§6.1），这里也不会补点——前端按日期补横轴刻度、缺口填 `null`，
+    补的是刻度不是价格。
+    """
+    ctx.require_perm("competitor:read")
+    payload = board_service.build_board(
+        ctx.session, window_days=window, marketplace=marketplace, curve_limit=curve_limit
+    )
+    payload["generated_at"] = ctx.clock.now().isoformat()
+    return respond(ctx, payload)
 
 
 @router.post("/reports")
