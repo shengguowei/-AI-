@@ -20,6 +20,7 @@ from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
 from core.competitors import daily as daily_service
 from core.competitors import metrics as metric_engine
+from core.competitors import pool as pool_service
 from core.competitors import report as report_service
 from core.competitors import service as competitor_service
 from core.competitors.collect import jobs, registry
@@ -434,6 +435,42 @@ def rebuild_daily(ctx: Ctx, payload: DailyRebuildRequest | None = None) -> dict:
         },
     )
     return respond(ctx, result)
+
+
+@router.get("/pool")
+def competitor_pool(
+    ctx: Ctx,
+    window: int = Query(default=pool_service.POOL_WINDOW_DAYS, ge=1, description="窗口天数"),
+    marketplace: str | None = Query(default=None, description="站点过滤，如 US"),
+    match_status: str = Query(
+        default="confirmed", description="confirmed / pending / all，默认只排已确认的对手"
+    ),
+    limit: int = Query(default=pool_service.DEFAULT_LIMIT, ge=1, le=pool_service.MAX_LIMIT),
+) -> dict:
+    """竞品池排序：一次请求给出"今天先看谁"。
+
+    只读，**不落表也不写审计**：排序是派生视图，同一份日表在同一个窗口上反复算必须
+    得到同一个榜单；把它物化成一张表，就要为"日表重算后榜单过期"再造一套失效逻辑，
+    而算一次的成本只是几百行内存里的加减。
+
+    `items` 里每项都带 `parts` —— 这就是"分数可点开"：每项给原始物理量、得分、
+    权重、贡献值与证据快照 id，页面点开某项能看到"价格动作 100 分 × 0.35 = 35 分，
+    因为前半段中位价 28.60、后半段 25.60"。
+
+    `unranked` 单独列，不是排在队尾：数据不足以判断的竞品被排到最后，看起来就像
+    "它没什么威胁"，而事实是"还没看清"。
+    """
+    ctx.require_perm("competitor:read")
+    return respond(
+        ctx,
+        pool_service.rank_pool(
+            ctx.session,
+            window_days=window,
+            marketplace=marketplace,
+            match_status=match_status,
+            limit=limit,
+        ),
+    )
 
 
 @router.post("/reports")
