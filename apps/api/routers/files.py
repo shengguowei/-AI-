@@ -267,7 +267,12 @@ def storage_stats(ctx: Ctx) -> dict:
 
 @router.get("/stats/orphans", dependencies=[Depends(require_any("file:purge"))])
 def orphan_files(ctx: Ctx) -> dict:
-    """磁盘上有、库里没有的文件。默认只报告——"库里没记录"也可能是恢复顺序不对。"""
+    """磁盘上有、库里没有的文件。默认只报告——"库里没记录"也可能是恢复顺序不对。
+
+    `orphans` 只回前 50 条（孤儿多到几千条时整包返回会把接口拖死），
+    `orphan_count` 始终是全量计数。前 50 条按路径升序，也就是最旧的一批
+    ——`find_orphans()` 已经排好序，这里直接切，别在接口层再换顺序。
+    """
     report = purge_expired(ctx.session, _store(ctx), ctx.settings.file_retention_days, now=ctx.clock.now(), dry_run=True)
     return respond(
         ctx,

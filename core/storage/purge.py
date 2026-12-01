@@ -73,6 +73,12 @@ def find_orphans(
 
     用 `store.iter_entries()` 而不是直接遍历目录：本地卷与对象存储都要能扫，
     否则切后端那天才发现"清理对 s3 无效"，而那时磁盘/桶里已经堆了半年垃圾。
+
+    **返回前按路径排序**。`iter_entries()` 的顺序来自文件系统目录遍历，同一堆
+    文件两次调用可以给出不同顺序；而调用方只会截前 N 条（接口 50、报告 20），
+    不排序就等于"每次随机抽 N 条"——同一份磁盘刷新两次看到的是不同的清单，
+    运维没法确认自己清干净了没有。存储 key 是 `YYYY/MM/DD/ULID`，按路径升序
+    就是按日期升序，最先被截到的正是堆得最久的垃圾。
     """
     known = {
         row
@@ -89,6 +95,9 @@ def find_orphans(
         if relative in known:
             continue
         orphans.append({"path": relative, "bytes": size})
+    # 排序后再返回，理由见 docstring：调用方只取前 N 条，顺序不稳定等于随机抽样。
+    orphans.sort(key=lambda item: item["path"])
+    stale_temp.sort()
     return orphans, stale_temp
 
 

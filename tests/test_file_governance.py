@@ -139,7 +139,16 @@ def test_purged_attachment_returns_410_not_404(client, reset):
 
 
 def test_orphan_files_are_reported(client, reset):
-    """磁盘上有、库里没有的文件：只报告，不自动删（备份恢复顺序不对时会误杀）。"""
+    """磁盘上有、库里没有的文件：只报告，不自动删（备份恢复顺序不对时会误杀）。
+
+    这个用例只在**全量顺序**下才暴露过问题，值得写清楚：接口只回前 50 条
+    （`orphan_count` 才是全量），而全量跑时磁盘上早已堆了几十条前序用例遗留的
+    上传物。`iter_entries()` 的顺序来自文件系统遍历、不稳定，于是"ORPHAN.pdf
+    在不在前 50 条里"变成掷骰子——单跑本文件绿、全量跑红。
+
+    两处一起改才稳：`find_orphans()` 按路径排序（2026/01/01 必然早于运行当天
+    生成的 `YYYY/MM/DD/ULID`），本用例再把"返回的清单有序"钉住。
+    """
     reset()
     from core.config import get_settings
 
@@ -150,7 +159,10 @@ def test_orphan_files_are_reported(client, reset):
     try:
         data = client.get("/api/v1/files/stats/orphans").json()["data"]
         assert data["orphan_count"] >= 1
-        assert any(item["path"].endswith("ORPHAN.pdf") for item in data["orphans"])
+        paths = [item["path"] for item in data["orphans"]]
+        assert paths == sorted(paths), "孤儿清单必须按路径有序，否则前 50 条是随机抽样"
+        assert any(path.endswith("ORPHAN.pdf") for path in paths)
+        assert data["orphan_count"] >= len(paths)
     finally:
         stray.unlink(missing_ok=True)
 
