@@ -64,6 +64,9 @@ class SnapshotPoint:
     id: str
     capture_date: date
     price: Decimal
+    # 币种不参与任何指标计算（跨币种比价要先换算，那是另一件事），但日聚合要带着它
+    # 落库，否则多站点的同一个看板会把 USD 与 EUR 的点画成一条可比的曲线。
+    currency: str = "USD"
     review_count: int | None = None
     rating: Decimal | None = None
     image_count: int | None = None
@@ -100,7 +103,7 @@ def _insufficient(key: str, reason: str, sample_days: int, evidence: Sequence[st
     )
 
 
-def _percentile(ordered: Sequence[float], q: float) -> float:
+def percentile(ordered: Sequence[float], q: float) -> float:
     """线性插值分位数。
 
     这里用插值是统计定义，不是"给缺失的日期补值"——后者会凭空造出一个采样日，
@@ -133,9 +136,9 @@ def _price_band(points: Sequence[SnapshotPoint]) -> MetricResult:
         key=PRICE_BAND,
         status=STATUS_OK,
         value={
-            "p25": round(_percentile(ordered, 0.25), 4),
-            "p50": round(_percentile(ordered, 0.50), 4),
-            "p75": round(_percentile(ordered, 0.75), 4),
+            "p25": round(percentile(ordered, 0.25), 4),
+            "p50": round(percentile(ordered, 0.50), 4),
+            "p75": round(percentile(ordered, 0.75), 4),
             "min": round(ordered[0], 4),
             "max": round(ordered[-1], 4),
             "sample_days": len(points),
@@ -393,6 +396,7 @@ def _point(row: CompetitorSnapshot) -> SnapshotPoint:
         id=row.id,
         capture_date=row.capture_date,
         price=row.price,
+        currency=row.currency,
         review_count=row.review_count,
         rating=row.rating,
         image_count=row.image_count,
@@ -402,20 +406,32 @@ def _point(row: CompetitorSnapshot) -> SnapshotPoint:
     )
 
 
-def load_points(session: Session, target_id: str, period_start: date, period_end: date) -> list[SnapshotPoint]:
-    """读窗口内**未被作废**的快照，按日期升序。作废的行不进指标，但仍留在库里。"""
+def load_points(
+    session: Session,
+    target_id: str,
+    period_start: date | None = None,
+    period_end: date | None = None,
+) -> list[SnapshotPoint]:
+    """读窗口内**未被作废**的快照，按日期升序。作废的行不进指标，但仍留在库里。
+
+    `period_start` / `period_end` 为 None 表示不限：日聚合要重算这只竞品的全部历史，
+    而 90 天上限是**报告窗口**的规矩（`guard_period`），不是读数据的规矩。把两者
+    混在一处会让"重算一年"必须绕开这个函数另写一份查询——同一套过滤条件写两遍，
+    迟早有一遍忘了过滤 `superseded_at`。
+    """
+    stmt = select(CompetitorSnapshot).where(
+        CompetitorSnapshot.target_id == target_id,
+        CompetitorSnapshot.superseded_at.is_(None),
+    )
+    if period_start is not None:
+        stmt = stmt.where(CompetitorSnapshot.capture_date >= period_start)
+    if period_end is not None:
+        stmt = stmt.where(CompetitorSnapshot.capture_date <= period_end)
     rows = session.scalars(
-        select(CompetitorSnapshot)
-        .where(
-            CompetitorSnapshot.target_id == target_id,
-            CompetitorSnapshot.capture_date >= period_start,
-            CompetitorSnapshot.capture_date <= period_end,
-            CompetitorSnapshot.superseded_at.is_(None),
-        )
         # 同日只可能有一条未作废快照（部分唯一索引保证），但作废行仍在库里；
         # 时间列后面必须带主键兜底，否则"同一天两条"时 SQLite 与 PG 给的顺序
         # 可以不同，指标会跟着两份不同的序列算出两个结果。
-        .order_by(CompetitorSnapshot.capture_date, CompetitorSnapshot.id)
+        stmt.order_by(CompetitorSnapshot.capture_date, CompetitorSnapshot.id)
     ).all()
     return [_point(row) for row in rows]
 

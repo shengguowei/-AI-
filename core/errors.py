@@ -89,6 +89,18 @@ def rule_violation(message: str, **details: Any) -> ApiError:
     return ApiError(422, "WH-422-RULE_VIOLATION", message, details)
 
 
+def error_text(exc: ApiError) -> str:
+    """把业务异常压成一句能存进 `run.error` / 返回给页面的话。
+
+    刻意带上 `details.rule`：顶层 `WH-<status>-*` 只说明"哪一类"，而
+    `COMP-COLLECT-*` / `COMP-DAILY-*` 才是"下一步该改配置、补数据还是等一会儿"。
+    只留前者的话，半夜看到失败的人还得去翻代码才知道要做什麼。
+    """
+    rule = exc.details.get("rule") if isinstance(exc.details, dict) else None
+    return f"{exc.code}: {exc.message}" + (f" [{rule}]" if rule else "")
+
+
+
 def constraint_infeasible(message: str, **details: Any) -> ApiError:
     return ApiError(422, "WH-422-CONSTRAINT_INFEASIBLE", message, details)
 

@@ -9,15 +9,16 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from apps.api import audit
 from apps.api.deps import Ctx, require_any
 from apps.api.envelope import respond
+from core.competitors import daily as daily_service
 from core.competitors import metrics as metric_engine
 from core.competitors import report as report_service
 from core.competitors import service as competitor_service
@@ -25,6 +26,7 @@ from core.competitors.collect import jobs, registry
 from core.db.models import (
     CompetitorCollectJob,
     CompetitorCollectRun,
+    CompetitorDaily,
     CompetitorReport,
     CompetitorSnapshot,
     CompetitorTarget,
@@ -354,6 +356,84 @@ def read_metrics(
             "metrics": items,
         },
     )
+
+
+class DailyRebuildRequest(BaseModel):
+    target_ids: list[str] | None = Field(
+        default=None, description="要重算的竞品目标 id；留空表示全部"
+    )
+
+
+# 曲线默认看 30 天：与 `comp_collect_job.window_days` 的默认值一致，
+# "采集补多长"和"面板看多长"用同一个数，少一个需要人记住的口径。
+DEFAULT_SERIES_DAYS = 30
+
+
+def _daily_payload(row: CompetitorDaily) -> dict:
+    return daily_service.serialize(row)
+
+
+@router.get("/targets/{target_id}/daily")
+def read_daily(
+    ctx: Ctx,
+    target_id: str,
+    start: date | None = Query(default=None, description="起始日（含），默认按最新数据倒推 30 天"),
+    end: date | None = Query(default=None, description="结束日（含）"),
+) -> dict:
+    """逐日聚合曲线。**缺口不会被补点**：返回的行数少于区间天数，差额就是缺的那几天。
+
+    区间默认取"最新有数据的那天往前 30 天"，而不是浏览器当天：演示库与 staging
+    的数据常停在两周前，按今天算窗口会让整条曲线是空的，看起来像聚合坏了。
+    这个口径与指标面板（`latest_capture`）一致，两处不能各取一套。
+    """
+    ctx.require_perm("competitor:read")
+    target = _target(ctx, target_id)
+    latest = ctx.session.scalar(
+        select(func.max(CompetitorDaily.day)).where(CompetitorDaily.target_id == target.id)
+    )
+    end_day = end or latest or ctx.clock.now().date()
+    start_day = start or (end_day - timedelta(days=DEFAULT_SERIES_DAYS - 1))
+    rows = daily_service.load_series(ctx.session, target.id, start_day, end_day)
+    return respond(
+        ctx,
+        {
+            "target_id": target.id,
+            "target_code": target.target_code,
+            "marketplace": target.marketplace,
+            "period": {"start": start_day.isoformat(), "end": end_day.isoformat()},
+            "coverage": daily_service.coverage(rows, start_day, end_day),
+            "items": [_daily_payload(row) for row in rows],
+            # 没算过与算过但全空是两件事：前者要去点重算，后者要去查采集。
+            "rebuilt": latest is not None,
+        },
+    )
+
+
+@router.post("/daily/rebuild", dependencies=[Depends(require_any("competitor:draft"))])
+def rebuild_daily(ctx: Ctx, payload: DailyRebuildRequest | None = None) -> dict:
+    """重算日聚合（全部或指定几只）。整只覆盖，不追加。
+
+    这是**修复入口**：采集作业写完快照会自己重算那几只，所以正常情况下不需要调它。
+    它存在的理由是"算法改了口径"与"某只竞品的数据被作废后要重排"——这两件事都
+    不该逼人去重跑一次会花配额的采集。
+    """
+    ctx.require("draft")
+    ctx.require_perm("competitor:draft")
+    result = daily_service.rebuild_all(
+        ctx.session, ctx.clock, target_ids=(payload.target_ids if payload else None)
+    )
+    audit.record(
+        ctx,
+        "competitor_daily_rebuilt",
+        {
+            "target_ids": list(payload.target_ids or []) if payload else [],
+            "targets": result["targets"],
+            "days": result["days"],
+            "deleted": result["deleted"],
+            "failed": [item["target_code"] for item in result["failed"]],
+        },
+    )
+    return respond(ctx, result)
 
 
 @router.post("/reports")

@@ -35,6 +35,7 @@ from core.db.models import (
     CompetitorCollectJob,
     CompetitorCollectRun,
     CompetitorCollectRunItem,
+    CompetitorDaily,
     CompetitorMetric,
     CompetitorReport,
     CompetitorSnapshot,
@@ -122,6 +123,8 @@ WIPE_ORDER = [
     # 不被任何业务单据按外键引用，所以可以整组先清。
     # 不放进重置清单的后果很具体：换了数据集之后旧的竞品观测还在，
     # 而新的自家 SKU 已经不存在，报告会拿"别人的历史价格"去比一个空 SKU。
+    # 日聚合排在最前：它按 `primary_snapshot_id` 外键引用快照，晚于快照清会被外键拦住。
+    CompetitorDaily,
     CompetitorSnapshot,
     CompetitorMetric,
     CompetitorReport,

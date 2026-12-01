@@ -3280,6 +3280,58 @@ class CompetitorSnapshot(Base):
     note: Mapped[str | None] = mapped_column(String(200))
 
 
+class CompetitorDaily(Base):
+    """日聚合：把一天的观测折成一行，供看板画趋势与做池排序。
+
+    与 `comp_snapshot` 的关系是**派生**，与 `comp_metric` 同族：算法改了口径就整段
+    重算，而不是追加。所以这里没有 append-only 的约束，也没有 `superseded_at`——
+    重算的方式是 `delete + insert`（见 `core/competitors/daily.py`）。
+
+    **没有观测的那天不写行。** 这是本表最重要的一条，比"字段怎么填"重要得多：
+    若拿 `sample_count=0` 的空行去补日历，`price_p50` 就得可空，而每个读这张表的
+    人都要判一次 NULL——迟早会有人 `AVG(price_p50)` 把缺口当成 0 摊进去，或者
+    把缺口当成"价格为 0"。不写行之后 `price_p50` 可以是 NOT NULL，看板的横轴由
+    前端按日期补空点，缺口在库里根本不存在，也就无法被误算。
+
+    `sample_count` 保留是因为它要能回答"这天有几个采样点"：现在观测是日粒度的
+    （`comp_snapshot` 一天至多一条有效行），所以它恒为 1；等日内小时级采样
+    （方案里的 `comp_sample`）接进来，这个数才会大于 1，**而聚合逻辑与这张表都不用改**。
+
+    `primary_snapshot_id` 指向当天最后一条观测，是这一行的证据：日终评论数、评分
+    都是从它来的，报告与看板要能一指到底。用"最后一条"而不是"第一条"，是因为
+    日终值描述的是"这天结束时长什么样"。
+    """
+
+    __tablename__ = "comp_daily"
+    __table_args__ = (
+        UniqueConstraint("target_id", "day", name="uk_comp_daily_target_day"),
+        # 看板按"最近 N 天"横切所有竞品，这个方向的索引比按 target 查更常用。
+        Index("ix_comp_daily_day", "day"),
+    )
+
+    id: Mapped[str] = _id()
+    target_id: Mapped[str] = mapped_column(String(32), ForeignKey("comp_target.id"))
+    day: Mapped[date] = mapped_column(Date)
+    # 三个价格都 NOT NULL：有行就代表这天有报价。缺口不是"价格为空"，而是"没有这一天"。
+    price_p50: Mapped[Decimal] = mapped_column(Numeric(18, 4))
+    price_min: Mapped[Decimal] = mapped_column(Numeric(18, 4))
+    price_max: Mapped[Decimal] = mapped_column(Numeric(18, 4))
+    # 与价格同步落库：跨站点的竞品画在一条横轴上时，USD 与 EUR 的两个点看起来
+    # 只是"便宜了"，而实际上不可比。带上币种，前端至少要能拒绝混画。
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    sample_count: Mapped[int] = mapped_column(Integer, default=1)
+    primary_snapshot_id: Mapped[str] = mapped_column(String(32), ForeignKey("comp_snapshot.id"))
+    review_count_eod: Mapped[int | None] = mapped_column(Integer)
+    # 与前一天（且必须是**紧邻**的前一天）的差额。跨缺口给 None 而不是"隔了三天涨的
+    # 那三个数除以三"：缺口后的第一条观测无法回答"这期间每天涨多少"。
+    review_delta: Mapped[int | None] = mapped_column(Integer)
+    rating_eod: Mapped[Decimal | None] = mapped_column(Numeric(3, 2))
+    # 命中促销规则（方案 §7 的 YAML）。P1b-3 恒 False —— 规则引擎到 P2 才有，
+    # 先留列是为了让"这天在促销"这件事在表里有个位置，而不是到时候再加一列。
+    promo_flag: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class CompetitorCollectJob(Base):
     """采集作业：多久抓一次、抓哪几只、抓多长的窗口。
 

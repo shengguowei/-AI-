@@ -159,6 +159,9 @@ DECISIONS: dict[str, str] = {
     "competitor_collect_job_created": "竞品采集作业新建",
     "competitor_collect_job_updated": "竞品采集作业修改",
     "competitor_collect_run": "竞品采集作业运行",
+    # 日聚合重算。只记"重算了几只、几行"，不记每只的明细——那是派生数据，
+    # 审计要回答的是"谁在什么时候把整段曲线重排了一遍"，不是每一行长什么样。
+    "competitor_daily_rebuilt": "竞品日聚合重算",
 }
 
 

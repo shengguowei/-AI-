@@ -26,6 +26,7 @@ from pathlib import Path
 
 from sqlalchemy import func, select
 
+from core.competitors import daily as daily_service
 from core.competitors import report as report_service
 from core.db.models import CompetitorReport, CompetitorSnapshot, CompetitorTarget, MockDataset
 from core.ids import ulid
@@ -217,5 +218,9 @@ def seed_competitor_reports(session, clock) -> dict[str, int]:
             start = latest - timedelta(days=days - 1)
             report_service.generate(session, clock, target, start, latest)
             generated += 1
+    # 日聚合补在这里，而不是塞进 `seed_competitor`：报告读指标、看板读日表，
+    # 两者必须由同一批快照算出来。若只在装载快照时顺手聚合，`seed_competitor_reports`
+    # 之后任何一次作废/补采都不会反映到曲线上。放在最后一步最省事也最不容易漏。
+    daily = daily_service.rebuild_all(session, clock)
     session.flush()
-    return {"competitor_reports": generated}
+    return {"competitor_reports": generated, "competitor_days": daily["days"]}

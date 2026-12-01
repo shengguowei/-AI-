@@ -32,7 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.clock import DbClock
-from core.competitors import service
+from core.competitors import daily, service
 from core.competitors.collect import registry
 from core.competitors.collect.base import MAX_BUDGET, CollectRequest
 from core.competitors.collect.ingest import capture_to_row
@@ -45,7 +45,7 @@ from core.db.models import (
     CompetitorTarget,
 )
 from core.db.sequence import next_code
-from core.errors import ApiError, rule_violation
+from core.errors import ApiError, error_text, rule_violation
 from core.ids import ulid
 
 log = logging.getLogger("wh.competitor_collect")
@@ -93,17 +93,6 @@ def interval_of(job: CompetitorCollectJob) -> int:
     """
     hours = int(job.interval_hours) if job.interval_hours is not None else 24
     return max(hours, 1)
-
-
-def error_text(exc: ApiError) -> str:
-    """把业务异常压成一句能存进 `run.error` 的话。
-
-    刻意带上 `details.rule`：顶层 `WH-<status>-*` 只说明"哪一类"，而
-    `COMP-COLLECT-*` 才是"下一步该改配置还是等一会儿"。只留前者的话，
-    半夜看到失败的人还得去翻代码才知道要做什麼。
-    """
-    rule = exc.details.get("rule") if isinstance(exc.details, dict) else None
-    return f"{exc.code}: {exc.message}" + (f" [{rule}]" if rule else "")
 
 
 def is_due(job: CompetitorCollectJob, now: datetime, *, running: bool = False) -> DueJob:
@@ -398,6 +387,9 @@ def run_job(
     session.flush()
 
     items: list[CompetitorCollectRunItem] = []
+    # 这一轮真正写进了新快照的目标。只有它们需要重算日表：日表是快照的纯函数，
+    # 没写新行的那几只重算一遍得到的还是同一批行，白花一次全表重写。
+    collected: list[CompetitorTarget] = []
     fatal: str | None = None
     try:
         collector_name = _resolve_collector(job, settings)
@@ -436,18 +428,16 @@ def run_job(
                 continue
 
             try:
-                items.append(
-                    _collect_target(
-                        session,
-                        clock,
-                        collector_name,
-                        target,
-                        missing,
-                        window,
-                        run_id=run.id,
-                        actor=actor,
-                        job_no=job.job_no,
-                    )
+                item = _collect_target(
+                    session,
+                    clock,
+                    collector_name,
+                    target,
+                    missing,
+                    window,
+                    run_id=run.id,
+                    actor=actor,
+                    job_no=job.job_no,
                 )
             except ApiError as exc:
                 # 采集器按"调用方该做什么"分类过错误，这里压成一句话：
@@ -473,12 +463,20 @@ def run_job(
                         error=f"{type(exc).__name__}: {exc}",
                     )
                 )
+            else:
+                items.append(item)
+                if item.snapshots_new:
+                    collected.append(target)
 
     for item in items:
         session.add(item)
     session.flush()
 
     _finish(session, clock, job, run, items, fatal=fatal)
+    if collected:
+        # 写完快照顺手重算这几只的日表：日表是派生的，谁来算都一样，
+        # 但如果等下一个 tick，页面上会出现"快照有了、曲线没动"的十分钟。
+        _refresh_daily(session, clock, collected)
     if run.snapshots_new:
         log.info(
             "采集作业 %s：%s 只目标，新增 %s 天快照，已有 %s 天被跳过",
@@ -492,6 +490,26 @@ def run_job(
     if on_run is not None:
         on_run(job, payload)
     return payload
+
+
+def _refresh_daily(
+    session: Session, clock: DbClock, targets: list[CompetitorTarget]
+) -> None:
+    """重算这几只竞品的日表。**失败只记日志，不抛。**
+
+    此刻快照已经落库，采集本身是成功的；日表是派生数据，随时能靠
+    `POST /competitors/daily/rebuild` 重算。把重算失败算进"采集失败"，
+    会让人以为数据没抓到，然后去重跑一次采集——那才是真的浪费配额。
+    """
+    try:
+        result = daily.rebuild_targets(session, clock, targets)
+    except Exception as exc:  # noqa: BLE001 - 派生数据失败不能回滚已落库的快照
+        log.warning("日聚合失败（快照已落库，可用 /competitors/daily/rebuild 重算）：%s", exc)
+        return
+    for failure in result["failed"]:
+        log.warning(
+            "日聚合失败（%s）：%s", failure["target_code"], failure["error"]
+        )
 
 
 def _finish(
