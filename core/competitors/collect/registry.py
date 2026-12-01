@@ -17,6 +17,7 @@ from core.competitors.collect.base import (
     CollectResult,
     collect_checked,
 )
+from core.competitors.collect.keepa_api import KeepaApiCollector
 from core.competitors.collect.manual_csv import ManualCsvCollector
 from core.competitors.collect.stubs import HttpApiCollector, RpaCollector
 from core.config import get_settings
@@ -25,6 +26,7 @@ from core.errors import collect_disabled, invalid_argument
 # 注册顺序即展示顺序：把"现在真能用"的排第一，读的人第一眼就看见默认选项。
 COLLECTORS: dict[str, type[Collector]] = {
     "manual_csv": ManualCsvCollector,
+    "keepa_api": KeepaApiCollector,
     "http_api": HttpApiCollector,
     "rpa": RpaCollector,
 }

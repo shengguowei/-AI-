@@ -34,7 +34,7 @@ BUILTIN_ROLES: tuple[str, ...] = (
 # 与 core/competitors/collect/registry.py 的 COLLECTORS 保持一致。
 # 这里不直接 import，理由与 BUILTIN_ROLES 相同：配置层保持零业务依赖。
 # 不一致会被 tests/test_competitor_collector_contract.py 抓到——同一套办法，同一个坑。
-KNOWN_COLLECTORS: tuple[str, ...] = ("manual_csv", "http_api", "rpa")
+KNOWN_COLLECTORS: tuple[str, ...] = ("manual_csv", "keepa_api", "http_api", "rpa")
 
 
 def _load_env_file(path: Path) -> None:
@@ -310,6 +310,13 @@ class Settings:
     # 新部署不配置这一行时，即使仓库里已经有抓取实现，也不会跑起来——采集违规的代价
     # （封号、法务）落在业务侧，所以"默认关闭、显式开启"是唯一可接受的默认值。
     competitor_collectors: tuple[str, ...] = ("manual_csv",)
+    # 第三方价格历史接口（`keepa_api` 采集器用）。base_url 指向数据源网关，token 是它签发的
+    # 凭据。**留空不是错误**：采集器探活会如实报 unconfigured，且不会发出任何请求。
+    # 两项缺任一项，取数直接 502 COLLECT_AUTH 并点名缺哪个变量——不做"就近猜一个地址"。
+    competitor_keepa_base_url: str = ""
+    competitor_keepa_token: str = ""
+    # 单次取数超时。第三方接口偶发慢，20 秒足够；设太大只会让批量作业卡在第一个目标上。
+    competitor_keepa_timeout_s: float = 20.0
     root: Path = field(default_factory=lambda: ROOT)
 
     @property
@@ -421,6 +428,9 @@ class Settings:
                 for item in os.getenv("COMPETITOR_COLLECTORS", "manual_csv").split(",")
                 if item.strip()
             ),
+            competitor_keepa_base_url=os.getenv("COMPETITOR_KEEPA_BASE_URL", "").strip(),
+            competitor_keepa_token=os.getenv("COMPETITOR_KEEPA_TOKEN", "").strip(),
+            competitor_keepa_timeout_s=float(os.getenv("COMPETITOR_KEEPA_TIMEOUT_S", "20")),
             mock_latency_ms=int(os.getenv("MOCK_LATENCY_MS", "0")),
             app_env=os.getenv("APP_ENV", "local").strip().lower(),
             docs_enabled=_docs_enabled(os.getenv("APP_ENV", "local").strip().lower()),
