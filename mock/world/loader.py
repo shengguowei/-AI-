@@ -32,6 +32,9 @@ from core.db.models import (
     Batch,
     BatchSegment,
     ChannelOrder,
+    CompetitorCollectJob,
+    CompetitorCollectRun,
+    CompetitorCollectRunItem,
     CompetitorMetric,
     CompetitorReport,
     CompetitorSnapshot,
@@ -109,6 +112,12 @@ from mock.world.faults import FAULT_CODES, apply_faults
 DATASET_DIR = Path(__file__).resolve().parent.parent / "datasets"
 
 WIPE_ORDER = [
+    # 竞品采集作业：明细 → 运行 → 作业，外键方向决定的顺序。
+    # 必须一起清，否则重置后旧作业还挂着"上次成功 30 天前"，而快照已经被清空——
+    # 页面上看起来像"采集一直在正常跑"，实际一条数据都没有。
+    CompetitorCollectRunItem,
+    CompetitorCollectRun,
+    CompetitorCollectJob,
     # 竞品域：四张表只互相引用（comp_snapshot/metric/report → comp_target），
     # 不被任何业务单据按外键引用，所以可以整组先清。
     # 不放进重置清单的后果很具体：换了数据集之后旧的竞品观测还在，

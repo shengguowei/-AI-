@@ -317,6 +317,17 @@ class Settings:
     competitor_keepa_token: str = ""
     # 单次取数超时。第三方接口偶发慢，20 秒足够；设太大只会让批量作业卡在第一个目标上。
     competitor_keepa_timeout_s: float = 20.0
+    # 是否在本进程内起采集作业的调度线程。
+    #
+    # **默认关闭，与 `store_scheduler=True` 不同**：店铺同步同步的是自家数据，多跑一次
+    # 只是白花自家配额；采集打的是别人的接口、花的是按积分计的额度，而且多 worker
+    # 部署时每个进程各跑一份，同一只竞品会被抓 N 次——先封号再谈数据。
+    # 单进程部署想开就设 `COMPETITOR_COLLECT_SCHEDULER=1`，或全部关掉、由外部
+    # cron 调 `POST /competitors/collect-jobs/{id}/run`（两条路都留着，同店铺同步）。
+    competitor_collect_scheduler: bool = False
+    # 调度线程的检查间隔。默认 600 秒：作业间隔按小时算，检查得比作业还勤没有意义，
+    # 只会在 SQLite 上白抢写锁。
+    competitor_collect_tick_seconds: int = 600
     root: Path = field(default_factory=lambda: ROOT)
 
     @property
@@ -431,6 +442,9 @@ class Settings:
             competitor_keepa_base_url=os.getenv("COMPETITOR_KEEPA_BASE_URL", "").strip(),
             competitor_keepa_token=os.getenv("COMPETITOR_KEEPA_TOKEN", "").strip(),
             competitor_keepa_timeout_s=float(os.getenv("COMPETITOR_KEEPA_TIMEOUT_S", "20")),
+            competitor_collect_scheduler=os.getenv("COMPETITOR_COLLECT_SCHEDULER", "0").strip().lower()
+            in ("1", "true", "yes", "on"),
+            competitor_collect_tick_seconds=int(os.getenv("COMPETITOR_COLLECT_TICK_SECONDS", "600")),
             mock_latency_ms=int(os.getenv("MOCK_LATENCY_MS", "0")),
             app_env=os.getenv("APP_ENV", "local").strip().lower(),
             docs_enabled=_docs_enabled(os.getenv("APP_ENV", "local").strip().lower()),
@@ -558,6 +572,10 @@ class Settings:
             if not 15 <= self.store_sync_interval_minutes <= 1440:
                 # 低于 15 分钟等于把平台配额当无限用；高于 24 小时则"定时"名不副实。
                 problems.append("STORE_SYNC_INTERVAL_MINUTES 必须在 15~1440 之间")
+        if self.competitor_collect_scheduler and self.competitor_collect_tick_seconds < 30:
+            # 采集 tick 比店铺同步更"贵"（一次要发外部请求）。间隔太小会让同一批作业
+            # 在没跑完时被反复判定到期，最后表现为"每天都在跑同一件事"。
+            problems.append("COMPETITOR_COLLECT_TICK_SECONDS 必须 >=30")
         if self.rag_embed_mode not in ("auto", "hub", "hashing"):
             problems.append("RAG_EMBED_MODE 只能是 auto / hub / hashing")
         if self.rag_chunk_overlap >= self.rag_chunk_chars:

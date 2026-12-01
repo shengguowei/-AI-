@@ -3280,6 +3280,123 @@ class CompetitorSnapshot(Base):
     note: Mapped[str | None] = mapped_column(String(200))
 
 
+class CompetitorCollectJob(Base):
+    """采集作业：多久抓一次、抓哪几只、抓多长的窗口。
+
+    作业与目标刻意不建关联表。`target_codes` 留空表示"全部已确认的竞品"，
+    这是默认形态——名单由 `comp_target.match_status` 决定，作业只描述"节奏"。
+    把目标 id 复制进作业表看着更明确，代价是换掉一只竞品要改所有作业，
+    而且"否决了却没从作业里删掉"这种不一致没人会发现。
+
+    `collector` 留空表示"用配置里第一个启用的采集器"。之所以允许每作业指定，
+    是因为官方 API 与第三方数据源的配额、覆盖站点不同，混在一个作业里跑不通。
+    """
+
+    __tablename__ = "comp_collect_job"
+    __table_args__ = (
+        UniqueConstraint("job_no", name="uk_comp_job_no"),
+        Index("ix_comp_job_active", "active"),
+    )
+
+    id: Mapped[str] = _id()
+    job_no: Mapped[str] = mapped_column(String(24))
+    name: Mapped[str] = mapped_column(String(64), default="")
+    # 空列表 = 全部 confirmed 竞品。存的是 target_code（自然键），不是 id：
+    # 编码是人填的、能对上 ASIN，出问题时可以拿去和平台核对。
+    target_codes: Mapped[Any | None] = mapped_column(JSONType, default=list, nullable=True)
+    # 每次补多久的历史。默认 30 天覆盖一个自然的比价周期，也远低于数据源的
+    # 单次历史上限（3650 天）——窗口给太大只会让第一次跑就撞超时。
+    window_days: Mapped[int] = mapped_column(Integer, default=30)
+    interval_hours: Mapped[int] = mapped_column(Integer, default=24)
+    collector: Mapped[str] = mapped_column(String(32), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 与 run.status 同一个词表（running / ok / partial / failed + 空=从未跑过）。
+    # 不另造一套"作业状态"：两套词表迟早要在页面上翻译一次，而翻译就会有歧义。
+    last_status: Mapped[str] = mapped_column(String(16), default="")
+    last_error: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CompetitorCollectRun(Base):
+    """一次采集作业的运行流水。
+
+    存在意义与 `StoreSyncRun` 相同：回答"现在能不能信这批数"。
+    所以它记的是三个不同的问题——`targets_failed`（几只没抓成）、
+    `snapshots_new`（实际新增多少天）、`snapshots_existing`（抓回来但库里已有、
+    被跳过的天数）。后两个数相等时说明这一轮什么都没补上，那是"白跑了一次"，
+    与"抓失败"是两种不同的浪费，页面上必须分得开。
+    """
+
+    __tablename__ = "comp_collect_run"
+    __table_args__ = (
+        UniqueConstraint("run_no", name="uk_comp_run_no"),
+        Index("ix_comp_run_job_time", "job_id", "started_at"),
+        Index("ix_comp_run_status", "status"),
+    )
+
+    id: Mapped[str] = _id()
+    run_no: Mapped[str] = mapped_column(String(24))
+    job_id: Mapped[str] = mapped_column(String(32), ForeignKey("comp_collect_job.id"))
+    # scheduled 定时 / manual 人点的。两者的失败含义不同：定时失败会一直失败到人发现，
+    # 人点的失败当场就能看到原因。
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")
+    status: Mapped[str] = mapped_column(String(16), default="running", server_default="running")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    targets_total: Mapped[int] = mapped_column(Integer, default=0)
+    targets_ok: Mapped[int] = mapped_column(Integer, default=0)
+    targets_partial: Mapped[int] = mapped_column(Integer, default=0)
+    targets_up_to_date: Mapped[int] = mapped_column(Integer, default=0)
+    # 名单里有、但这一轮没抓的（已被否决 / 尚未确认）。单独计数是为了让
+    # "作业范围写错了"能被看见，而不是混进"失败"里让人以为是接口坏了。
+    targets_skipped: Mapped[int] = mapped_column(Integer, default=0)
+    targets_failed: Mapped[int] = mapped_column(Integer, default=0)
+    # 采集器返回的观测条数（含库里已有的天）。它与 snapshots_new 的差额就是
+    # "配额花了但没换来新数据"的部分，调窗口时看这个数。
+    captures_in: Mapped[int] = mapped_column(Integer, default=0)
+    snapshots_new: Mapped[int] = mapped_column(Integer, default=0)
+    snapshots_existing: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(String(500))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+
+
+class CompetitorCollectRunItem(Base):
+    """一只竞品在一次运行里的结论。
+
+    单独一张表而不是塞进 `run.steps` JSON：这些行列是"哪只没抓成、缺几天"，
+    要能按 target 聚合（"这只连续三周都在失败"），JSON 里做不到。
+    """
+
+    __tablename__ = "comp_collect_run_item"
+    __table_args__ = (
+        # 一次运行里同一只竞品只能有一条结论。重试是"再开一轮 run"，不是往
+        # 同一轮里追加——否则"这次跑了什么"就没有确定答案了。
+        UniqueConstraint("run_id", "target_code", "marketplace", name="uk_comp_item_run_target"),
+        Index("ix_comp_item_run", "run_id"),
+        Index("ix_comp_item_target", "target_code"),
+    )
+
+    id: Mapped[str] = _id()
+    run_id: Mapped[str] = mapped_column(String(32), ForeignKey("comp_collect_run.id"))
+    target_code: Mapped[str] = mapped_column(String(64))
+    marketplace: Mapped[str] = mapped_column(String(8), default="US")
+    # ok / partial / up_to_date / failed
+    # up_to_date 与 ok 分开：前者一天都没缺、一个请求都没发，后者发了请求并写进了新行。
+    # 合成一个"成功"会让面板上的成功率永远好看，而看不出"其实一直在原地跑"。
+    status: Mapped[str] = mapped_column(String(16), default="ok")
+    window_start: Mapped[date | None] = mapped_column(Date)
+    window_end: Mapped[date | None] = mapped_column(Date)
+    missing_days: Mapped[int] = mapped_column(Integer, default=0)
+    captures_in: Mapped[int] = mapped_column(Integer, default=0)
+    snapshots_new: Mapped[int] = mapped_column(Integer, default=0)
+    snapshots_existing: Mapped[int] = mapped_column(Integer, default=0)
+    # 一句人话，进面板。完整异常在 error（截 300 字）。
+    detail: Mapped[str | None] = mapped_column(String(300))
+    error: Mapped[str | None] = mapped_column(String(300))
+
+
 class CompetitorMetric(Base):
     """派生指标：算法输出，**可重算**。
 

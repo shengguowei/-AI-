@@ -66,6 +66,9 @@ class ManualCsvCollector:
 
     name = "manual_csv"
     requires_network = False
+    # 构造时必须喂已解析的行。定时作业没有文件可传，调度层据此把这个适配器排除掉
+    # （否则作业会以"每次都没数据"的形式静默空跑，而不是报一句"这个采集器不能定时用"）。
+    needs_input = True
 
     def __init__(self, rows: Sequence[Mapping[str, Any]] = ()) -> None:
         # 复制一份：调用方后续改自己的 list 不该影响已经绑定好的数据源。

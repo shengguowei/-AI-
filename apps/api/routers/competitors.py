@@ -13,6 +13,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from apps.api import audit
 from apps.api.deps import Ctx, require_any
@@ -20,8 +21,16 @@ from apps.api.envelope import respond
 from core.competitors import metrics as metric_engine
 from core.competitors import report as report_service
 from core.competitors import service as competitor_service
-from core.db.models import CompetitorReport, CompetitorSnapshot, CompetitorTarget
-from core.errors import invalid_argument, not_found
+from core.competitors.collect import jobs, registry
+from core.db.models import (
+    CompetitorCollectJob,
+    CompetitorCollectRun,
+    CompetitorReport,
+    CompetitorSnapshot,
+    CompetitorTarget,
+)
+from core.errors import invalid_argument, not_found, state_conflict
+from core.ids import ulid
 
 router = APIRouter(
     prefix="/competitors",
@@ -444,3 +453,227 @@ def read_report(ctx: Ctx, report_id: str) -> dict:
     # 早期写入的 payload 里已有 report_id（生成时就带上了），这里只兜底
     payload.setdefault("report_id", row.id)
     return respond(ctx, payload)
+
+
+# ---- 采集作业（P1b-2）------------------------------------------------------
+#
+# 这一组接口回答两个问题：**这批数据是谁在什么时候去抓的**（作业定义），
+# 以及**上一轮到底抓成了什么**（运行流水）。两件事分表、分端点，不合并成
+# 一个"采集状态"——前者是人配的，后者是机器跑出来的，混淆之后
+# "为什么今天没跑"会永远查不清（是没配、被停用、还是跑了但失败）。
+
+
+class CollectJobRequest(BaseModel):
+    name: str = Field(default="", description="作业名，面板上显示")
+    target_codes: list[str] = Field(
+        default_factory=list,
+        description="要抓的竞品编码；留空 = 全部已确认（confirmed）的竞品",
+    )
+    window_days: int = Field(default=30, ge=1, le=3650, description="每次补多少天的历史")
+    interval_hours: int = Field(default=24, ge=1, le=720, description="多久跑一次")
+    collector: str = Field(default="", description="采集器名；留空用配置里第一个可定时的")
+    active: bool = Field(default=True, description="停用后调度不再认领")
+
+
+class CollectJobPatch(BaseModel):
+    name: str | None = None
+    target_codes: list[str] | None = None
+    window_days: int | None = Field(default=None, ge=1, le=3650)
+    interval_hours: int | None = Field(default=None, ge=1, le=720)
+    collector: str | None = None
+    active: bool | None = None
+
+
+def _collect_job(ctx: Ctx, job_id: str) -> CompetitorCollectJob:
+    row = ctx.session.get(CompetitorCollectJob, job_id)
+    if row is None:
+        raise not_found("采集作业", job_id)
+    return row
+
+
+@router.get("/collectors")
+def list_collectors(ctx: Ctx) -> dict:
+    """采集器探活。**未启用的也列出来**，"有能力但没开"与"没这个能力"是两种结论。
+
+    不返回任何凭据内容，只返回"配好没配好"与一句人话。
+    """
+    ctx.require_perm("competitor:read")
+    health = registry.probe_all()
+    return respond(
+        ctx,
+        {
+            "items": [
+                {
+                    "name": item.name,
+                    "status": item.status,
+                    "detail": item.detail,
+                    "requires_network": item.requires_network,
+                    "usable": item.usable,
+                }
+                for item in health
+            ],
+            "configured": list(registry.configured()),
+        },
+    )
+
+
+@router.post("/collect-jobs", dependencies=[Depends(require_any("competitor:draft"))])
+def create_collect_job(payload: CollectJobRequest, ctx: Ctx) -> dict:
+    """新建采集作业。**不会立刻跑**：建完先看一眼到期时间，避免误建一个马上开抓的作业。"""
+    now = ctx.clock.now()
+    job = CompetitorCollectJob(
+        id=ulid(),
+        job_no=jobs.job_next_code(ctx.session, now),
+        name=payload.name.strip(),
+        target_codes=[code.strip() for code in payload.target_codes if code.strip()],
+        window_days=payload.window_days,
+        interval_hours=payload.interval_hours,
+        collector=payload.collector.strip(),
+        active=payload.active,
+        last_status="",
+        created_at=now,
+        updated_at=now,
+    )
+    ctx.session.add(job)
+    ctx.session.flush()
+    audit.record(
+        ctx,
+        "competitor_collect_job_created",
+        {
+            "job_no": job.job_no,
+            "name": job.name,
+            "target_codes": list(job.target_codes or []),
+            "window_days": job.window_days,
+            "interval_hours": job.interval_hours,
+            "collector": job.collector,
+        },
+    )
+    return respond(ctx, jobs.serialize_job(job, now))
+
+
+@router.get("/collect-jobs")
+def list_collect_jobs(ctx: Ctx) -> dict:
+    """作业列表。`due` 与 `next_run_at` 由调度用的同一个判定函数算出。"""
+    ctx.require_perm("competitor:read")
+    now = ctx.clock.now()
+    return respond(ctx, {"items": jobs.list_jobs(ctx.session, now), "checked_at": now.isoformat()})
+
+
+@router.patch("/collect-jobs/{job_id}", dependencies=[Depends(require_any("competitor:draft"))])
+def update_collect_job(job_id: str, payload: CollectJobPatch, ctx: Ctx) -> dict:
+    """改作业。只改传了的字段——`exclude_unset` 是必须的，否则"只改间隔"
+    会把没传的 `window_days` 一起重置成默认 30。"""
+    job = _collect_job(ctx, job_id)
+    changes = payload.model_dump(exclude_unset=True)
+    before = {
+        "name": job.name,
+        "target_codes": list(job.target_codes or []),
+        "window_days": job.window_days,
+        "interval_hours": job.interval_hours,
+        "collector": job.collector,
+        "active": job.active,
+    }
+    for field, value in changes.items():
+        if field == "target_codes":
+            job.target_codes = [str(code).strip() for code in (value or []) if str(code).strip()]
+        elif field == "name":
+            job.name = str(value).strip()
+        elif field == "collector":
+            job.collector = str(value).strip()
+        else:
+            setattr(job, field, value)
+    job.updated_at = ctx.clock.now()
+    ctx.session.flush()
+    audit.record(
+        ctx,
+        "competitor_collect_job_updated",
+        {
+            "job_no": job.job_no,
+            "before": before,
+            "after": {
+                "name": job.name,
+                "target_codes": list(job.target_codes or []),
+                "window_days": job.window_days,
+                "interval_hours": job.interval_hours,
+                "collector": job.collector,
+                "active": job.active,
+            },
+        },
+    )
+    return respond(ctx, jobs.serialize_job(job, ctx.clock.now()))
+
+
+@router.post(
+    "/collect-jobs/{job_id}/run", dependencies=[Depends(require_any("competitor:draft"))]
+)
+def run_collect_job(job_id: str, ctx: Ctx) -> dict:
+    """立刻跑一次。
+
+    **为什么它必须存在**：调度线程默认是关的（多 worker 部署时每个进程各跑一份
+    会把同一只竞品抓 N 次），关掉之后总得有个"现在就跑"的入口；
+    顺带它让"这套配置到底通不通"变成当场可验的事，而不是等下一个整点。
+
+    正在跑时返回 409 而不是再开一轮：两轮并行写同一批快照，唯一索引会让其中一轮
+    整只竞品失败，而失败原因看起来像"数据源出问题"。
+    """
+    job = _collect_job(ctx, job_id)
+    if job.id in jobs.running_job_ids(ctx.session, ctx.clock.now()):
+        raise state_conflict(
+            f"{job.job_no} 上一次运行还没结束，等它跑完再点",
+            job_no=job.job_no,
+        )
+    summary = jobs.run_job(
+        ctx.session,
+        ctx.clock,
+        ctx.settings,
+        job,
+        trigger="manual",
+        actor=ctx.actor,
+        request_id=ctx.trace_id,
+        on_run=lambda target_job, run: audit.record(
+            ctx,
+            "competitor_collect_run",
+            {
+                "job_no": target_job.job_no,
+                "run_no": run["run_no"],
+                "trigger": run["trigger"],
+                "status": run["status"],
+                "targets_total": run["targets_total"],
+                "snapshots_new": run["snapshots_new"],
+                "snapshots_existing": run["snapshots_existing"],
+                "error": run["error"],
+            },
+        ),
+    )
+    return respond(ctx, {**summary, "job": jobs.serialize_job(job, ctx.clock.now())})
+
+
+@router.get("/collect-jobs/{job_id}/runs")
+def list_collect_runs(
+    job_id: str, ctx: Ctx, limit: int = Query(default=20, ge=1, le=100)
+) -> dict:
+    """运行流水。`snapshots_new` 与 `snapshots_existing` 相等说明这一轮什么都没补上——
+    那是"白跑一次"，与"抓失败"是两种不同的浪费。"""
+    ctx.require_perm("competitor:read")
+    job = _collect_job(ctx, job_id)
+    return respond(ctx, {"job_no": job.job_no, "items": jobs.list_runs(ctx.session, job, limit=limit)})
+
+
+@router.get("/collect-runs/{run_no}")
+def read_collect_run(run_no: str, ctx: Ctx) -> dict:
+    """单次运行的逐目标明细：哪只抓成了、哪只缺几天、哪只被跳过及原因。"""
+    ctx.require_perm("competitor:read")
+    run = ctx.session.scalars(
+        select(CompetitorCollectRun).where(CompetitorCollectRun.run_no == run_no)
+    ).first()
+    if run is None:
+        raise not_found("采集运行", run_no)
+    job = ctx.session.get(CompetitorCollectJob, run.job_id)
+    return respond(
+        ctx,
+        {
+            **jobs.serialize_run(run),
+            "job_no": job.job_no if job else None,
+            "items": jobs.list_items(ctx.session, run),
+        },
+    )

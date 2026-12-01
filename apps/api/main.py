@@ -143,6 +143,7 @@ def bootstrap() -> None:
     _seed_stores()
     _reap_orphan_runs()
     _reap_stuck_syncs()
+    _reap_stuck_collects()
 
 
 def _seed_stores() -> None:
@@ -211,6 +212,33 @@ def _reap_stuck_syncs() -> None:
             result["runs"],
             result["stores"],
             ", ".join(result["store_codes"][:5]),
+        )
+
+
+def _reap_stuck_collects() -> None:
+    """启动时把上次进程遗留的 `comp_collect_run.running` 判死。
+
+    与店铺同步同一个理由，但这里的代价是**配额**：卡在 running 的作业会被
+    到期判定永久跳过（"上一次还在跑"），于是采集从此停摆，而面板上只显示
+    "运行中"，没有任何报错指向它。真实场景很常见：改完代码热重启，
+    正好卡在一次外部请求上。
+    """
+    from core.clock import DbClock
+    from core.competitors.collect import jobs
+
+    try:
+        with get_session() as session:
+            result = jobs.reap_stuck(session, DbClock(session))
+            session.commit()
+    except Exception as exc:  # noqa: BLE001 - 回收失败不能挡住启动
+        log.warning("卡死采集作业回收失败：%s", exc)
+        return
+    if result["runs"] or result["jobs"]:
+        log.warning(
+            "启动时回收未完成的采集：运行 %s 条、作业 %s 个（%s）",
+            result["runs"],
+            result["jobs"],
+            ", ".join(result["job_nos"][:5]),
         )
 
 
@@ -342,11 +370,29 @@ async def lifespan(app: FastAPI):
             settings.store_sync_tick_seconds,
             settings.store_sync_interval_minutes,
         )
+    # 竞品采集作业。**默认不起**：采集打的是外部接口、花的是按积分计的额度，
+    # 多 worker 部署时每个进程各跑一份会让同一只竞品被抓 N 次。
+    # 想开就 `COMPETITOR_COLLECT_SCHEDULER=1`，或用外部 cron 调
+    # `POST /competitors/collect-jobs/{id}/run`。
+    collect_scheduler = None
+    if settings.competitor_collect_scheduler:
+        from apps.api.scheduler import CompetitorCollectScheduler
+
+        collect_scheduler = CompetitorCollectScheduler(settings)
+        collect_scheduler.start()
+        app.state.collect_scheduler = collect_scheduler
+        log.info(
+            "竞品采集调度已启动：每 %s 秒检查一次，采集器 %s",
+            settings.competitor_collect_tick_seconds,
+            ",".join(settings.competitor_collectors),
+        )
     try:
         yield
     finally:
         if store_scheduler is not None:
             store_scheduler.stop()
+        if collect_scheduler is not None:
+            collect_scheduler.stop()
         if route is not None:
             route.stop_probe_loop()
         dispose_engine()

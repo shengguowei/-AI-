@@ -146,6 +146,19 @@ DECISIONS: dict[str, str] = {
     # 定时同步的开关与节奏也是"谁把这家店设成每 12 小时同步一次"这种会被追问的事，
     # 而且它直接决定平台配额怎么花，所以单独一条，记改前/改后。
     "store_schedule_updated": "店铺定时同步设置",
+    # 竞品域。P0 的三条动作漏登记了，审计页一直显示英文原名——顺手补上，
+    # 否则新加的采集作业会是同一页里唯一"能看懂"的那几条，反而更怪。
+    "competitor_match_reviewed": "竞品绑定确认/否决",
+    "competitor_snapshot_superseded": "竞品快照作废",
+    "competitor_report_generated": "竞品报告生成",
+    # 采集作业。**新建**与**运行**分开记：前者是"谁定了这个节奏、抓哪几只"，
+    # 后者是"这一轮花了配额换来什么"。合成一条会让"配置改过"和"跑过一次"
+    # 混在一起，而排障时这两件事的下一步完全不同（改配置 vs 查上游）。
+    # 运行那条 evidence 里不写逐目标明细——那在 comp_collect_run_item 里，
+    # 审计日志的读者要的是"谁触发的、结论是什么"，不是一整张表。
+    "competitor_collect_job_created": "竞品采集作业新建",
+    "competitor_collect_job_updated": "竞品采集作业修改",
+    "competitor_collect_run": "竞品采集作业运行",
 }
 
 

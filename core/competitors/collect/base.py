@@ -138,6 +138,10 @@ class Collector(Protocol):
 
     `name` 会落到 `comp_snapshot.source`，所以它同时是配置里的开关名与数据里的来源名——
     一个标识串两处用，才不会出现"配置写 http_api、数据记 api_v2"这种对不上的情况。
+
+    可选属性 `needs_input = True` 表示"必须有外部输入才能工作"（人工上传的 CSV 就是）。
+    定时作业没有文件可传，所以要靠它把这类适配器挡住——用 `hasattr` 读，
+    声明在协议里会让 `isinstance` 对所有没写这个属性的实现返回 False。
     """
 
     name: str

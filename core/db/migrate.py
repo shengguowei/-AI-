@@ -168,6 +168,12 @@ COLUMN_PATCHES: list[tuple[str, str, list[tuple[str, str, str]]]] = [
             ("store", "sync_interval_minutes", "INTEGER"),
         ],
     ),
+    (
+        "2026.12.01-competitor-collect",
+        "竞品采集作业：新增 comp_collect_job / comp_collect_run / comp_collect_run_item 三张表"
+        "（由 create_all 建，这里只登记台账，好让「这个库跑过哪些版本的 schema」可查）",
+        [],
+    ),
 ]
 
 

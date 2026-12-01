@@ -24,6 +24,7 @@ from typing import Any
 from apps.api import audit
 from apps.api.deps import RequestCtx
 from core.clock import DbClock
+from core.competitors.collect import jobs
 from core.config import Settings
 from core.db.session import session_scope
 from core.ids import ulid
@@ -139,3 +140,92 @@ class StoreScheduler:
             except Exception as exc:  # noqa: BLE001 - 单轮异常不能让线程死掉
                 self.last_error = f"{type(exc).__name__}: {exc}"
                 log.warning("定时同步这一轮失败：%s", exc)
+
+
+# ---- 竞品采集作业 -----------------------------------------------------------
+#
+# 与店铺调度同一个形状，但**没有复用同一个类**：两者的 tick 间隔、开关、
+# 失败后果都不同（店铺同步失败会自愈，采集失败会一直烧配额），共用循环只会
+# 让"关掉采集但留着店铺同步"变成一次条件判断。重复这 40 行，换两处独立可关。
+
+
+def run_collect_due(ctx: RequestCtx) -> dict[str, Any]:
+    """跑一轮到期采集作业。路由与线程共用这一个函数。
+
+    审计写在 `on_run` 回调里：定时跑与人点的跑记同一个 decision，区别只在
+    `trigger` 字段——否则审计页按作业筛选时，两种触发会各占一半、谁也看不全。
+    """
+
+    def on_run(job, run: dict[str, Any]) -> None:
+        audit.record(
+            ctx,
+            "competitor_collect_run",
+            {
+                "job_no": job.job_no,
+                "run_no": run["run_no"],
+                "trigger": run["trigger"],
+                "status": run["status"],
+                "targets_total": run["targets_total"],
+                "snapshots_new": run["snapshots_new"],
+                "snapshots_existing": run["snapshots_existing"],
+                "error": run["error"],
+            },
+        )
+
+    return jobs.run_due(
+        ctx.session, ctx.clock, ctx.settings, actor=ctx.actor, on_run=on_run
+    )
+
+
+class CompetitorCollectScheduler:
+    """进程内的采集巡检线程。**默认不启动**（见 Settings 里那段理由）。"""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self.last_result: dict[str, Any] | None = None
+        self.last_error = ""
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._loop, name="competitor-collect-scheduler", daemon=True
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def running(self) -> bool:
+        thread = self._thread
+        return thread is not None and thread.is_alive()
+
+    def tick(self) -> dict[str, Any]:
+        with session_scope() as session:
+            ctx = system_ctx(session, self.settings)
+            result = run_collect_due(ctx)
+        self.last_result = result
+        if result["attempted"]:
+            log.info(
+                "采集作业：到期 %s 个，成功 %s，部分 %s，失败 %s，新增快照 %s 天",
+                result["attempted"],
+                result["ok"],
+                result["partial"],
+                result["failed"],
+                result["snapshots_new"],
+            )
+        return result
+
+    def _loop(self) -> None:
+        while not self._stop.wait(max(self.settings.competitor_collect_tick_seconds, 30)):
+            try:
+                self.tick()
+                self.last_error = ""
+            except Exception as exc:  # noqa: BLE001 - 单轮异常不能让线程死掉
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                log.warning("采集作业这一轮失败：%s", exc)
